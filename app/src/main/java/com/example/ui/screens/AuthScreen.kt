@@ -75,7 +75,7 @@ fun SignInScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { AuthManager.getCredentialManagerOrNull(context) }
+    var credentialManager by remember(context) { mutableStateOf<androidx.credentials.CredentialManager?>(null) }
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -86,16 +86,20 @@ fun SignInScreen(
     var activeAuthJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(Unit) {
-        // Pre-warm Firestore SQLite cache in the background for instant post-login transition
+        // Let the first rendered frame commit its SurfaceSyncGroup cleanly before
+        // initializing CredentialManager Binder connections or Firestore SQLite cache.
+        delay(1_200L)
+        val cm = credentialManager ?: AuthManager.getCredentialManagerOrNull(context).also {
+            credentialManager = it
+        }
         scope.launch(Dispatchers.IO) {
             runCatching { FirestoreProvider.getInstance(context.applicationContext) }
         }
         // Fast silent auto sign-in for returning authorized users (skipped after manual sign-out)
-        if (!AuthManager.skipNextAutoSignIn) {
-            delay(450L)
+        if (!AuthManager.skipNextAutoSignIn && !isLoading) {
             autoSignInJob = AuthManager.attemptAutoSignIn(
                 context = context,
-                credentialManager = credentialManager,
+                credentialManager = cm,
                 scope = scope,
                 onAuthSuccess = {
                     isLoading = false
@@ -116,9 +120,12 @@ fun SignInScreen(
             infoMessage = null
             mismatchedApkSha1 = null
             sha1Copied = false
+            val cm = credentialManager ?: AuthManager.getCredentialManagerOrNull(context).also {
+                credentialManager = it
+            }
             activeAuthJob = AuthManager.signInInteractive(
                 context = context,
-                credentialManager = credentialManager,
+                credentialManager = cm,
                 scope = scope,
                 onAuthSuccess = {
                     isLoading = false

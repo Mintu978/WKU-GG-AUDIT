@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,11 +24,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -65,6 +66,32 @@ fun rememberDecodedBase64Bitmap(base64: String): ImageBitmap? {
     return decoded
 }
 
+@Volatile
+private var cachedDefaultFellowshipLogo: ImageBitmap? = null
+
+@Composable
+private fun rememberDefaultFellowshipLogo(): ImageBitmap? {
+    val context = LocalContext.current
+    val initial = cachedDefaultFellowshipLogo
+    val decoded by produceState<ImageBitmap?>(initialValue = initial, context) {
+        if (value == null) {
+            value = withContext(Dispatchers.Default) {
+                cachedDefaultFellowshipLogo ?: runCatching {
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = 2
+                    }
+                    BitmapFactory.decodeResource(
+                        context.resources,
+                        R.drawable.img_fellowship_logo,
+                        opts
+                    )?.asImageBitmap()
+                }.getOrNull()?.also { cachedDefaultFellowshipLogo = it }
+            }
+        }
+    }
+    return decoded
+}
+
 @Composable
 fun FellowshipLogoImage(
     customLogoBase64: String,
@@ -72,6 +99,7 @@ fun FellowshipLogoImage(
     modifier: Modifier = Modifier
 ) {
     val decodedBitmap = rememberDecodedBase64Bitmap(customLogoBase64)
+    val defaultLogoBitmap = if (decodedBitmap == null) rememberDefaultFellowshipLogo() else null
     Box(
         modifier = modifier
             .size(size)
@@ -87,14 +115,21 @@ fun FellowshipLogoImage(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-        } else {
+        } else if (defaultLogoBitmap != null) {
             Image(
-                painter = painterResource(id = R.drawable.img_fellowship_logo),
+                bitmap = defaultLogoBitmap,
                 contentDescription = stringResource(R.string.cd_fellowship_logo),
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(2.dp)
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Filled.AccountBalance,
+                contentDescription = stringResource(R.string.cd_fellowship_logo),
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(size * 0.52f)
             )
         }
     }

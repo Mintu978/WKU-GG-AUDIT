@@ -125,11 +125,15 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             if (!debugToken.isNullOrEmpty()) {
                 // CRITICAL: MUST use commit = true instead of apply() so the secret is written
                 // synchronously before DebugAppCheckProviderFactory reads it.
-                debugStorePrefs.edit(commit = true) {
-                    putString(DEBUG_SECRET_KEY, debugToken)
+                if (debugStorePrefs.getString(DEBUG_SECRET_KEY, null) != debugToken) {
+                    debugStorePrefs.edit(commit = true) {
+                        putString(DEBUG_SECRET_KEY, debugToken)
+                    }
                 }
-                flagPrefs.edit(commit = true) {
-                    putBoolean(HARNESS_DEBUG_TOKEN_SET_KEY, true)
+                if (!flagPrefs.getBoolean(HARNESS_DEBUG_TOKEN_SET_KEY, false)) {
+                    flagPrefs.edit {
+                        putBoolean(HARNESS_DEBUG_TOKEN_SET_KEY, true)
+                    }
                 }
                 Log.d(TAG, "App Check debug secret configured successfully.")
                 appCheckInstalled.set(true)

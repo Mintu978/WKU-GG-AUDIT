@@ -88,10 +88,17 @@ fun WkuAuditTheme(
     if (!view.isInEditMode) {
         DisposableEffect(view, darkTheme) {
             val window = (view.context as? Activity)?.window
+            val wantLightBars = !darkTheme
             if (window != null) {
-                val insetsController = WindowCompat.getInsetsController(window, view)
-                insetsController.isAppearanceLightStatusBars = !darkTheme
-                insetsController.isAppearanceLightNavigationBars = !darkTheme
+                view.post {
+                    val insetsController = WindowCompat.getInsetsController(window, view)
+                    if (insetsController.isAppearanceLightStatusBars != wantLightBars) {
+                        insetsController.isAppearanceLightStatusBars = wantLightBars
+                    }
+                    if (insetsController.isAppearanceLightNavigationBars != wantLightBars) {
+                        insetsController.isAppearanceLightNavigationBars = wantLightBars
+                    }
+                }
             }
             onDispose {}
         }

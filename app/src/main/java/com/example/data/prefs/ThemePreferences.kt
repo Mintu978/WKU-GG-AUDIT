@@ -8,8 +8,10 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.UserProfile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import java.io.IOException
 
@@ -22,7 +24,9 @@ internal val Context.wkuThemeDataStore by preferencesDataStore(
 
 class ThemePreferences(context: Context) {
     private val appContext = context.applicationContext
-    private val fastCache = appContext.getSharedPreferences("wku_audit_fast_prefs", Context.MODE_PRIVATE)
+    private val fastCache by lazy {
+        appContext.getSharedPreferences("wku_audit_fast_prefs", Context.MODE_PRIVATE)
+    }
     private val darkModeKey = booleanPreferencesKey("dark_mode_enabled")
     private val rememberMeKey = booleanPreferencesKey("remember_me_enabled")
     private val rememberedEmailKey = stringPreferencesKey("remembered_staff_email")
@@ -108,6 +112,7 @@ class ThemePreferences(context: Context) {
             }
             enabled
         }
+        .flowOn(Dispatchers.IO)
 
     val rememberMeFlow: Flow<Boolean> = appContext.wkuThemeDataStore.data
         .catch { err -> if (err is IOException) emit(emptyPreferences()) else throw err }

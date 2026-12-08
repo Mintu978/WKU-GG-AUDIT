@@ -108,14 +108,24 @@ class MainActivity : ComponentActivity() {
             // Clear pre-API-31 splash layer-list background so DecorView renders a fast solid surface
             window.setBackgroundDrawableResource(R.color.launch_background)
         }
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = androidx.activity.SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = androidx.activity.SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
         scheduleAppCheckConfiguration(intent)
         pendingNotificationRoute.value = intent?.getStringExtra("open_route")
 
-        // Pre-warm Firestore (with 100MB persistent SQLite cache) on IO thread in parallel with first frame
+        // Pre-warm Firestore (with 100MB persistent SQLite cache) on IO thread after Frame 1 commits
         if (!FirestoreProvider.isWarmedUp()) {
             val appContext = applicationContext
             lifecycleScope.launch(Dispatchers.IO) {
+                delay(1_200L)
                 runCatching {
                     if (FirebaseApp.getApps(appContext).isNotEmpty()) {
                         FirestoreProvider.getInstance(appContext)
@@ -128,8 +138,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val context = LocalContext.current
             val themePrefs = remember(context) { ThemePreferences(context) }
-            val initialDarkMode = remember(themePrefs) { themePrefs.getCachedDarkMode() }
-            val darkTheme by themePrefs.darkModeFlow.collectAsStateWithLifecycle(initialValue = initialDarkMode)
+            val darkTheme by themePrefs.darkModeFlow.collectAsStateWithLifecycle(initialValue = false)
             val scope = rememberCoroutineScope()
             val openRoute by pendingNotificationRoute
 
@@ -387,27 +396,23 @@ private fun AuthenticatedPortalShell(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val initialFirestore = remember(context) {
-        if (FirestoreProvider.isWarmedUp()) {
-            runCatching { FirestoreProvider.getInstance(context) }.getOrNull()
-        } else {
-            null
-        }
-    }
     var firestoreError by remember { mutableStateOf<String?>(null) }
     var firestoreRetryTick by remember { mutableIntStateOf(0) }
-    val firestoreDb by produceState<FirebaseFirestore?>(
-        initialValue = initialFirestore,
+    val dbAndCachedProfile by produceState<Pair<FirebaseFirestore, UserProfile?>?>(
+        initialValue = null,
         context,
+        currentUserId,
         firestoreRetryTick
     ) {
         if (value != null) return@produceState
         firestoreError = null
         val loaded = withContext(Dispatchers.IO) {
             runCatching {
-                FirestoreProvider.getInstance(context).also {
+                val db = FirestoreProvider.getInstance(context).also {
                     FirebaseBootstrapFlags.firestoreWarmedUp.set(true)
                 }
+                val profile = themePrefs.getCachedUserProfile(currentUserId)
+                db to profile
             }
         }
         loaded.fold(
@@ -418,8 +423,8 @@ private fun AuthenticatedPortalShell(
         )
     }
 
-    val db = firestoreDb
-    if (db == null) {
+    val loadedPair = dbAndCachedProfile
+    if (loadedPair == null) {
         Surface(
             color = MaterialTheme.colorScheme.background,
             modifier = Modifier.fillMaxSize()
@@ -471,9 +476,7 @@ private fun AuthenticatedPortalShell(
         return
     }
 
-    val cachedProfile = remember(currentUserId, themePrefs) {
-        themePrefs.getCachedUserProfile(currentUserId)
-    }
+    val (db, cachedProfile) = loadedPair
 
     val viewModel: AuditPortalViewModel = viewModel(
         key = currentUserId,

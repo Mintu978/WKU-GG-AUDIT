@@ -80,7 +80,10 @@ class WkuAuditApplication : Application(), Configuration.Provider {
         activeInstance = this
 
         appScope.launch {
-            runCatching { getSharedPreferences("wku_audit_fast_prefs", Context.MODE_PRIVATE) }
+            // Allow MainActivity to finish its initial SurfaceSyncGroup frame commit before
+            // competing for FirebaseApp locks, SharedPreferences I/O, SQLite, or JobScheduler IPC.
+            kotlinx.coroutines.delay(1_800L)
+
             runCatching { SpiritualTeachingNotifier.ensureChannel(this@WkuAuditApplication) }
                 .onFailure { Log.w(TAG, "Failed to ensure teaching notification channel", it) }
             runCatching { com.example.utils.DeadlineReminderManager.ensureChannel(this@WkuAuditApplication) }
