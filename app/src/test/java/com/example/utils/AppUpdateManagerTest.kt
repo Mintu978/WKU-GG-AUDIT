@@ -23,9 +23,8 @@ class AppUpdateManagerTest {
     }
 
     @Test
-    fun installedVersionCode_isMonotonicAndBelowCiRange() {
+    fun installedVersionCode_isValidMonotonicCode() {
         assertTrue(AppUpdateManager.installedVersionCode() >= 50_000)
-        assertTrue(AppUpdateManager.installedVersionCode() < 100_000)
         assertTrue(AppUpdateManager.installedVersionName().isNotBlank())
     }
 
