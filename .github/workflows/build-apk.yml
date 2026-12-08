@@ -93,8 +93,23 @@ jobs:
               printf '%s' "$GOOGLE_SERVICES_JSON_B64" | tr -d '\r\n ' | base64 -d > app/google-services.json
               echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_B64 secret."
             else
-              echo "::warning::app/google-services.json not found. Add GOOGLE_SERVICES_JSON in GitHub Actions secrets so the APK connects to Firebase."
+              echo "::error::Missing app/google-services.json. Add the GOOGLE_SERVICES_JSON repository secret (copy full contents of app/google-services.json from AI Studio) under Settings -> Secrets and variables -> Actions, then re-run this workflow."
+              {
+                echo "## Missing Firebase Configuration (\`app/google-services.json\`)"
+                echo ""
+                echo "AI Studio excludes \`app/google-services.json\` when pushing to GitHub, and Gradle requires it to generate \`default_web_client_id\` for Google Sign-In."
+                echo ""
+                echo "### How to fix"
+                echo "1. Open **Settings → Secrets and variables → Actions** in this GitHub repository."
+                echo "2. Add a repository secret named **\`GOOGLE_SERVICES_JSON\`** containing the full JSON from \`app/google-services.json\` in AI Studio."
+                echo "3. Re-run the **Build Android APK** workflow."
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
             fi
+          fi
+          if grep -q '"remixed-project-id"' app/google-services.json; then
+            echo "::error::app/google-services.json still contains placeholder remixed-project-id. Update your GOOGLE_SERVICES_JSON secret with the provisioned app/google-services.json from AI Studio."
+            exit 1
           fi
           if [ -f app/google-services.json ] && [ -n "$SHA1_HEX" ]; then
             if grep -qi "$SHA1_HEX" app/google-services.json; then
