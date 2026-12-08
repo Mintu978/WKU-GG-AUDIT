@@ -1,0 +1,805 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile with RBAC role and approval gate status.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID matching document ID." },
+        "workspaceId": { "type": "string", "description": "Workspace scope identifier (wku_audit_main)." },
+        "displayName": { "type": "string", "description": "User full name or display name." },
+        "email": { "type": "string", "description": "Verified account email." },
+        "requestedRole": { "type": "string", "enum": ["owner", "admin", "auditor", "sira_asfetsami", "maekel", "visitor"] },
+        "role": { "type": "string", "enum": ["owner", "admin", "auditor", "sira_asfetsami", "maekel", "visitor"] },
+        "status": { "type": "string", "enum": ["pending_approval", "approved", "rejected"] },
+        "department": { "type": "string", "description": "Academic department." },
+        "batch": { "type": "string", "description": "University batch / year." },
+        "serviceDepartment": { "type": "string", "description": "Gibi Gubae service department (የአገልግሎት ክፍል)." },
+        "responsibility": { "type": "string", "description": "Service responsibility (ተጠሪ, ምክትል, ጸሐፊ, አባል)." },
+        "phone": { "type": "string", "description": "Contact phone number." },
+        "sex": { "type": "string", "description": "Sex (Male/Female)." },
+        "idNumber": { "type": "string", "description": "University or institutional ID number." },
+        "yenesehaAbat": { "type": "string", "description": "Spiritual father (Yeneseha Abat / የንስሐ አባት) name." },
+        "assignedGroup": { "type": "string", "description": "Auditor group assigned by Owner." },
+        "portalPasswordHash": { "type": "string", "description": "Salted PBKDF2-HMAC-SHA256 hash of staff portal password." },
+        "passwordResetBy": { "type": "string", "description": "Owner UID if password was reset by Owner." },
+        "passwordUpdatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last password set/reset." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["uid", "workspaceId", "displayName", "email", "requestedRole", "role", "status", "createdAt", "updatedAt"]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Account access inquiry, role change, or recovery ticket reviewed by Owner/Admin.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "requesterUid": { "type": "string" },
+        "requesterName": { "type": "string" },
+        "requesterEmail": { "type": "string" },
+        "requestType": { "type": "string", "enum": ["access_recovery", "password_reset", "role_upgrade", "account_help"] },
+        "details": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "resolvedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "requesterUid", "requesterName", "requesterEmail", "requestType", "details", "status", "createdAt", "updatedAt"]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Owner-editable global portal configuration and zero-hardcode placeholders.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "fiscalYear": { "type": "string" },
+        "leaderTitle": { "type": "string" },
+        "leaderNamePlaceholder": { "type": "string" },
+        "gaApprovedBudget": { "type": "number" },
+        "gaMinutesRef": { "type": "string" },
+        "totalPlanPointsTarget": { "type": "number" },
+        "breadPriceTiers": { "type": "string", "description": "Comma-separated editable unit price tiers (e.g. 10,15,20)." },
+        "customLogoBase64": { "type": "string" },
+        "breadNeedySupportPhotoBase64": { "type": "string" },
+        "breadNeedyFeedingPhotoBase64": { "type": "string" },
+        "ownerUid": { "type": "string", "description": "Active owner UID after ownership transfer." },
+        "ownerEmail": { "type": "string", "description": "Active owner email after ownership transfer." },
+        "gibiGubaeVision": { "type": "string", "description": "Owner-editable Gibi Gubae Vision statement." },
+        "gibiGubaeMission": { "type": "string", "description": "Owner-editable Gibi Gubae Mission statement." },
+        "gibiGubaeObjectives": { "type": "string", "description": "Owner-editable Gibi Gubae Objectives (newline-separated)." },
+        "gibiGubaePlan": { "type": "string", "description": "Owner-editable Gibi Gubae Strategic Plan overview." },
+        "monthlyPlanOpenDay": { "type": "integer", "description": "Ethiopian day of month (1..30) when Sira Asfetsami monthly action plan filling opens." },
+        "monthlyPlanDeadlineDay": { "type": "integer", "description": "Ethiopian day of month (1..30) when Sira Asfetsami monthly action plan filling closes." },
+        "monthlyPlanWindowEnabled": { "type": "boolean", "description": "Whether day-range restriction is active for Sira Asfetsami monthly action plans." },
+        "monthlyPlanForceClosed": { "type": "boolean", "description": "Owner override toggle to immediately close Sira Asfetsami monthly action plan submission." },
+        "githubUpdateRepo": { "type": "string", "maxLength": 200, "description": "Optional owner/repo slug for GitHub Releases in-app APK updates." },
+        "latestApkDownloadUrl": { "type": "string", "maxLength": 1000, "description": "Optional direct HTTPS APK download URL configured by Owner." },
+        "latestAppVersionCode": { "type": "integer", "description": "Optional target versionCode published by Owner for in-app update prompts." },
+        "latestAppVersionName": { "type": "string", "maxLength": 60, "description": "Optional display versionName published by Owner." },
+        "appUpdateReleaseNotes": { "type": "string", "maxLength": 1500, "description": "Optional release notes shown in the in-app update card." },
+        "updatedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "fiscalYear", "leaderTitle", "leaderNamePlaceholder", "gaApprovedBudget", "totalPlanPointsTarget", "breadPriceTiers", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "GibiGubaeDepartment": {
+      "title": "GibiGubaeDepartment",
+      "description": "One of the 10 official Gibi Gubae service departments with sub-divisions, bylaw mandates, and budget figures.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "code": { "type": "string" },
+        "amharicName": { "type": "string" },
+        "englishName": { "type": "string" },
+        "subDivisions": { "type": "array" },
+        "sectors": { "type": "array" },
+        "leaderNamePlaceholder": { "type": "string" },
+        "secretaryNamePlaceholder": { "type": "string" },
+        "bylawMandates": { "type": "array" },
+        "allocatedBudget": { "type": "number" },
+        "spentBudget": { "type": "number" },
+        "executionPercent": { "type": "number" },
+        "budgetFileName": { "type": "string" },
+        "budgetIntendedAim": { "type": "string" },
+        "budgetFileSummary": { "type": "string" },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "code", "amharicName", "englishName", "subDivisions", "sectors", "leaderNamePlaceholder", "secretaryNamePlaceholder", "bylawMandates", "allocatedBudget", "spentBudget", "executionPercent", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "StrategicPlanTask": {
+      "title": "StrategicPlanTask",
+      "description": "Audit Department strategic plan task (Divisions 1-3) or department annual goal with editable weight points.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "divisionCode": { "type": "string", "enum": ["DIV1_MAIN", "DIV2_OPERATIONAL", "DIV3_FINANCE", "DEPT_GOAL"] },
+        "taskCode": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "titleAmharic": { "type": "string" },
+        "kpiMetric": { "type": "string" },
+        "weightPoints": { "type": "number" },
+        "targetCount": { "type": "number" },
+        "q1Done": { "type": "number" },
+        "q2Done": { "type": "number" },
+        "q3Done": { "type": "number" },
+        "q4Done": { "type": "number" },
+        "status": { "type": "string", "enum": ["not_started", "in_progress", "completed", "delayed"] },
+        "notes": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "divisionCode", "taskCode", "departmentId", "titleAmharic", "kpiMetric", "weightPoints", "targetCount", "q1Done", "q2Done", "q3Done", "q4Done", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "MonthlyActionPlan": {
+      "title": "MonthlyActionPlan",
+      "description": "Standardized monthly action plan submission for a Gibi Gubae department.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "monthAmharic": { "type": "string" },
+        "fiscalYear": { "type": "string" },
+        "activityTitle": { "type": "string" },
+        "expectedOutcome": { "type": "string" },
+        "plannedBudget": { "type": "number" },
+        "actualProgressPercent": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "submitted", "reviewed", "completed"] },
+        "attachmentBase64": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "departmentId", "departmentName", "monthAmharic", "fiscalYear", "activityTitle", "expectedOutcome", "plannedBudget", "actualProgressPercent", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "BudgetRequest": {
+      "title": "BudgetRequest",
+      "description": "Department budget request and approval document record with photo evidence.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "lineItem": { "type": "string" },
+        "requestedAmount": { "type": "number" },
+        "purpose": { "type": "string" },
+        "minutesRef": { "type": "string" },
+        "docPhotoBase64": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "auditorCompliant": { "type": "boolean" },
+        "auditorNotes": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "departmentId", "departmentName", "lineItem", "requestedAmount", "purpose", "minutesRef", "status", "auditorCompliant", "createdBy", "createdAt", "updatedAt"]
+    },
+    "InspectionReport": {
+      "title": "InspectionReport",
+      "description": "6-Section Meeting Inspection Form report with findings, risk rating, corrective actions, and Owner override log.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "meetingTitle": { "type": "string" },
+        "documentRefNo": { "type": "string" },
+        "meetingDate": { "type": "string" },
+        "auditTime": { "type": "string" },
+        "venue": { "type": "string" },
+        "auditedDepartment": { "type": "string" },
+        "auditScopeType": { "type": "string", "enum": ["regular", "emergency"] },
+        "invitedCount": { "type": "integer" },
+        "presentCount": { "type": "integer" },
+        "quorumMet": { "type": "boolean" },
+        "approvedAgendas": { "type": "string" },
+        "findingExecution": { "type": "string" },
+        "findingParticipation": { "type": "string" },
+        "findingMinutes": { "type": "string" },
+        "findingFinancial": { "type": "string" },
+        "rootCauses": { "type": "string" },
+        "riskRating": { "type": "string", "enum": ["low", "medium", "high"] },
+        "overallAuditRating": { "type": "string", "enum": ["satisfactory", "needs_improvement", "unsatisfactory"] },
+        "correctiveActions": { "type": "string" },
+        "auditorNamePlaceholder": { "type": "string" },
+        "auditorTitle": { "type": "string" },
+        "auditorSignDate": { "type": "string" },
+        "chairpersonNamePlaceholder": { "type": "string" },
+        "approverTitle": { "type": "string" },
+        "approverSignDate": { "type": "string" },
+        "status": { "type": "string", "enum": ["submitted", "reviewed", "resolved"] },
+        "overrideHistory": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "meetingTitle", "meetingDate", "venue", "invitedCount", "presentCount", "quorumMet", "approvedAgendas", "findingExecution", "findingParticipation", "findingMinutes", "rootCauses", "riskRating", "correctiveActions", "auditorNamePlaceholder", "chairpersonNamePlaceholder", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "BylawArticle": {
+      "title": "BylawArticle",
+      "description": "Official Gibi Gubae Service Bylaw article for searchable audit compliance verification.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "articleNumber": { "type": "integer" },
+        "amharicTitle": { "type": "string" },
+        "englishTitle": { "type": "string" },
+        "summaryAmharic": { "type": "string" },
+        "departmentScope": { "type": "string" },
+        "keyRules": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "articleNumber", "amharicTitle", "englishTitle", "summaryAmharic", "departmentScope", "keyRules", "createdAt", "updatedAt"]
+    },
+    "FinanceLedgerEntry": {
+      "title": "FinanceLedgerEntry",
+      "description": "Income or expense ledger transaction with receipt photo, unplanned expenditure flag, and settlement status.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "entryType": { "type": "string", "enum": ["income", "expense"] },
+        "category": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "description": { "type": "string" },
+        "amount": { "type": "number" },
+        "entryDate": { "type": "string" },
+        "minutesRef": { "type": "string" },
+        "unplannedFlag": { "type": "boolean" },
+        "settledFlag": { "type": "boolean" },
+        "receiptPhotoBase64": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "entryType", "category", "departmentId", "departmentName", "description", "amount", "entryDate", "minutesRef", "unplannedFlag", "settledFlag", "createdBy", "createdAt", "updatedAt"]
+    },
+    "FixedAsset": {
+      "title": "FixedAsset",
+      "description": "Gibi Gubae fixed asset registry item with trimester count and year-end center handover.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "assetCode": { "type": "string" },
+        "assetName": { "type": "string" },
+        "category": { "type": "string" },
+        "quantity": { "type": "integer" },
+        "condition": { "type": "string", "enum": ["good", "needs_repair", "damaged", "missing"] },
+        "assignedDepartment": { "type": "string" },
+        "handoverSigned": { "type": "boolean" },
+        "trimesterCountDate": { "type": "string" },
+        "yearEndCenterHandover": { "type": "boolean" },
+        "notes": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "assetCode", "assetName", "category", "quantity", "condition", "assignedDepartment", "handoverSigned", "trimesterCountDate", "yearEndCenterHandover", "createdBy", "createdAt", "updatedAt"]
+    },
+    "BreadDailyReport": {
+      "title": "BreadDailyReport",
+      "description": "Fasting bread daily production, price-tier sales, bank deposit, and shift handover record.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "reportDate": { "type": "string" },
+        "weekNumber": { "type": "integer" },
+        "monthLabel": { "type": "string" },
+        "totalIssued": { "type": "integer" },
+        "givenToNeedy": { "type": "integer" },
+        "soldCount": { "type": "integer" },
+        "tierBreakdown": { "type": "string" },
+        "totalRevenueBirr": { "type": "number" },
+        "bankDepositedBirr": { "type": "number" },
+        "depositSlipBase64": { "type": "string" },
+        "auditorOnDuty": { "type": "string" },
+        "handoverConfirmed": { "type": "boolean" },
+        "handoverReceiver": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "reportDate", "weekNumber", "monthLabel", "totalIssued", "givenToNeedy", "soldCount", "tierBreakdown", "totalRevenueBirr", "bankDepositedBirr", "auditorOnDuty", "handoverConfirmed", "handoverReceiver", "createdBy", "createdAt", "updatedAt"]
+    },
+    "BreadMerchantLog": {
+      "title": "BreadMerchantLog",
+      "description": "Daily vendor distribution and unpaid credit (Dube) carry-forward entry.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "dailyReportId": { "type": "string" },
+        "reportDate": { "type": "string" },
+        "merchantName": { "type": "string" },
+        "grade": { "type": "string" },
+        "breadCount": { "type": "integer" },
+        "breadBirr": { "type": "number" },
+        "unpaidCreditToday": { "type": "number" },
+        "yesterdayCreditCollected": { "type": "number" },
+        "settled": { "type": "boolean" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "dailyReportId", "reportDate", "merchantName", "grade", "breadCount", "breadBirr", "unpaidCreditToday", "yesterdayCreditCollected", "settled", "createdBy", "createdAt", "updatedAt"]
+    },
+    "TeamRosterMember": {
+      "title": "TeamRosterMember",
+      "description": "Audit Department leadership, operational/finance roster, or fasting bread shift member.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "section": { "type": "string", "enum": ["leadership", "operational", "finance", "bread_shift", "sira_asfetsami", "maekel"] },
+        "roleTitle": { "type": "string" },
+        "memberNamePlaceholder": { "type": "string" },
+        "phone": { "type": "string" },
+        "batchDepartment": { "type": "string" },
+        "assignedDuties": { "type": "string" },
+        "shiftDay": { "type": "string" },
+        "sortOrder": { "type": "integer" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "section", "roleTitle", "memberNamePlaceholder", "phone", "batchDepartment", "assignedDuties", "shiftDay", "sortOrder", "createdBy", "createdAt", "updatedAt"]
+    },
+    "BroadcastNotice": {
+      "title": "BroadcastNotice",
+      "description": "Internal notice board post for audit teams, executive committee, center, and visitors with read receipt UIDs.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "targetTeam": { "type": "string", "enum": ["all", "operational", "finance", "bread_shift", "sira_asfetsami", "maekel", "visitor"] },
+        "attachmentLabel": { "type": "string" },
+        "priority": { "type": "string", "enum": ["normal", "urgent"] },
+        "createdBy": { "type": "string" },
+        "authorName": { "type": "string" },
+        "readByUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "title", "message", "targetTeam", "priority", "createdBy", "authorName", "readByUids", "createdAt", "updatedAt"]
+    },
+    "DynamicForm": {
+      "title": "DynamicForm",
+      "description": "Owner-defined custom form template schema.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "targetModule": { "type": "string" },
+        "fields": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "title", "description", "targetModule", "fields", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "DynamicFormSubmission": {
+      "title": "DynamicFormSubmission",
+      "description": "Submitted record for an Owner-created dynamic form.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "formId": { "type": "string" },
+        "formTitle": { "type": "string" },
+        "answers": { "type": "string" },
+        "submittedBy": { "type": "string" },
+        "submitterName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "formId", "formTitle", "answers", "submittedBy", "submitterName", "createdAt", "updatedAt"]
+    },
+    "AdminCandidate": {
+      "title": "AdminCandidate",
+      "description": "Owner-only editable shortlist of candidates being considered or nominated for Admin roles.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "department": { "type": "string" },
+        "proposedRole": { "type": "string", "enum": ["admin", "deputy_admin", "owner"] },
+        "status": { "type": "string", "enum": ["shortlisted", "nominated", "approved", "declined"] },
+        "notes": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "fullName", "email", "phone", "department", "proposedRole", "status", "notes", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SpiritualTeaching": {
+      "title": "SpiritualTeaching",
+      "description": "EOTC spiritual teaching post created by Owner or Admin supporting text, photo, audio, and external links.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "title": { "type": "string" },
+        "category": { "type": "string" },
+        "bodyText": { "type": "string" },
+        "photoBase64": { "type": "string" },
+        "audioUrl": { "type": "string" },
+        "audioBase64": { "type": "string" },
+        "audioLocalPath": { "type": "string" },
+        "audioFileName": { "type": "string" },
+        "audioFileSizeBytes": { "type": "integer" },
+        "linkUrl": { "type": "string" },
+        "linkLabel": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorRole": { "type": "string", "enum": ["owner", "admin"] },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "title", "category", "bodyText", "authorName", "authorRole", "createdBy", "createdAt", "updatedAt"]
+    },
+    "BreadMerchantSheet": {
+      "title": "BreadMerchantSheet",
+      "description": "Saved multi-day merchant bread and credit (የነጋዴ ዱቤ ቅጽ) working sheet persisted across days.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "sheetTitle": { "type": "string" },
+        "dateOne": { "type": "string" },
+        "dateTwo": { "type": "string" },
+        "d1SoldBread": { "type": "string" },
+        "d2SoldBread": { "type": "string" },
+        "d1SoldBirr": { "type": "string" },
+        "d2SoldBirr": { "type": "string" },
+        "d1RemainingBirr": { "type": "string" },
+        "d2RemainingBirr": { "type": "string" },
+        "d1NetIncomeBirr": { "type": "string" },
+        "d2NetIncomeBirr": { "type": "string" },
+        "notes": { "type": "string" },
+        "savedByName": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "sheetTitle", "dateOne", "dateTwo", "savedByName", "createdBy", "createdAt", "updatedAt"]
+    },
+    "DevelopmentAsset": {
+      "title": "DevelopmentAsset",
+      "description": "10-Department Monthly Property Inventory & Official Handover Form record (የግቢ ጉባኤ ክፍላት ንብረት ቆጠራ).",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "trackingMonth": { "type": "string" },
+        "itemCode": { "type": "string" },
+        "itemName": { "type": "string" },
+        "category": { "type": "string" },
+        "factoryNumber": { "type": "string" },
+        "registrationNumber": { "type": "string" },
+        "unit": { "type": "string" },
+        "openingQty": { "type": "integer" },
+        "addedQty": { "type": "integer" },
+        "damagedOrDisposedQty": { "type": "integer" },
+        "currentBalanceQty": { "type": "integer" },
+        "unitValueBirr": { "type": "number" },
+        "totalValueBirr": { "type": "number" },
+        "custodian": { "type": "string" },
+        "receiverName": { "type": "string" },
+        "giverName": { "type": "string" },
+        "giverDepartment": { "type": "string" },
+        "jobPosition": { "type": "string" },
+        "storeOffice": { "type": "string" },
+        "receiverSignature": { "type": "string" },
+        "giverSignature": { "type": "string" },
+        "observerOne": { "type": "string" },
+        "observerTwo": { "type": "string" },
+        "condition": { "type": "string", "enum": ["good", "needs_repair", "damaged", "missing"] },
+        "countDate": { "type": "string" },
+        "handoverSigned": { "type": "boolean" },
+        "monthlyCheckStatus": { "type": "string", "enum": ["pending", "verified", "issue_found"] },
+        "monthlyCheckNotes": { "type": "string" },
+        "monthlyCheckedDate": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "itemCode", "itemName", "category", "unit", "openingQty", "addedQty", "damagedOrDisposedQty", "currentBalanceQty", "unitValueBirr", "totalValueBirr", "custodian", "condition", "countDate", "handoverSigned", "createdBy", "createdAt", "updatedAt"]
+    },
+    "GroupChatMessage": {
+      "title": "GroupChatMessage",
+      "description": "Group chat message for Executive Committee (ስራ አስፈጻሚ) or Center/Group (ማዕከል) supporting text, photo, audio, and file.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "channel": { "type": "string", "enum": ["sira_asfetsami", "maekel_group"] },
+        "messageType": { "type": "string", "enum": ["text", "photo", "audio", "file"] },
+        "text": { "type": "string" },
+        "attachmentName": { "type": "string" },
+        "attachmentMimeType": { "type": "string" },
+        "attachmentBase64": { "type": "string" },
+        "attachmentLocalPath": { "type": "string" },
+        "attachmentUrl": { "type": "string" },
+        "attachmentSizeBytes": { "type": "integer" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderRole": { "type": "string", "enum": ["owner", "admin", "sira_asfetsami", "maekel"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "channel", "messageType", "senderUid", "senderName", "senderRole", "createdAt", "updatedAt"]
+    },
+    "DepartmentAnnualDocument": {
+      "title": "DepartmentAnnualDocument",
+      "description": "Append-only uploaded annual plan & budget document with separately extracted Plan and Budget views.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "fiscalYear": { "type": "string" },
+        "documentTitle": { "type": "string" },
+        "fileName": { "type": "string" },
+        "extractedPlan": { "type": "string" },
+        "extractedBudget": { "type": "string" },
+        "allocatedBudgetBirr": { "type": "number" },
+        "uploadedByName": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "departmentId", "departmentName", "fiscalYear", "documentTitle", "fileName", "extractedPlan", "extractedBudget", "allocatedBudgetBirr", "uploadedByName", "createdBy", "createdAt", "updatedAt"]
+    },
+    "MonthlyAuditSummaryReport": {
+      "title": "MonthlyAuditSummaryReport",
+      "description": "Monthly consolidated internal audit & control summary report covering all 10 Gibi Gubae departments.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "documentRefNo": { "type": "string" },
+        "auditMonth": { "type": "string" },
+        "fiscalYear": { "type": "string" },
+        "completionDate": { "type": "string" },
+        "auditedDepartmentsCount": { "type": "integer" },
+        "executiveSummary": { "type": "string" },
+        "coverageNotes": { "type": "string" },
+        "deptStatusTable": { "type": "string" },
+        "quorumParticipationSummary": { "type": "string" },
+        "memberQuestionsTable": { "type": "string" },
+        "legalitySummary": { "type": "string" },
+        "financeAssetSummary": { "type": "string" },
+        "followUpPlanSummary": { "type": "string" },
+        "agendasTable": { "type": "string" },
+        "rootCauseSummary": { "type": "string" },
+        "highRiskCount": { "type": "integer" },
+        "mediumRiskCount": { "type": "integer" },
+        "lowRiskCount": { "type": "integer" },
+        "overallCenterRating": { "type": "string", "enum": ["satisfactory", "needs_improvement", "unsatisfactory"] },
+        "correctiveActionsTable": { "type": "string" },
+        "leadAuditorName": { "type": "string" },
+        "leadAuditorTitle": { "type": "string" },
+        "leadAuditorDate": { "type": "string" },
+        "auditHeadName": { "type": "string" },
+        "auditHeadTitle": { "type": "string" },
+        "auditHeadDate": { "type": "string" },
+        "centerDirectorName": { "type": "string" },
+        "centerDirectorTitle": { "type": "string" },
+        "centerDirectorDate": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "documentRefNo", "auditMonth", "fiscalYear", "auditedDepartmentsCount", "overallCenterRating", "createdBy", "createdAt", "updatedAt"]
+    },
+    "CourseInspectionReport": {
+      "title": "CourseInspectionReport",
+      "description": "Course program inspection report evaluating schedule, dogma/canon alignment, teacher readiness, materials, risk, and feedback.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "documentRefNo": { "type": "string" },
+        "reportDate": { "type": "string" },
+        "sessionTimeRange": { "type": "string" },
+        "maleStudentCount": { "type": "integer" },
+        "femaleStudentCount": { "type": "integer" },
+        "courseTitle": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "batchName": { "type": "string" },
+        "auditObjective": { "type": "string" },
+        "auditScope": { "type": "string" },
+        "findingScheduleCompliance": { "type": "string" },
+        "findingDogmaAlignment": { "type": "string" },
+        "findingTeacherPreparedness": { "type": "string" },
+        "findingMaterialsQuality": { "type": "string" },
+        "findingBylawCompliance": { "type": "string" },
+        "rootCauseOne": { "type": "string" },
+        "rootCauseTwo": { "type": "string" },
+        "riskRating": { "type": "string", "enum": ["low", "medium", "high"] },
+        "feedbackStrengths": { "type": "string" },
+        "feedbackGaps": { "type": "string" },
+        "feedbackRecommendations": { "type": "string" },
+        "auditorName": { "type": "string" },
+        "auditorDate": { "type": "string" },
+        "approverName": { "type": "string" },
+        "approverDate": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "documentRefNo", "reportDate", "courseTitle", "riskRating", "createdBy", "createdAt", "updatedAt"]
+    },
+    "FiscalYearArchive": {
+      "title": "FiscalYearArchive",
+      "description": "Immutable organized snapshot of all Gibi Gubae records preserved before a non-destructive Owner fresh-start reset.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "archiveTitle": { "type": "string", "maxLength": 200 },
+        "fiscalYear": { "type": "string", "maxLength": 40 },
+        "nextFiscalYear": { "type": "string", "maxLength": 40 },
+        "archivedDateLabel": { "type": "string", "maxLength": 80 },
+        "archivedByName": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "totalRecordsCount": { "type": "integer" },
+        "totalIncomeBirr": { "type": "number" },
+        "totalExpenseBirr": { "type": "number" },
+        "gaApprovedBudgetBirr": { "type": "number" },
+        "breadRevenueBirr": { "type": "number" },
+        "categoryCountsJson": { "type": "string", "maxLength": 8000 },
+        "organizedDataJson": { "type": "string", "maxLength": 800000 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "archiveTitle", "fiscalYear", "nextFiscalYear", "archivedDateLabel", "archivedByName", "totalRecordsCount", "totalIncomeBirr", "totalExpenseBirr", "gaApprovedBudgetBirr", "breadRevenueBirr", "categoryCountsJson", "organizedDataJson", "createdBy", "createdAt", "updatedAt"]
+    },
+    "TrainingReport": {
+      "title": "TrainingReport",
+      "description": "Operations Audit Training Report (የስልጠና ሪፖርት) covering training objectives, attendance, audit evaluation, strengths, gaps, recommendations, and scanned attachment.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "documentRefNo": { "type": "string" },
+        "trainingTitle": { "type": "string" },
+        "trainingDate": { "type": "string" },
+        "trainingDuration": { "type": "string" },
+        "venue": { "type": "string" },
+        "organizerDepartment": { "type": "string" },
+        "trainerName": { "type": "string" },
+        "targetAudience": { "type": "string" },
+        "maleParticipants": { "type": "integer" },
+        "femaleParticipants": { "type": "integer" },
+        "trainingObjectives": { "type": "string" },
+        "topicsCovered": { "type": "string" },
+        "auditEvaluation": { "type": "string" },
+        "strengths": { "type": "string" },
+        "gapsAndChallenges": { "type": "string" },
+        "recommendations": { "type": "string" },
+        "overallRating": { "type": "string", "enum": ["excellent", "good", "needs_improvement"] },
+        "attachmentBase64": { "type": "string" },
+        "auditorName": { "type": "string" },
+        "approverName": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "documentRefNo", "trainingTitle", "trainingDate", "overallRating", "createdBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles with role and approval gate status."
+    },
+    "/access_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "Access recovery and role upgrade inquiries."
+    },
+    "/system_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SystemSettings" },
+      "description": "Owner-managed global configuration and editable placeholders."
+    },
+    "/gibi_gubae_departments/{deptId}": {
+      "schema": { "$ref": "#/entities/GibiGubaeDepartment" },
+      "description": "All 10 official Gibi Gubae service departments."
+    },
+    "/strategic_plan_tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/StrategicPlanTask" },
+      "description": "Audit strategic plan tasks and department annual goals."
+    },
+    "/monthly_action_plans/{planId}": {
+      "schema": { "$ref": "#/entities/MonthlyActionPlan" },
+      "description": "Monthly standardized department action plans."
+    },
+    "/budget_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/BudgetRequest" },
+      "description": "Department budget request and approval documents."
+    },
+    "/inspection_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/InspectionReport" },
+      "description": "6-section meeting inspection audit reports."
+    },
+    "/bylaw_articles/{articleId}": {
+      "schema": { "$ref": "#/entities/BylawArticle" },
+      "description": "Searchable Gibi Gubae Service Bylaw Articles 1-29."
+    },
+    "/finance_ledger/{entryId}": {
+      "schema": { "$ref": "#/entities/FinanceLedgerEntry" },
+      "description": "Finance audit income and expense ledger entries."
+    },
+    "/fixed_assets/{assetId}": {
+      "schema": { "$ref": "#/entities/FixedAsset" },
+      "description": "Fixed asset registry with trimester counts and handovers."
+    },
+    "/bread_daily_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/BreadDailyReport" },
+      "description": "Daily fasting bread production, pricing, bank deposit, and handover reports."
+    },
+    "/bread_merchant_logs/{logId}": {
+      "schema": { "$ref": "#/entities/BreadMerchantLog" },
+      "description": "Daily merchant bread distribution and unpaid credit logs."
+    },
+    "/team_rosters/{memberId}": {
+      "schema": { "$ref": "#/entities/TeamRosterMember" },
+      "description": "Audit department hierarchy, team rosters, and bread shift schedule."
+    },
+    "/broadcasts/{broadcastId}": {
+      "schema": { "$ref": "#/entities/BroadcastNotice" },
+      "description": "Team broadcast notices and read receipts."
+    },
+    "/dynamic_forms/{formId}": {
+      "schema": { "$ref": "#/entities/DynamicForm" },
+      "description": "Owner-defined dynamic custom form templates."
+    },
+    "/dynamic_form_submissions/{subId}": {
+      "schema": { "$ref": "#/entities/DynamicFormSubmission" },
+      "description": "Submitted responses to custom dynamic forms."
+    },
+    "/admin_candidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/AdminCandidate" },
+      "description": "Owner-only editable list of prospective Admin candidates."
+    },
+    "/spiritual_teachings/{teachingId}": {
+      "schema": { "$ref": "#/entities/SpiritualTeaching" },
+      "description": "Spiritual teachings (መንፈሳዊ ትምህርቶች) posted by Owner and Admin with text, photo, audio, and links."
+    },
+    "/bread_merchant_sheets/{sheetId}": {
+      "schema": { "$ref": "#/entities/BreadMerchantSheet" },
+      "description": "Saved multi-day merchant credit sheets (የነጋዴ ዱቤ ቅጽ) editable by Admin and Owner; delete is Owner-only."
+    },
+    "/development_assets/{assetId}": {
+      "schema": { "$ref": "#/entities/DevelopmentAsset" },
+      "description": "10-Department Monthly Property Inventory & Official Handover Forms (የግቢ ጉባኤ ክፍላት ንብረት ቆጠራ)."
+    },
+    "/group_chat_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/GroupChatMessage" },
+      "description": "Group chat messages for Executive Committee and Center channels."
+    },
+    "/department_annual_documents/{docId}": {
+      "schema": { "$ref": "#/entities/DepartmentAnnualDocument" },
+      "description": "Append-only annual plan & budget documents for the 10 departments."
+    },
+    "/monthly_audit_summaries/{summaryId}": {
+      "schema": { "$ref": "#/entities/MonthlyAuditSummaryReport" },
+      "description": "Monthly consolidated internal audit & control summary reports for all 10 departments."
+    },
+    "/course_inspection_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/CourseInspectionReport" },
+      "description": "Course program inspection reports submitted by audit staff."
+    },
+    "/fiscal_year_archives/{archiveId}": {
+      "schema": { "$ref": "#/entities/FiscalYearArchive" },
+      "description": "Owner-only non-destructive organized record archives preserved across fresh-start cycles."
+    },
+    "/training_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/TrainingReport" },
+      "description": "Training reports inside Operations Audit (የስልጠና ሪፖርት)."
+    }
+  }
+}

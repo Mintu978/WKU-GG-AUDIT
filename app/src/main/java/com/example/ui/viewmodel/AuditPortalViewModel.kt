@@ -1,0 +1,1195 @@
+package com.example.ui.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.model.*
+import com.example.data.offline.OfflineFormSyncManager
+import com.example.data.offline.QueuedFirestoreWrite
+import com.example.data.repository.AuditRepository
+import com.example.data.repository.FinanceBreadRepository
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import com.example.utils.OrganizedArchiveBundle
+import com.example.utils.OrganizedArchiveUtils
+import org.json.JSONObject
+
+sealed interface ProfileGateState {
+    data object Loading : ProfileGateState
+    data object NeedsRegistration : ProfileGateState
+    data class Visitor(val profile: UserProfile) : ProfileGateState
+    data class PendingApproval(val profile: UserProfile) : ProfileGateState
+    data class Rejected(val profile: UserProfile) : ProfileGateState
+    data class Approved(val profile: UserProfile) : ProfileGateState
+    data class Error(val message: String) : ProfileGateState
+}
+
+data class ExecutiveMetrics(
+    val totalPlanPointsEarned: Double = 0.0,
+    val totalPlanPointsTarget: Double = 100.0,
+    val planExecutionPercent: Double = 0.0,
+    val gaApprovedBudget: Double = 0.0,
+    val totalAllocatedBudget: Double = 0.0,
+    val totalSpentBudget: Double = 0.0,
+    val remainingBudget: Double = 0.0,
+    val totalIncome: Double = 0.0,
+    val totalExpense: Double = 0.0,
+    val netFinanceBalance: Double = 0.0,
+    val unplannedExpenseCount: Int = 0,
+    val breadTotalIssued: Long = 0L,
+    val breadTotalSold: Long = 0L,
+    val breadNetRevenue: Double = 0.0,
+    val breadBankDeposited: Double = 0.0,
+    val breadUnpaidCreditDube: Double = 0.0,
+    val pendingUserApprovals: Int = 0,
+    val pendingBudgetRequests: Int = 0,
+    val highRiskFindingsCount: Int = 0,
+    val openAccessRequestsCount: Int = 0
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AuditPortalViewModel(
+    private val auditRepo: AuditRepository,
+    private val financeBreadRepo: FinanceBreadRepository,
+    private val currentUserId: String,
+    initialCachedProfile: UserProfile? = null
+) : ViewModel() {
+
+    private val _snackbarMessage = MutableSharedFlow<String>(extraBufferCapacity = 10)
+    val snackbarMessage: SharedFlow<String> = _snackbarMessage.asSharedFlow()
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _departmentsLoaded = MutableStateFlow(false)
+    val isInitialSyncing: StateFlow<Boolean> = _departmentsLoaded
+        .map { loaded -> !loaded }
+        .stateIn(viewModelScope, SharingStarted.Lazily, true)
+
+    val isOnline: StateFlow<Boolean> = OfflineFormSyncManager.isOnline
+    val pendingOfflineWrites: StateFlow<List<QueuedFirestoreWrite>> = OfflineFormSyncManager.pendingWrites
+    val pendingOfflineCount: StateFlow<Int> = OfflineFormSyncManager.pendingCount
+    val isSyncingOfflineQueue: StateFlow<Boolean> = OfflineFormSyncManager.isSyncing
+
+    fun triggerOfflineSyncNow() {
+        OfflineFormSyncManager.triggerAutoSync()
+    }
+
+    private var seededTriggered = false
+
+    private data class ApprovedSessionKey(
+        val uid: String,
+        val role: String,
+        val canAccessExecChat: Boolean = false
+    )
+    private data class AccessRequestScopeKey(val active: Boolean, val isAdmin: Boolean)
+
+    private fun <T> Flow<T>.safeStateIn(
+        initial: T,
+        label: String,
+        started: SharingStarted = SharingStarted.Lazily
+    ): StateFlow<T> =
+        this.catch { error ->
+            val fsErr = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (fsErr == null && error is CancellationException) throw error
+            val root = fsErr ?: error
+            Log.w(TAG, "Stream error [$label]: ${root.message}", root)
+            emit(initial)
+        }.stateIn(
+            scope = viewModelScope,
+            started = started,
+            initialValue = initial
+        )
+
+    private fun <T> Flow<T>.safeScopedStateIn(initial: T, label: String): StateFlow<T> =
+        safeStateIn(initial, label, SharingStarted.WhileSubscribed(5_000L))
+
+    private fun isStaffRole(role: String): Boolean =
+        role in listOf(
+            UserRoles.OWNER,
+            UserRoles.ADMIN,
+            UserRoles.AUDITOR,
+            UserRoles.SIRA_ASFETSAMI,
+            UserRoles.MAEKEL
+        )
+
+    private fun toProfileGateState(profile: UserProfile?): ProfileGateState = when {
+        profile == null -> ProfileGateState.NeedsRegistration
+        profile.status == UserStatuses.REJECTED -> ProfileGateState.Rejected(profile)
+        profile.status == UserStatuses.APPROVED -> ProfileGateState.Approved(profile)
+        else -> ProfileGateState.PendingApproval(profile)
+    }
+
+    private val initialProfileGate: ProfileGateState =
+        if (initialCachedProfile != null) toProfileGateState(initialCachedProfile) else ProfileGateState.Loading
+
+    // 1. User Profile Gate
+    val profileGate: StateFlow<ProfileGateState> = auditRepo.observeMyProfile(currentUserId)
+        .map { profile -> toProfileGateState(profile) }
+        .catch { error ->
+            val fsErr = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (fsErr == null && error is CancellationException) throw error
+            emit(ProfileGateState.Error((fsErr ?: error).localizedMessage ?: "መገለጫዎን መጫን አልተቻለም።"))
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, initialProfileGate)
+
+    // Keyed strictly on (uid, role, canAccessExecChat) so confirming cachedProfile with Firestore timestamps
+    // or editing unrelated profile details NEVER cancels and restarts the Firestore listeners.
+    private val approvedSessionFlow: Flow<ApprovedSessionKey?> = profileGate
+        .map { gate ->
+            (gate as? ProfileGateState.Approved)?.profile?.let {
+                ApprovedSessionKey(
+                    uid = it.uid,
+                    role = it.role,
+                    canAccessExecChat = UserRoles.canAccessExecutiveChat(it)
+                )
+            }
+        }
+        .distinctUntilChanged()
+
+    private val staffSessionFlow: Flow<ApprovedSessionKey?> = approvedSessionFlow
+        .map { session -> session?.takeIf { isStaffRole(it.role) } }
+        .distinctUntilChanged()
+
+    val settings: StateFlow<SystemSettings> = auditRepo.observeSystemSettings()
+        .safeStateIn(SystemSettings(), "settings")
+
+    // Visible to ALL approved roles including Visitor
+    val departments: StateFlow<List<GibiGubaeDepartment>> = approvedSessionFlow
+        .flatMapLatest { session ->
+            if (session != null) {
+                auditRepo.observeDepartments().onEach { _departmentsLoaded.value = true }
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .safeStateIn(emptyList(), "departments")
+
+    // Visible to ALL approved roles including Visitor (for 3.1/3.2 tasks overview)
+    val strategicTasks: StateFlow<List<StrategicPlanTask>> = approvedSessionFlow
+        .flatMapLatest { session -> if (session != null) auditRepo.observeStrategicTasks() else flowOf(emptyList()) }
+        .safeStateIn(emptyList(), "strategic_tasks")
+
+    // Visible to ALL approved roles including Visitor (for Dashboard plan-only priority)
+    val departmentAnnualDocuments: StateFlow<List<DepartmentAnnualDocument>> = approvedSessionFlow
+        .flatMapLatest { session ->
+            if (session != null) auditRepo.observeDepartmentAnnualDocuments() else flowOf(emptyList())
+        }
+        .safeStateIn(emptyList(), "department_annual_documents")
+
+    // Staff-only collections (NEVER subscribed by Visitor to preserve zero-trust isolation)
+    val monthlyPlans: StateFlow<List<MonthlyActionPlan>> = staffSessionFlow
+        .flatMapLatest { session -> if (session != null) auditRepo.observeMonthlyActionPlans() else flowOf(emptyList()) }
+        .safeStateIn(emptyList(), "monthly_plans")
+
+    val budgetRequests: StateFlow<List<BudgetRequest>> = staffSessionFlow
+        .flatMapLatest { session -> if (session != null) auditRepo.observeBudgetRequests() else flowOf(emptyList()) }
+        .safeStateIn(emptyList(), "budget_requests")
+
+    val inspectionReports: StateFlow<List<InspectionReport>> = staffSessionFlow
+        .flatMapLatest { session -> if (session != null) auditRepo.observeInspectionReports() else flowOf(emptyList()) }
+        .safeStateIn(emptyList(), "inspection_reports")
+
+    val bylawArticles: StateFlow<List<BylawArticle>> = staffSessionFlow
+        .flatMapLatest { session -> if (session != null) auditRepo.observeBylawArticles() else flowOf(emptyList()) }
+        .safeScopedStateIn(emptyList(), "bylaw_articles")
+
+    val monthlyAuditSummaries: StateFlow<List<MonthlyAuditSummaryReport>> = staffSessionFlow
+        .flatMapLatest { session -> if (session != null) auditRepo.observeMonthlyAuditSummaries() else flowOf(emptyList()) }
+        .safeScopedStateIn(emptyList(), "monthly_audit_summaries")
+
+    val courseInspectionReports: StateFlow<List<CourseInspectionReport>> = staffSessionFlow
+        .flatMapLatest { session -> if (session != null) auditRepo.observeCourseInspectionReports() else flowOf(emptyList()) }
+        .safeScopedStateIn(emptyList(), "course_inspection_reports")
+
+    val trainingReports: StateFlow<List<TrainingReport>> = staffSessionFlow
+        .flatMapLatest { session -> if (session != null) auditRepo.observeTrainingReports() else flowOf(emptyList()) }
+        .safeScopedStateIn(emptyList(), "training_reports")
+
+    val financeLedger: StateFlow<List<FinanceLedgerEntry>> = staffSessionFlow
+        .flatMapLatest { session -> if (session != null) financeBreadRepo.observeFinanceLedger() else flowOf(emptyList()) }
+        .safeStateIn(emptyList(), "finance_ledger")
+
+    val fixedAssets: StateFlow<List<FixedAsset>> = staffSessionFlow
+        .flatMapLatest { session -> if (session != null) financeBreadRepo.observeFixedAssets() else flowOf(emptyList()) }
+        .safeScopedStateIn(emptyList(), "fixed_assets")
+
+    val developmentAssets: StateFlow<List<DevelopmentAsset>> = staffSessionFlow
+        .flatMapLatest { session -> if (session != null) financeBreadRepo.observeDevelopmentAssets() else flowOf(emptyList()) }
+        .safeScopedStateIn(emptyList(), "development_assets")
+
+    val breadDailyReports: StateFlow<List<BreadDailyReport>> = staffSessionFlow
+        .flatMapLatest { session -> if (session != null) financeBreadRepo.observeBreadDailyReports() else flowOf(emptyList()) }
+        .safeStateIn(emptyList(), "bread_daily")
+
+    val breadMerchantLogs: StateFlow<List<BreadMerchantLog>> = staffSessionFlow
+        .flatMapLatest { session -> if (session != null) financeBreadRepo.observeBreadMerchantLogs() else flowOf(emptyList()) }
+        .safeStateIn(emptyList(), "bread_merchants")
+
+    val breadMerchantSheets: StateFlow<List<BreadMerchantSheet>> = staffSessionFlow
+        .flatMapLatest { session ->
+            if (session != null) {
+                financeBreadRepo.observeBreadMerchantSheets().map { list ->
+                    list.sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+                }
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .safeScopedStateIn(emptyList(), "bread_merchant_sheets")
+
+    val teamRosters: StateFlow<List<TeamRosterMember>> = staffSessionFlow
+        .flatMapLatest { session -> if (session != null) financeBreadRepo.observeTeamRosters() else flowOf(emptyList()) }
+        .safeStateIn(emptyList(), "team_rosters")
+
+    val broadcasts: StateFlow<List<BroadcastNotice>> = approvedSessionFlow
+        .flatMapLatest { session ->
+            when {
+                session == null -> flowOf(emptyList())
+                session.role == UserRoles.VISITOR -> financeBreadRepo.observeVisitorBroadcasts()
+                else -> financeBreadRepo.observeBroadcasts()
+            }
+        }
+        .safeStateIn(emptyList(), "broadcasts")
+
+    val groupChatMessages: StateFlow<List<GroupChatMessage>> = approvedSessionFlow
+        .flatMapLatest { session ->
+            when {
+                session == null -> flowOf(emptyList())
+                session.role == UserRoles.OWNER -> financeBreadRepo.observeGroupChatMessages(null)
+                session.canAccessExecChat && session.role in setOf(UserRoles.ADMIN, UserRoles.MAEKEL) ->
+                    financeBreadRepo.observeGroupChatMessages(null)
+                session.canAccessExecChat -> financeBreadRepo.observeGroupChatMessages(ChatChannels.SIRA_ASFETSAMI)
+                session.role in setOf(UserRoles.ADMIN, UserRoles.MAEKEL) ->
+                    financeBreadRepo.observeGroupChatMessages(ChatChannels.MAEKEL_GROUP)
+                else -> flowOf(emptyList())
+            }
+        }
+        .safeStateIn(emptyList(), "group_chat_messages")
+
+    val spiritualTeachings: StateFlow<List<SpiritualTeaching>> = approvedSessionFlow
+        .flatMapLatest { session ->
+            if (session != null) {
+                financeBreadRepo.observeSpiritualTeachings().map { list ->
+                    list.sortedByDescending { it.createdAt?.seconds ?: 0L }
+                }
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .safeStateIn(emptyList(), "spiritual_teachings")
+
+    val dynamicForms: StateFlow<List<DynamicForm>> = staffSessionFlow
+        .flatMapLatest { session -> if (session != null) financeBreadRepo.observeDynamicForms() else flowOf(emptyList()) }
+        .safeScopedStateIn(emptyList(), "dynamic_forms")
+
+    val dynamicFormSubmissions: StateFlow<List<DynamicFormSubmission>> = staffSessionFlow
+        .flatMapLatest { session -> if (session != null) financeBreadRepo.observeDynamicFormSubmissions() else flowOf(emptyList()) }
+        .safeScopedStateIn(emptyList(), "dynamic_submissions")
+
+    val allUsers: StateFlow<List<UserProfile>> = staffSessionFlow
+        .flatMapLatest { session ->
+            if (session != null && session.role == UserRoles.OWNER) {
+                auditRepo.observeAllUsers()
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .safeStateIn(emptyList(), "all_users")
+
+    val adminCandidates: StateFlow<List<AdminCandidate>> = staffSessionFlow
+        .flatMapLatest { session ->
+            if (session != null && session.role == UserRoles.OWNER) {
+                financeBreadRepo.observeAdminCandidates()
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .safeScopedStateIn(emptyList(), "admin_candidates")
+
+    val fiscalYearArchives: StateFlow<List<FiscalYearArchive>> = staffSessionFlow
+        .flatMapLatest { session ->
+            if (session != null && session.role == UserRoles.OWNER) {
+                auditRepo.observeFiscalYearArchives()
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .safeScopedStateIn(emptyList(), "fiscal_year_archives")
+
+    val accessRequests: StateFlow<List<AccessRequest>> = profileGate
+        .map { gate ->
+            when (gate) {
+                is ProfileGateState.Approved -> AccessRequestScopeKey(
+                    active = true,
+                    isAdmin = gate.profile.role == UserRoles.OWNER || gate.profile.role == UserRoles.ADMIN
+                )
+                is ProfileGateState.Visitor, is ProfileGateState.PendingApproval, is ProfileGateState.Rejected ->
+                    AccessRequestScopeKey(active = true, isAdmin = false)
+                else -> AccessRequestScopeKey(active = false, isAdmin = false)
+            }
+        }
+        .distinctUntilChanged()
+        .flatMapLatest { scopeKey ->
+            if (scopeKey.active) {
+                auditRepo.observeAccessRequests(scopeKey.isAdmin, currentUserId)
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .safeStateIn(emptyList(), "access_requests")
+
+    // Live computed Executive KPIs (ZERO hardcoded numbers)
+    val metrics: StateFlow<ExecutiveMetrics> = combine(
+        combine(settings, departments, strategicTasks, budgetRequests) { s, d, t, b -> Quad(s, d, t, b) },
+        combine(financeLedger, breadDailyReports, breadMerchantLogs, inspectionReports) { f, br, bm, ir -> Quad(f, br, bm, ir) },
+        combine(allUsers, accessRequests) { u, ar -> u to ar }
+    ) { (s, depts, tasks, reqs), (ledger, breadDays, merchants, inspections), (users, accReqs) ->
+        val auditTasks = tasks.filter { it.divisionCode != "DEPT_GOAL" }
+        val earned = auditTasks.sumOf { it.earnedPoints }
+        val totalWeight = auditTasks.sumOf { it.weightPoints }.takeIf { it > 0.0 } ?: s.totalPlanPointsTarget.coerceAtLeast(1.0)
+        val execPct = ((earned / totalWeight) * 100.0).coerceIn(0.0, 100.0)
+
+        val totalAlloc = depts.sumOf { it.allocatedBudget }
+        val totalSpent = depts.sumOf { it.spentBudget }
+        val income = ledger.filter { it.entryType == "income" }.sumOf { it.amount }
+        val expense = ledger.filter { it.entryType == "expense" }.sumOf { it.amount }
+
+        ExecutiveMetrics(
+            totalPlanPointsEarned = earned,
+            totalPlanPointsTarget = totalWeight,
+            planExecutionPercent = execPct,
+            gaApprovedBudget = s.gaApprovedBudget,
+            totalAllocatedBudget = totalAlloc,
+            totalSpentBudget = totalSpent,
+            remainingBudget = (s.gaApprovedBudget - totalSpent).coerceAtLeast(0.0),
+            totalIncome = income,
+            totalExpense = expense,
+            netFinanceBalance = income - expense,
+            unplannedExpenseCount = ledger.count { it.entryType == "expense" && it.unplannedFlag },
+            breadTotalIssued = breadDays.sumOf { it.totalIssued },
+            breadTotalSold = breadDays.sumOf { it.soldCount },
+            breadNetRevenue = breadDays.sumOf { it.totalRevenueBirr },
+            breadBankDeposited = breadDays.sumOf { it.bankDepositedBirr },
+            breadUnpaidCreditDube = merchants.filter { !it.settled }.sumOf { it.unpaidCreditToday },
+            pendingUserApprovals = users.count { it.role == UserRoles.VISITOR || it.status == UserStatuses.PENDING },
+            pendingBudgetRequests = reqs.count { it.status == "pending" },
+            highRiskFindingsCount = inspections.count { it.riskRating == "high" && it.status != "resolved" },
+            openAccessRequestsCount = accReqs.count { it.status == "open" }
+        )
+    }.conflate()
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), ExecutiveMetrics())
+
+    init {
+        // Relay background / connectivity-triggered offline queue upload confirmations to Snackbar
+        viewModelScope.launch {
+            OfflineFormSyncManager.syncEvents.collect { msg ->
+                _snackbarMessage.tryEmit(msg)
+            }
+        }
+
+        // Seed official templates ONLY after Firestore actually delivers a snapshot confirming
+        // either departments are empty or Secretariat office is not yet created.
+        viewModelScope.launch {
+            combine(approvedSessionFlow, _departmentsLoaded, departments) { session, loaded, depts ->
+                Triple(session, loaded, depts)
+            }.collect { (session, loaded, depts) ->
+                val missingSecretariat = depts.isNotEmpty() &&
+                    depts.none { ExecutiveOfficeIds.isExecutiveOffice(it) }
+                if (loaded &&
+                    session != null &&
+                    (session.role == UserRoles.OWNER || session.role == UserRoles.ADMIN) &&
+                    (depts.isEmpty() || missingSecretariat) &&
+                    !seededTriggered
+                ) {
+                    delay(250L)
+                    val stillNeedsSeed = departments.value.isEmpty() ||
+                        departments.value.none { ExecutiveOfficeIds.isExecutiveOffice(it) }
+                    if (stillNeedsSeed && !seededTriggered) {
+                        seededTriggered = true
+                        auditRepo.initializeOfficialWorkspaceData(session.role == UserRoles.OWNER)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun runMutation(successMessage: String, block: suspend () -> Result<Any?>) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = block()
+            _isBusy.value = false
+            result.fold(
+                onSuccess = {
+                    val wasCachedOffline = OfflineFormSyncManager.consumeLastWriteWasCached()
+                    if (wasCachedOffline) {
+                        _snackbarMessage.tryEmit(
+                            "ኢንተርኔት የለም — ቅጹ በስልክዎ ተቀምጧል (Offline Cache)። ኢንተርኔት ሲኖር ወዲያውኑ ወደ ዳታቤዝ ይጫናል።"
+                        )
+                    } else {
+                        _snackbarMessage.tryEmit(successMessage)
+                    }
+                },
+                onFailure = { err -> _snackbarMessage.tryEmit(err.localizedMessage ?: "ተግባሩ አልተሳካም") }
+            )
+        }
+    }
+
+    fun registerProfile(
+        displayName: String,
+        phone: String,
+        sex: String,
+        idNumber: String,
+        department: String = "",
+        portalPassword: String = "",
+        onRegistered: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = auditRepo.registerUserProfile(
+                displayName = displayName,
+                phone = phone,
+                sex = sex,
+                idNumber = idNumber,
+                department = department,
+                portalPassword = portalPassword
+            )
+            _isBusy.value = false
+            result.fold(
+                onSuccess = {
+                    _snackbarMessage.tryEmit("መረጃዎ በዳታቤዝ ተቀምጧል")
+                    onRegistered()
+                },
+                onFailure = { err ->
+                    _snackbarMessage.tryEmit(err.localizedMessage ?: "ምዝገባው አልተሳካም")
+                }
+            )
+        }
+    }
+
+    fun updateMyPersonalProfile(
+        displayName: String,
+        phone: String,
+        sex: String,
+        idNumber: String,
+        yenesehaAbat: String = "",
+        department: String = "",
+        batch: String = "",
+        serviceDepartment: String = "",
+        responsibility: String = ""
+    ) {
+        runMutation("የግል መረጃዎ ተዘምኗል") {
+            auditRepo.updateMyPersonalProfile(
+                displayName = displayName,
+                phone = phone,
+                sex = sex,
+                idNumber = idNumber,
+                yenesehaAbat = yenesehaAbat,
+                department = department,
+                batch = batch,
+                serviceDepartment = serviceDepartment,
+                responsibility = responsibility
+            )
+        }
+    }
+
+    fun ownerUpdateUserProfile(
+        targetUid: String,
+        displayName: String,
+        phone: String,
+        sex: String,
+        idNumber: String,
+        yenesehaAbat: String,
+        department: String = "",
+        batch: String = "",
+        serviceDepartment: String = "",
+        responsibility: String = ""
+    ) {
+        runMutation("የተጠቃሚ መረጃ ተዘምኗል") {
+            auditRepo.ownerUpdateUserProfile(
+                targetUid = targetUid,
+                displayName = displayName,
+                phone = phone,
+                sex = sex,
+                idNumber = idNumber,
+                yenesehaAbat = yenesehaAbat,
+                department = department,
+                batch = batch,
+                serviceDepartment = serviceDepartment,
+                responsibility = responsibility
+            )
+        }
+    }
+
+    fun setMyPortalPassword(newPassword: String, onSaved: () -> Unit = {}) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = auditRepo.setMyPortalPassword(newPassword)
+            _isBusy.value = false
+            result.fold(
+                onSuccess = {
+                    _snackbarMessage.tryEmit("የይለፍ ቃልዎ ተቀምጧል")
+                    onSaved()
+                },
+                onFailure = { err ->
+                    _snackbarMessage.tryEmit(err.localizedMessage ?: "የይለፍ ቃል ማስቀመጥ አልተቻለም")
+                }
+            )
+        }
+    }
+
+    fun ownerResetUserPassword(
+        targetUid: String,
+        newPassword: String,
+        onSaved: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = auditRepo.ownerResetUserPassword(targetUid, newPassword)
+            _isBusy.value = false
+            result.fold(
+                onSuccess = {
+                    _snackbarMessage.tryEmit("አዲስ የይለፍ ቃል በዳታቤዝ ተቀምጧል")
+                    onSaved()
+                },
+                onFailure = { err ->
+                    _snackbarMessage.tryEmit(err.localizedMessage ?: "የይለፍ ቃል መቀየር አልተቻለም")
+                }
+            )
+        }
+    }
+
+    fun approveOrRejectUser(
+        uid: String,
+        status: String,
+        role: String? = null,
+        assignedGroup: String? = null
+    ) {
+        val label = when {
+            role == UserRoles.AUDITOR && !assignedGroup.isNullOrBlank() ->
+                "ኦዲተር ጸድቋል • ቡድን፡ $assignedGroup"
+            role == UserRoles.ADMIN ->
+                "ወደ አስተዳዳሪነት ጸድቋል"
+            role == UserRoles.SIRA_ASFETSAMI ->
+                "ሥራ አስፈጻሚ ሚና ተሰጥቷል"
+            role == UserRoles.MAEKEL ->
+                "ማዕከል ሚና ተሰጥቷል"
+            role == UserRoles.VISITOR ->
+                "ወደ ጎብኚ ተቀይሯል"
+            status == UserStatuses.APPROVED ->
+                "ተጠቃሚ ጸድቋል"
+            else ->
+                "ሁኔታ ተዘምኗል"
+        }
+        runMutation(label) { auditRepo.updateUserApproval(uid, status, role, assignedGroup) }
+    }
+
+    fun syncExecutiveAndMaekelRostersIfOwner() {
+        val current = (profileGate.value as? ProfileGateState.Approved)?.profile ?: return
+        if (current.role != UserRoles.OWNER) return
+        val usersSnapshot = allUsers.value
+        if (usersSnapshot.isEmpty()) return
+        val rostersSnapshot = teamRosters.value
+        viewModelScope.launch {
+            financeBreadRepo.syncLeadershipUsersToTeamRosters(usersSnapshot, rostersSnapshot)
+        }
+    }
+
+    fun submitAccessInquiry(name: String, type: String, details: String) {
+        runMutation("ጥያቄዎ ለኃላፊው ተልኳል") {
+            auditRepo.submitAccessRequest(name, type, details)
+        }
+    }
+
+    fun resolveAccessInquiry(id: String, status: String) {
+        runMutation("ጥያቄው ተዘግቷል") {
+            auditRepo.resolveAccessRequest(id, status)
+        }
+    }
+
+    fun saveGlobalSettings(newSettings: SystemSettings) {
+        runMutation("አጠቃላይ ቅንብር ተቀምጧል") {
+            auditRepo.saveSystemSettings(newSettings)
+        }
+    }
+
+    fun updateMissionVisionPlan(
+        vision: String,
+        mission: String,
+        objectives: String,
+        plan: String
+    ) {
+        val updated = settings.value.copy(
+            gibiGubaeVision = vision.trim().take(2000),
+            gibiGubaeMission = mission.trim().take(2000),
+            gibiGubaeObjectives = objectives.trim().take(4000),
+            gibiGubaePlan = plan.trim().take(6000)
+        )
+        runMutation("የግቢ ጉባኤው ዓላማ፣ ራዕይ እና ዕቅድ ተዘምኗል") {
+            auditRepo.saveSystemSettings(updated)
+        }
+    }
+
+    fun transferOwnership(
+        targetUid: String,
+        targetEmail: String,
+        onTransferred: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = auditRepo.transferOwnership(
+                targetUid = targetUid,
+                targetEmail = targetEmail,
+                currentSettings = settings.value
+            )
+            _isBusy.value = false
+            result.fold(
+                onSuccess = {
+                    _snackbarMessage.tryEmit("የመተግበሪያው ባለቤትነት በተሳካ ሁኔታ ተላልፏል። ሚናዎ ወደ አስተዳዳሪነት ተቀይሯል።")
+                    onTransferred()
+                },
+                onFailure = { err ->
+                    _snackbarMessage.tryEmit(err.localizedMessage ?: "ባለቤትነት ማስተላለፍ አልተቻለም")
+                }
+            )
+        }
+    }
+
+    fun seedWorkspaceNow(isOwner: Boolean) {
+        runMutation("የመተዳደሪያ ደንብ እና 10 ክፍላት ተጫነዋል") {
+            auditRepo.initializeOfficialWorkspaceData(isOwner)
+        }
+    }
+
+    fun updateDepartment(
+        deptId: String,
+        leader: String,
+        secretary: String,
+        allocated: Double,
+        spent: Double,
+        executionPct: Double
+    ) {
+        runMutation("የክፍል መረጃ ተዘምኗል") {
+            auditRepo.updateDepartmentDetails(deptId, leader, secretary, allocated, spent, executionPct)
+        }
+    }
+
+    fun updateDepartmentBudgetFromFile(
+        deptId: String,
+        allocatedBudget: Double,
+        budgetFileName: String,
+        budgetIntendedAim: String,
+        budgetFileSummary: String
+    ) {
+        runMutation("የክፍሉ ዓመታዊ በጀት በሰነዱ መሠረት ተመድቧል") {
+            auditRepo.updateDepartmentBudgetFromFile(
+                deptId = deptId,
+                allocatedBudget = allocatedBudget,
+                budgetFileName = budgetFileName,
+                budgetIntendedAim = budgetIntendedAim,
+                budgetFileSummary = budgetFileSummary
+            )
+        }
+    }
+
+    fun createPlanTask(task: StrategicPlanTask) {
+        runMutation("ዕቅድ ተመዝግቧል") { auditRepo.createStrategicTask(task) }
+    }
+
+    fun updatePlanTaskProgress(
+        taskId: String,
+        q1: Double,
+        q2: Double,
+        q3: Double,
+        q4: Double,
+        status: String,
+        notes: String,
+        weightPoints: Double? = null,
+        targetCount: Double? = null
+    ) {
+        runMutation("የዕቅድ አፈጻጸም ተዘምኗል") {
+            auditRepo.updateStrategicTaskProgress(taskId, q1, q2, q3, q4, status, notes, weightPoints, targetCount)
+        }
+    }
+
+    fun addMonthlyActionPlan(plan: MonthlyActionPlan) {
+        runMutation("ወርሐዊ የድርጊት ዕቅድ ተመዝግቧል") {
+            auditRepo.createMonthlyActionPlan(plan)
+        }
+    }
+
+    fun editMonthlyActionPlan(planId: String, plan: MonthlyActionPlan) {
+        runMutation("ወርሐዊ የድርጊት ዕቅድ ተስተካክሏል") {
+            auditRepo.updateMonthlyActionPlan(planId, plan)
+        }
+    }
+
+    fun deleteMonthlyActionPlan(planId: String) {
+        runMutation("ወርሐዊ የድርጊት ዕቅድ ተሰርዟል") {
+            auditRepo.deleteMonthlyActionPlan(planId)
+        }
+    }
+
+    fun addBudgetRequest(req: BudgetRequest) {
+        runMutation("የበጀት ጥያቄ ተመዝግቧል") {
+            auditRepo.createBudgetRequest(req)
+        }
+    }
+
+    fun reviewBudgetRequest(id: String, status: String?, compliant: Boolean, notes: String) {
+        runMutation("የበጀት ግምገማ ተቀምጧል") {
+            auditRepo.updateBudgetRequestReview(id, status, compliant, notes)
+        }
+    }
+
+    fun attachBudgetRequestPhoto(id: String, photoBase64: String) {
+        runMutation("የበጀት ጥያቄ ፎቶ ተያይዟል") {
+            auditRepo.updateBudgetRequestPhoto(id, photoBase64)
+        }
+    }
+
+    fun addInspectionReport(report: InspectionReport) {
+        runMutation("የስብሰባ ኢንስፔክሽን ሪፖርት ተመዝግቧል") {
+            auditRepo.createInspectionReport(report)
+        }
+    }
+
+    fun editInspectionReport(reportId: String, report: InspectionReport) {
+        runMutation("የኢንስፔክሽን ቅጽ ተስተካክሏል") {
+            auditRepo.updateInspectionReport(reportId, report)
+        }
+    }
+
+    fun deleteInspectionReport(reportId: String) {
+        runMutation("የኢንስፔክሽን ቅጽ ተሰርዟል") {
+            auditRepo.deleteInspectionReport(reportId)
+        }
+    }
+
+    fun updateOrOverrideInspection(
+        reportId: String,
+        riskRating: String,
+        status: String,
+        correctiveActions: String,
+        overrideEntry: String?
+    ) {
+        runMutation("የኢንስፔክሽን ሪፖርት ተዘምኗል") {
+            auditRepo.overrideInspectionReport(reportId, riskRating, status, correctiveActions, overrideEntry)
+        }
+    }
+
+    fun addMonthlyAuditSummary(report: MonthlyAuditSummaryReport) {
+        runMutation("የወርሃዊ ኦዲት ማጠቃለያ ሪፖርት ተመዝግቧል") {
+            auditRepo.createMonthlyAuditSummary(report)
+        }
+    }
+
+    fun editMonthlyAuditSummary(reportId: String, report: MonthlyAuditSummaryReport) {
+        runMutation("የወርሃዊ ኦዲት ማጠቃለያ ሪፖርት ተስተካክሏል") {
+            auditRepo.updateMonthlyAuditSummary(reportId, report)
+        }
+    }
+
+    fun deleteMonthlyAuditSummary(reportId: String) {
+        runMutation("የወርሃዊ ኦዲት ማጠቃለያ ሪፖርት ተሰርዟል") {
+            auditRepo.deleteMonthlyAuditSummary(reportId)
+        }
+    }
+
+    fun addCourseInspectionReport(report: CourseInspectionReport) {
+        runMutation("የኮርስ መርሃግብር ኢንስፔክሽን ሪፖርት ተመዝግቧል") {
+            auditRepo.createCourseInspectionReport(report)
+        }
+    }
+
+    fun editCourseInspectionReport(reportId: String, report: CourseInspectionReport) {
+        runMutation("የኮርስ መርሃግብር ኢንስፔክሽን ሪፖርት ተስተካክሏል") {
+            auditRepo.updateCourseInspectionReport(reportId, report)
+        }
+    }
+
+    fun deleteCourseInspectionReport(reportId: String) {
+        runMutation("የኮርስ መርሃግብር ኢንስፔክሽን ሪፖርት ተሰርዟል") {
+            auditRepo.deleteCourseInspectionReport(reportId)
+        }
+    }
+
+    fun addTrainingReport(report: TrainingReport) {
+        runMutation("የስልጠና ሪፖርት ተመዝግቧል") {
+            auditRepo.createTrainingReport(report)
+        }
+    }
+
+    fun editTrainingReport(reportId: String, report: TrainingReport) {
+        runMutation("የስልጠና ሪፖርት ተስተካክሏል") {
+            auditRepo.updateTrainingReport(reportId, report)
+        }
+    }
+
+    fun deleteTrainingReport(reportId: String) {
+        runMutation("የስልጠና ሪፖርት ተሰርዟል") {
+            auditRepo.deleteTrainingReport(reportId)
+        }
+    }
+
+    fun addFinanceLedgerEntry(entry: FinanceLedgerEntry) {
+        runMutation("የፋይናንስ መዝገብ ገብቷል") {
+            financeBreadRepo.addFinanceEntry(entry)
+        }
+    }
+
+    fun toggleFinanceSettled(entryId: String, settled: Boolean) {
+        runMutation("የወጪ ማወራረጃ ሁኔታ ተዘምኗል") {
+            financeBreadRepo.toggleLedgerSettled(entryId, settled)
+        }
+    }
+
+    fun addFixedAsset(asset: FixedAsset) {
+        runMutation("ቋሚ ንብረት ተመዝግቧል") {
+            financeBreadRepo.addFixedAsset(asset)
+        }
+    }
+
+    fun updateFixedAsset(
+        assetId: String,
+        condition: String,
+        handoverSigned: Boolean,
+        trimesterDate: String,
+        yearEndHandover: Boolean
+    ) {
+        runMutation("የንብረት ቆጠራ ተዘምኗል") {
+            financeBreadRepo.updateFixedAssetAudit(assetId, condition, handoverSigned, trimesterDate, yearEndHandover)
+        }
+    }
+
+    fun updateFixedAssetFull(assetId: String, asset: FixedAsset) {
+        runMutation("ቋሚ ንብረት ተስተካክሏል") {
+            financeBreadRepo.updateFixedAssetFull(assetId, asset)
+        }
+    }
+
+    fun deleteFixedAsset(assetId: String) {
+        runMutation("ቋሚ ንብረት ተሰርዟል") {
+            financeBreadRepo.deleteFixedAsset(assetId)
+        }
+    }
+
+    fun addBreadDailyReport(report: BreadDailyReport) {
+        runMutation("የዕለቱ ዳቦ ሪፖርት ተመዝግቧል") {
+            financeBreadRepo.addBreadDailyReport(report)
+        }
+    }
+
+    fun updateBreadDailyReport(reportId: String, report: BreadDailyReport) {
+        runMutation("የዕለቱ ዳቦ ቅጽ ተስተካክሏል") {
+            financeBreadRepo.updateBreadDailyReport(reportId, report)
+        }
+    }
+
+    fun deleteBreadDailyReport(reportId: String) {
+        runMutation("የዕለቱ ዳቦ ቅጽ ተሰርዟል") {
+            financeBreadRepo.deleteBreadDailyReport(reportId)
+        }
+    }
+
+    fun confirmBreadHandover(reportId: String, receiver: String) {
+        runMutation("የፈረቃ ርክክብ ተረጋግጧል") {
+            financeBreadRepo.confirmBreadShiftHandover(reportId, receiver)
+        }
+    }
+
+    fun addMerchantLog(log: BreadMerchantLog) {
+        runMutation("የነጋዴ ዳቦ መዝገብ ገብቷል") {
+            financeBreadRepo.addBreadMerchantLog(log)
+        }
+    }
+
+    fun updateMerchantLog(logId: String, log: BreadMerchantLog) {
+        runMutation("የነጋዴ ዳቦ መዝገብ ተስተካክሏል") {
+            financeBreadRepo.updateBreadMerchantLog(logId, log)
+        }
+    }
+
+    fun deleteMerchantLog(logId: String) {
+        runMutation("የነጋዴ መዝገብ ተሰርዟል") {
+            financeBreadRepo.deleteBreadMerchantLog(logId)
+        }
+    }
+
+    fun settleMerchantDube(logId: String, collected: Double) {
+        runMutation("የዱቤ ክፍያ ተወራርዷል") {
+            financeBreadRepo.settleMerchantCredit(logId, collected)
+        }
+    }
+
+    fun saveBreadMerchantSheet(sheet: BreadMerchantSheet, onSavedId: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = financeBreadRepo.saveBreadMerchantSheet(sheet)
+            _isBusy.value = false
+            res.onSuccess { savedId ->
+                onSavedId(savedId)
+                val wasCachedOffline = OfflineFormSyncManager.consumeLastWriteWasCached()
+                if (wasCachedOffline) {
+                    _snackbarMessage.tryEmit(
+                        "ኢንተርኔት የለም — የነጋዴ ዱቤ ቅጹ በስልክዎ ተቀምጧል (Offline Cache)። ኢንተርኔት ሲኖር ወደ ዳታቤዝ ይጫናል።"
+                    )
+                } else {
+                    _snackbarMessage.tryEmit("የነጋዴ ዱቤ ቅጽ በቋሚነት ተቀምጧል")
+                }
+            }.onFailure { err ->
+                _snackbarMessage.tryEmit(err.localizedMessage ?: "ቅጹን ማስቀመጥ አልተቻለም")
+            }
+        }
+    }
+
+    fun deleteBreadMerchantSheet(sheetId: String) {
+        runMutation("የተቀመጠው የነጋዴ ዱቤ ቅጽ ተሰርዟል") {
+            financeBreadRepo.deleteBreadMerchantSheet(sheetId)
+        }
+    }
+
+    fun saveTeamMember(member: TeamRosterMember) {
+        runMutation("የቡድን አባል ተቀምጧል") {
+            financeBreadRepo.saveTeamMember(member)
+        }
+    }
+
+    fun deleteTeamMember(memberId: String) {
+        runMutation("ከዝርዝር ተሰርዟል") {
+            financeBreadRepo.deleteTeamMember(memberId)
+        }
+    }
+
+    fun renameTeamGroup(memberIds: List<String>, newGroupTitle: String) {
+        runMutation("የቡድን ስም ተቀይሯል") {
+            financeBreadRepo.renameTeamGroup(memberIds, newGroupTitle)
+        }
+    }
+
+    fun loadOfficialAuditGroups(isOwner: Boolean = false) {
+        runMutation("8 የኦዲት ቡድኖች ተጭነዋል") {
+            financeBreadRepo.loadOfficialAuditGroups(isOwner)
+        }
+    }
+
+    fun postBroadcast(
+        title: String,
+        message: String,
+        targetTeam: String,
+        priority: String,
+        attachmentLabel: String,
+        authorName: String
+    ) {
+        runMutation("ማስታወቂያ ተለጥፏል") {
+            financeBreadRepo.publishBroadcast(title, message, targetTeam, priority, attachmentLabel, authorName)
+        }
+    }
+
+    fun markBroadcastRead(broadcastId: String, readBy: List<String>) {
+        viewModelScope.launch {
+            financeBreadRepo.acknowledgeBroadcast(broadcastId, readBy)
+        }
+    }
+
+    fun deleteBroadcast(broadcastId: String) {
+        runMutation("ማስታወቂያው ተሰርዟል") {
+            financeBreadRepo.deleteBroadcast(broadcastId)
+        }
+    }
+
+    fun postSpiritualTeaching(teaching: SpiritualTeaching) {
+        runMutation("መንፈሳዊ ትምህርት ተለጥፏል") {
+            financeBreadRepo.createSpiritualTeaching(teaching)
+        }
+    }
+
+    fun updateSpiritualTeaching(teachingId: String, teaching: SpiritualTeaching) {
+        runMutation("መንፈሳዊ ትምህርት ተዘምኗል") {
+            financeBreadRepo.updateSpiritualTeaching(teachingId, teaching)
+        }
+    }
+
+    fun deleteSpiritualTeaching(teachingId: String) {
+        runMutation("መንፈሳዊ ትምህርት ተሰርዟል") {
+            financeBreadRepo.deleteSpiritualTeaching(teachingId)
+        }
+    }
+
+    fun createCustomForm(title: String, desc: String, module: String, fields: List<String>) {
+        runMutation("አዲስ ቅጽ ተፈጥሯል") {
+            financeBreadRepo.createDynamicForm(title, desc, module, fields)
+        }
+    }
+
+    fun submitCustomForm(formId: String, formTitle: String, answers: String, submitterName: String) {
+        runMutation("ቅጹ ተልኳል") {
+            financeBreadRepo.submitDynamicFormResponse(formId, formTitle, answers, submitterName)
+        }
+    }
+
+    fun saveAdminCandidate(candidate: AdminCandidate) {
+        runMutation("የአስተዳዳሪ ዕጩ ተቀምጧል") {
+            financeBreadRepo.saveAdminCandidate(candidate)
+        }
+    }
+
+    fun deleteAdminCandidate(candidateId: String) {
+        runMutation("የአስተዳዳሪ ዕጩ ተሰርዟል") {
+            financeBreadRepo.deleteAdminCandidate(candidateId)
+        }
+    }
+
+    fun addDevelopmentAsset(asset: DevelopmentAsset) {
+        runMutation("የክፍል ንብረት ቆጠራ ተመዝግቧል") {
+            financeBreadRepo.addDevelopmentAsset(asset)
+        }
+    }
+
+    fun updateDevelopmentAsset(assetId: String, asset: DevelopmentAsset) {
+        runMutation("የክፍል ንብረት ቆጠራ ተዘምኗል") {
+            financeBreadRepo.updateDevelopmentAsset(assetId, asset)
+        }
+    }
+
+    fun deleteDevelopmentAsset(assetId: String) {
+        runMutation("የክፍል ንብረት ቆጠራ ተሰርዟል") {
+            financeBreadRepo.deleteDevelopmentAsset(assetId)
+        }
+    }
+
+    fun sendGroupChatMessage(msg: GroupChatMessage) {
+        runMutation("መልዕክት ተልኳል") {
+            financeBreadRepo.sendGroupChatMessage(msg)
+        }
+    }
+
+    fun deleteGroupChatMessage(messageId: String) {
+        runMutation("የውይይት መልዕክት ተሰርዟል") {
+            financeBreadRepo.deleteGroupChatMessage(messageId)
+        }
+    }
+
+    fun addDepartmentAnnualDocument(doc: DepartmentAnnualDocument) {
+        runMutation("የዓመቱ ተግባርና በጀት ሰነድ በተናጠል ተመዝግቧል") {
+            auditRepo.addDepartmentAnnualDocument(doc)
+        }
+    }
+
+    fun deleteDepartmentAnnualDocument(docId: String) {
+        runMutation("የዓመቱ ሰነድ ተሰርዟል") {
+            auditRepo.deleteDepartmentAnnualDocument(docId)
+        }
+    }
+
+    fun updateBreadPurposePhoto(slot: String, photoBase64: String) {
+        val current = settings.value
+        val updated = when (slot) {
+            "needy_support" -> current.copy(breadNeedySupportPhotoBase64 = photoBase64)
+            "needy_feeding" -> current.copy(breadNeedyFeedingPhotoBase64 = photoBase64)
+            else -> current
+        }
+        runMutation("የጾም ዳቦ ዓላማ ፎቶ ተቀምጧል") {
+            auditRepo.saveSystemSettings(updated)
+        }
+    }
+
+    fun buildLiveOrganizedArchiveBundle(
+        title: String = "${settings.value.fiscalYear} — አሁን ያለው የተደራጀ መዝገብ",
+        nextFiscalYear: String = OrganizedArchiveUtils.suggestNextFiscalYear(settings.value.fiscalYear),
+        archivedByName: String = (profileGate.value as? ProfileGateState.Approved)?.profile?.displayName.orEmpty().ifBlank { "Owner" },
+        notes: String = "",
+        isLiveWorkspace: Boolean = true
+    ): OrganizedArchiveBundle = OrganizedArchiveUtils.buildLiveOrganizedBundle(
+        title = title,
+        nextFiscalYear = nextFiscalYear,
+        archivedByName = archivedByName,
+        notes = notes,
+        isLiveWorkspace = isLiveWorkspace,
+        settings = settings.value,
+        departments = departments.value,
+        strategicTasks = strategicTasks.value,
+        monthlyPlans = monthlyPlans.value,
+        annualDocuments = departmentAnnualDocuments.value,
+        budgetRequests = budgetRequests.value,
+        inspectionReports = inspectionReports.value,
+        monthlyAuditSummaries = monthlyAuditSummaries.value,
+        courseInspectionReports = courseInspectionReports.value,
+        financeLedger = financeLedger.value,
+        fixedAssets = fixedAssets.value,
+        developmentAssets = developmentAssets.value,
+        breadDailyReports = breadDailyReports.value,
+        breadMerchantLogs = breadMerchantLogs.value,
+        teamRosters = teamRosters.value,
+        broadcasts = broadcasts.value,
+        spiritualTeachings = spiritualTeachings.value,
+        dynamicSubmissions = dynamicFormSubmissions.value
+    )
+
+    fun saveArchiveSnapshotOnly(
+        archiveTitle: String,
+        notes: String,
+        onSaved: () -> Unit = {}
+    ) {
+        val currentProfile = (profileGate.value as? ProfileGateState.Approved)?.profile
+        val bundle = buildLiveOrganizedArchiveBundle(
+            title = archiveTitle.ifBlank { "${settings.value.fiscalYear} — የመረጃ ማኅደር" },
+            nextFiscalYear = settings.value.fiscalYear,
+            archivedByName = currentProfile?.displayName.orEmpty().ifBlank { "Owner" },
+            notes = notes,
+            isLiveWorkspace = false
+        )
+        val entity = OrganizedArchiveUtils.toFirestoreArchiveEntity(bundle)
+        runMutation("የተደራጀ የመረጃ ማኅደር በደህንነት ተቀምጧል") {
+            auditRepo.saveFiscalYearArchive(entity).map {
+                onSaved()
+            }
+        }
+    }
+
+    fun performNonDestructiveFreshStart(
+        options: FreshStartResetOptions,
+        onCompleted: () -> Unit = {}
+    ) {
+        val currentProfile = (profileGate.value as? ProfileGateState.Approved)?.profile
+        val bundle = buildLiveOrganizedArchiveBundle(
+            title = options.archiveTitle.ifBlank { "${settings.value.fiscalYear} — ሙሉ መዝገብ ማኅደር" },
+            nextFiscalYear = options.nextFiscalYear,
+            archivedByName = currentProfile?.displayName.orEmpty().ifBlank { "Owner" },
+            notes = options.notes,
+            isLiveWorkspace = false
+        )
+        val entity = OrganizedArchiveUtils.toFirestoreArchiveEntity(bundle)
+        runMutation("ሁሉም መረጃ በማኅደር ተቀምጦ መተግበሪያው ለ${options.nextFiscalYear} ከመነሻው ጀምሯል") {
+            auditRepo.performNonDestructiveFreshStart(
+                options = options,
+                archive = entity,
+                currentSettings = settings.value
+            ).map {
+                onCompleted()
+            }
+        }
+    }
+
+    fun buildJsonBackup(): String {
+        return buildLiveOrganizedArchiveBundle().rawJson
+    }
+
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
+    private companion object {
+        const val TAG = "AuditPortalVM"
+    }
+}

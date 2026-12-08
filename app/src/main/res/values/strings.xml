@@ -1,0 +1,57 @@
+<resources>
+    <string name="app_name">WKU Audit</string>
+
+    <!-- Official 3-Line Ethiopian Orthodox Institutional Header -->
+    <string name="header_invocation">በስመአብ ወወልድ ወመንፈስ ቅዱስ አሐዱ አምላክ አሜን</string>
+    <string name="header_institution">በኢ/ኦ/ተ/ቤ/ክ በሰ/ት/ቤቶች ማ/መምሪያ ወልቂጤ ማዕከል የወልቂጤ ዩኒቨርሲቲ ግቢ ጉባኤ</string>
+    <string name="header_department">ኦዲትና ኢንስፔክሽን ክፍል</string>
+
+    <!-- Navigation Destinations -->
+    <string name="nav_dashboard">ዳሽቦርድ</string>
+    <string name="nav_departments">ክፍላት (10)</string>
+    <string name="nav_audit">ኦዲት</string>
+    <string name="nav_bread">የጾም ዳቦ</string>
+    <string name="nav_team">ቡድን</string>
+    <string name="nav_admin">አስተዳደር</string>
+    <string name="nav_profile">መገለጫ</string>
+
+    <!-- User Profile Page -->
+    <string name="profile_edit_section_title">የግል መረጃ</string>
+    <string name="profile_edit_section_subtitle">በእርስዎና በክፍሉ ኃላፊ ሊስተካከል ይችላል</string>
+    <string name="profile_label_name">ሙሉ ስም *</string>
+    <string name="profile_placeholder_name">ሙሉ ስም ያስገቡ</string>
+    <string name="profile_label_phone">ስልክ ቁጥር</string>
+    <string name="profile_placeholder_phone">ለምሳሌ፡ 09XXXXXXXX</string>
+    <string name="profile_label_id">መታወቂያ ቁጥር</string>
+    <string name="profile_placeholder_id">ለምሳሌ፡ WKU/1234/16</string>
+    <string name="profile_label_yeneseha_abat">የንስሐ አባት</string>
+    <string name="profile_placeholder_yeneseha_abat">የንስሐ አባት ስም ያስገቡ</string>
+    <string name="profile_empty_placeholder">አልተሞላም</string>
+    <string name="profile_save_cta">አስቀምጥ</string>
+    <string name="cd_open_profile">የግል መገለጫ ክፈት</string>
+
+    <!-- AI Audit & EOTC Assistant -->
+    <string name="ai_chat_input_placeholder">ጥያቄዎን ይጠይቁ…</string>
+    <string name="cd_ai_send">መልዕክት ላክ</string>
+    <string name="cd_ai_clear">ውይይት አጽዳ</string>
+    <string name="cd_ai_copy">ምላሽ ቅዳ</string>
+    <string name="cd_ai_attach_photo">ፎቶ አያይዝ</string>
+    <string name="cd_ai_attach_file">ፋይል / ሰነድ አያይዝ</string>
+
+    <!-- Auth & Onboarding -->
+    <string name="auth_title">የዲጂታል ኦዲት ፖርታል</string>
+    <string name="auth_subtitle">የወልቂጤ ዩኒቨርሲቲ ግቢ ጉባኤ ኦዲትና ኢንስፔክሽን ክፍል</string>
+    <string name="auth_welcome_back">እንኳን ደህና መጡ</string>
+    <string name="auth_welcome_subtitle">በጎግል መለያዎ በአንድ ንክኪ ይግቡ — ለአዲስም ሆነ ለነባር አባላት ይሠራል</string>
+    <string name="auth_google_sign_in">በጎግል ይግቡ</string>
+    <string name="auth_signing_in">በመግባት ላይ…</string>
+    <string name="auth_pending_title">የፍቃድ ማረጋገጫ በመጠባበቅ ላይ</string>
+    <string name="auth_pending_body">መለያዎ ተመዝግቧል። የኦዲት ክፍል ኃላፊው እስኪያጸድቁትና ሚናዎን እስኪሰጡ ድረስ ይጠብቁ።</string>
+    <string name="auth_rejected_title">የመግቢያ ፍቃድ አልተፈቀደም</string>
+    <string name="auth_sign_out">ውጣ</string>
+    <string name="auth_access_help">የመለያ እገዛ</string>
+
+    <!-- Common Actions & Accessibility -->
+    <string name="cd_fellowship_logo">የወልቂጤ ዩኒቨርሲቲ ግቢ ጉባኤ አርማ</string>
+    <string name="cd_toggle_theme">ገጽታ ቀይር (ጨለማ/ብርሃን)</string>
+</resources>

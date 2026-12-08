@@ -1,0 +1,8 @@
+{
+  "name": "Remix Wku Audit dpt",
+  "description": "Digital portal for Wolkite University Gibi Gubae Audit \u0026 Inspection Department covering governance, strategic plans, department budgets, inspection \u0026 finance audits, fasting bread tracking, and team rosters.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

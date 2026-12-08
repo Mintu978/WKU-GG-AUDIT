@@ -1,0 +1,1379 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL PRIMITIVE HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function hasTransferredOwner() {
+      return exists(/databases/$(database)/documents/system_settings/global) &&
+        'ownerUid' in get(/databases/$(database)/documents/system_settings/global).data &&
+        get(/databases/$(database)/documents/system_settings/global).data.ownerUid is string &&
+        get(/databases/$(database)/documents/system_settings/global).data.ownerUid.size() > 0;
+    }
+
+    function isBootstrappedOwner() {
+      return isSignedIn() &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true &&
+        'email' in request.auth.token &&
+        request.auth.token.email == 'randomuse978@gmail.com' &&
+        !hasTransferredOwner();
+    }
+
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDocData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isOwner() {
+      return isSignedIn() && (
+        isBootstrappedOwner() ||
+        (userDocExists() && userDocData().status == 'approved' && userDocData().role == 'owner')
+      );
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        userDocExists() &&
+        userDocData().status == 'approved' &&
+        userDocData().role == 'admin';
+    }
+
+    function isAdminOrOwner() {
+      return isOwner() || isAdmin();
+    }
+
+    function isAuditor() {
+      return isSignedIn() &&
+        userDocExists() &&
+        userDocData().status == 'approved' &&
+        userDocData().role == 'auditor';
+    }
+
+    function isSiraAsfetsami() {
+      return isSignedIn() &&
+        userDocExists() &&
+        userDocData().status == 'approved' &&
+        userDocData().role == 'sira_asfetsami';
+    }
+
+    function isMaekel() {
+      return isSignedIn() &&
+        userDocExists() &&
+        userDocData().status == 'approved' &&
+        userDocData().role == 'maekel';
+    }
+
+    function isVisitor() {
+      return isSignedIn() &&
+        userDocExists() &&
+        userDocData().status == 'approved' &&
+        userDocData().role == 'visitor';
+    }
+
+    function isAuditStaff() {
+      return isOwner() || isAdmin() || isAuditor();
+    }
+
+    function isMonthlyPlanWindowOpen() {
+      return !exists(/databases/$(database)/documents/system_settings/global) ||
+        !('monthlyPlanForceClosed' in get(/databases/$(database)/documents/system_settings/global).data) ||
+        get(/databases/$(database)/documents/system_settings/global).data.monthlyPlanForceClosed != true;
+    }
+
+    function isApprovedMember() {
+      return isSignedIn() && (
+        isBootstrappedOwner() ||
+        (userDocExists() && userDocData().status == 'approved' &&
+          userDocData().role in ['owner', 'admin', 'auditor', 'sira_asfetsami', 'maekel'])
+      );
+    }
+
+    function hasExecutiveMembershipText(raw) {
+      return raw is string &&
+        raw.matches('.*(ጽሕፈት ቤት|ጽ/ቤት|ስራ አስፈጻሚ|ሥራ አስፈጻሚ|tsihefet|tsihfet|office_tsihefet_bet|exec_office|EXEC_OFFICE|sira_asfetsami).*');
+    }
+
+    function isTsihefetBetOrExecMember() {
+      return isApprovedMember() &&
+        userDocExists() && (
+          hasExecutiveMembershipText(userDocData().get('serviceDepartment', '')) ||
+          hasExecutiveMembershipText(userDocData().get('department', '')) ||
+          hasExecutiveMembershipText(userDocData().get('assignedGroup', ''))
+        );
+    }
+
+    function canUseGroupChatChannel(channel) {
+      return (channel == 'sira_asfetsami' && (isOwner() || isSiraAsfetsami() || isTsihefetBetOrExecMember())) ||
+        (channel == 'maekel_group' && (isOwner() || isAdmin() || isMaekel()));
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidStringList(val, maxItems) {
+      return val is list && val.size() <= maxItems && (val.size() == 0 || val[0] is string);
+    }
+
+    function isWorkspaceDoc(data) {
+      return data.workspaceId is string && data.workspaceId == 'wku_audit_main';
+    }
+
+    // --- VALIDATION BLUEPRINTS ---
+
+    function isValidUserProfile(data) {
+      return isWorkspaceDoc(data) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.requestedRole in ['owner', 'admin', 'auditor', 'sira_asfetsami', 'maekel', 'visitor'] &&
+        data.role in ['owner', 'admin', 'auditor', 'sira_asfetsami', 'maekel', 'visitor'] &&
+        data.status in ['pending_approval', 'approved', 'rejected'] &&
+        isValidOptionalString(data, 'department', 120) &&
+        isValidOptionalString(data, 'batch', 60) &&
+        isValidOptionalString(data, 'serviceDepartment', 160) &&
+        isValidOptionalString(data, 'responsibility', 60) &&
+        isValidOptionalString(data, 'phone', 40) &&
+        isValidOptionalString(data, 'sex', 30) &&
+        isValidOptionalString(data, 'idNumber', 80) &&
+        isValidOptionalString(data, 'yenesehaAbat', 120) &&
+        isValidOptionalString(data, 'assignedGroup', 120) &&
+        isValidOptionalString(data, 'portalPasswordHash', 256) &&
+        isValidOptionalString(data, 'passwordResetBy', 128) &&
+        (!('passwordUpdatedAt' in data) || data.passwordUpdatedAt == null || isValidTimestamp(data.passwordUpdatedAt)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAccessRequest(data) {
+      return isWorkspaceDoc(data) &&
+        data.requesterUid is string && data.requesterUid.size() >= 1 && data.requesterUid.size() <= 128 &&
+        data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 120 &&
+        data.requesterEmail is string && data.requesterEmail.size() >= 3 && data.requesterEmail.size() <= 200 &&
+        data.requestType in ['access_recovery', 'password_reset', 'role_upgrade', 'account_help'] &&
+        data.details is string && data.details.size() >= 1 && data.details.size() <= 1000 &&
+        data.status in ['open', 'resolved', 'dismissed'] &&
+        isValidOptionalString(data, 'resolvedBy', 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSystemSettings(data) {
+      return isWorkspaceDoc(data) &&
+        data.fiscalYear is string && data.fiscalYear.size() >= 1 && data.fiscalYear.size() <= 40 &&
+        data.leaderTitle is string && data.leaderTitle.size() >= 1 && data.leaderTitle.size() <= 120 &&
+        data.leaderNamePlaceholder is string && data.leaderNamePlaceholder.size() <= 120 &&
+        data.gaApprovedBudget is number && data.gaApprovedBudget >= 0 &&
+        isValidOptionalString(data, 'gaMinutesRef', 120) &&
+        data.totalPlanPointsTarget is number && data.totalPlanPointsTarget >= 0 &&
+        data.breadPriceTiers is string && data.breadPriceTiers.size() >= 1 && data.breadPriceTiers.size() <= 200 &&
+        isValidOptionalString(data, 'customLogoBase64', 250000) &&
+        isValidOptionalString(data, 'breadNeedySupportPhotoBase64', 350000) &&
+        isValidOptionalString(data, 'breadNeedyFeedingPhotoBase64', 350000) &&
+        isValidOptionalString(data, 'ownerUid', 128) &&
+        isValidOptionalString(data, 'ownerEmail', 200) &&
+        isValidOptionalString(data, 'gibiGubaeVision', 2000) &&
+        isValidOptionalString(data, 'gibiGubaeMission', 2000) &&
+        isValidOptionalString(data, 'gibiGubaeObjectives', 4000) &&
+        isValidOptionalString(data, 'gibiGubaePlan', 6000) &&
+        (!('monthlyPlanOpenDay' in data) || (data.monthlyPlanOpenDay is int && data.monthlyPlanOpenDay >= 1 && data.monthlyPlanOpenDay <= 30)) &&
+        (!('monthlyPlanDeadlineDay' in data) || (data.monthlyPlanDeadlineDay is int && data.monthlyPlanDeadlineDay >= 1 && data.monthlyPlanDeadlineDay <= 30)) &&
+        (!('monthlyPlanWindowEnabled' in data) || data.monthlyPlanWindowEnabled is bool) &&
+        (!('monthlyPlanForceClosed' in data) || data.monthlyPlanForceClosed is bool) &&
+        isValidOptionalString(data, 'githubUpdateRepo', 200) &&
+        isValidOptionalString(data, 'latestApkDownloadUrl', 1000) &&
+        (!('latestAppVersionCode' in data) || (data.latestAppVersionCode is int && data.latestAppVersionCode >= 0 && data.latestAppVersionCode <= 2100000000)) &&
+        isValidOptionalString(data, 'latestAppVersionName', 60) &&
+        isValidOptionalString(data, 'appUpdateReleaseNotes', 1500) &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDepartment(data) {
+      return isWorkspaceDoc(data) &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 40 &&
+        data.amharicName is string && data.amharicName.size() >= 1 && data.amharicName.size() <= 160 &&
+        data.englishName is string && data.englishName.size() >= 1 && data.englishName.size() <= 160 &&
+        isValidStringList(data.subDivisions, 25) &&
+        isValidStringList(data.sectors, 25) &&
+        data.leaderNamePlaceholder is string && data.leaderNamePlaceholder.size() <= 120 &&
+        data.secretaryNamePlaceholder is string && data.secretaryNamePlaceholder.size() <= 120 &&
+        isValidStringList(data.bylawMandates, 30) &&
+        data.allocatedBudget is number && data.allocatedBudget >= 0 &&
+        data.spentBudget is number && data.spentBudget >= 0 &&
+        data.executionPercent is number && data.executionPercent >= 0 && data.executionPercent <= 100 &&
+        isValidOptionalString(data, 'budgetFileName', 200) &&
+        isValidOptionalString(data, 'budgetIntendedAim', 1000) &&
+        isValidOptionalString(data, 'budgetFileSummary', 2000) &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStrategicPlanTask(data) {
+      return isWorkspaceDoc(data) &&
+        data.divisionCode in ['DIV1_MAIN', 'DIV2_OPERATIONAL', 'DIV3_FINANCE', 'DEPT_GOAL'] &&
+        data.taskCode is string && data.taskCode.size() >= 1 && data.taskCode.size() <= 30 &&
+        data.departmentId is string && data.departmentId.size() >= 1 && data.departmentId.size() <= 80 &&
+        data.titleAmharic is string && data.titleAmharic.size() >= 1 && data.titleAmharic.size() <= 400 &&
+        data.kpiMetric is string && data.kpiMetric.size() <= 200 &&
+        data.weightPoints is number && data.weightPoints >= 0 && data.weightPoints <= 1000 &&
+        data.targetCount is number && data.targetCount >= 0 &&
+        data.q1Done is number && data.q1Done >= 0 &&
+        data.q2Done is number && data.q2Done >= 0 &&
+        data.q3Done is number && data.q3Done >= 0 &&
+        data.q4Done is number && data.q4Done >= 0 &&
+        data.status in ['not_started', 'in_progress', 'completed', 'delayed'] &&
+        isValidOptionalString(data, 'notes', 1000) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMonthlyActionPlan(data) {
+      return isWorkspaceDoc(data) &&
+        data.departmentId is string && data.departmentId.size() >= 1 && data.departmentId.size() <= 80 &&
+        data.departmentName is string && data.departmentName.size() >= 1 && data.departmentName.size() <= 160 &&
+        data.monthAmharic is string && data.monthAmharic.size() >= 1 && data.monthAmharic.size() <= 40 &&
+        data.fiscalYear is string && data.fiscalYear.size() >= 1 && data.fiscalYear.size() <= 40 &&
+        data.activityTitle is string && data.activityTitle.size() >= 1 && data.activityTitle.size() <= 300 &&
+        data.expectedOutcome is string && data.expectedOutcome.size() <= 1000 &&
+        data.plannedBudget is number && data.plannedBudget >= 0 &&
+        data.actualProgressPercent is number && data.actualProgressPercent >= 0 && data.actualProgressPercent <= 100 &&
+        data.status in ['draft', 'submitted', 'reviewed', 'completed'] &&
+        isValidOptionalString(data, 'attachmentBase64', 250000) &&
+        isValidOptionalString(data, 'departmentHeadName', 120) &&
+        isValidOptionalString(data, 'preparedDate', 40) &&
+        isValidOptionalString(data, 'monthlyObjective', 1000) &&
+        isValidOptionalString(data, 'actionItemsTable', 8000) &&
+        isValidOptionalString(data, 'requiredResourcesTable', 4000) &&
+        isValidOptionalString(data, 'deptChallenges', 2000) &&
+        isValidOptionalString(data, 'deptSolutionsNextSteps', 2000) &&
+        isValidOptionalString(data, 'preparedBySignature', 160) &&
+        isValidOptionalString(data, 'auditAlignmentScore', 80) &&
+        isValidOptionalString(data, 'auditFindingsComments', 2000) &&
+        isValidOptionalString(data, 'auditNextMonthDirection', 2000) &&
+        isValidOptionalString(data, 'reviewedByNameDate', 160) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBudgetRequest(data) {
+      return isWorkspaceDoc(data) &&
+        data.departmentId is string && data.departmentId.size() >= 1 && data.departmentId.size() <= 80 &&
+        data.departmentName is string && data.departmentName.size() >= 1 && data.departmentName.size() <= 160 &&
+        data.lineItem is string && data.lineItem.size() >= 1 && data.lineItem.size() <= 200 &&
+        data.requestedAmount is number && data.requestedAmount >= 0 &&
+        data.purpose is string && data.purpose.size() >= 1 && data.purpose.size() <= 1000 &&
+        data.minutesRef is string && data.minutesRef.size() <= 120 &&
+        isValidOptionalString(data, 'docPhotoBase64', 250000) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.auditorCompliant is bool &&
+        isValidOptionalString(data, 'auditorNotes', 1000) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidInspectionReport(data) {
+      return isWorkspaceDoc(data) &&
+        data.meetingTitle is string && data.meetingTitle.size() >= 1 && data.meetingTitle.size() <= 200 &&
+        isValidOptionalString(data, 'documentRefNo', 120) &&
+        data.meetingDate is string && data.meetingDate.size() >= 1 && data.meetingDate.size() <= 40 &&
+        isValidOptionalString(data, 'auditTime', 60) &&
+        data.venue is string && data.venue.size() <= 160 &&
+        isValidOptionalString(data, 'auditedDepartment', 200) &&
+        (!('auditScopeType' in data) || data.auditScopeType == null || data.auditScopeType in ['regular', 'emergency']) &&
+        data.invitedCount is int && data.invitedCount >= 0 && data.invitedCount <= 10000 &&
+        data.presentCount is int && data.presentCount >= 0 && data.presentCount <= 10000 &&
+        data.quorumMet is bool &&
+        data.approvedAgendas is string && data.approvedAgendas.size() <= 2500 &&
+        data.findingExecution is string && data.findingExecution.size() <= 2000 &&
+        data.findingParticipation is string && data.findingParticipation.size() <= 2000 &&
+        data.findingMinutes is string && data.findingMinutes.size() <= 2000 &&
+        isValidOptionalString(data, 'findingFinancial', 2000) &&
+        data.rootCauses is string && data.rootCauses.size() <= 2000 &&
+        data.riskRating in ['low', 'medium', 'high'] &&
+        (!('overallAuditRating' in data) || data.overallAuditRating == null || data.overallAuditRating in ['satisfactory', 'needs_improvement', 'unsatisfactory']) &&
+        data.correctiveActions is string && data.correctiveActions.size() <= 4000 &&
+        data.auditorNamePlaceholder is string && data.auditorNamePlaceholder.size() <= 120 &&
+        isValidOptionalString(data, 'auditorTitle', 120) &&
+        isValidOptionalString(data, 'auditorSignDate', 40) &&
+        data.chairpersonNamePlaceholder is string && data.chairpersonNamePlaceholder.size() <= 120 &&
+        isValidOptionalString(data, 'approverTitle', 120) &&
+        isValidOptionalString(data, 'approverSignDate', 40) &&
+        data.status in ['submitted', 'reviewed', 'resolved'] &&
+        isValidOptionalString(data, 'overrideHistory', 3000) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBylawArticle(data) {
+      return isWorkspaceDoc(data) &&
+        data.articleNumber is int && data.articleNumber >= 1 && data.articleNumber <= 200 &&
+        data.amharicTitle is string && data.amharicTitle.size() >= 1 && data.amharicTitle.size() <= 240 &&
+        data.englishTitle is string && data.englishTitle.size() >= 1 && data.englishTitle.size() <= 240 &&
+        data.summaryAmharic is string && data.summaryAmharic.size() >= 1 && data.summaryAmharic.size() <= 3000 &&
+        data.departmentScope is string && data.departmentScope.size() <= 120 &&
+        data.keyRules is string && data.keyRules.size() <= 2000 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFinanceLedgerEntry(data) {
+      return isWorkspaceDoc(data) &&
+        data.entryType in ['income', 'expense'] &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 120 &&
+        data.departmentId is string && data.departmentId.size() >= 1 && data.departmentId.size() <= 80 &&
+        data.departmentName is string && data.departmentName.size() >= 1 && data.departmentName.size() <= 160 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 500 &&
+        data.amount is number && data.amount >= 0 &&
+        data.entryDate is string && data.entryDate.size() >= 1 && data.entryDate.size() <= 40 &&
+        data.minutesRef is string && data.minutesRef.size() <= 120 &&
+        data.unplannedFlag is bool &&
+        data.settledFlag is bool &&
+        isValidOptionalString(data, 'receiptPhotoBase64', 250000) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFixedAsset(data) {
+      return isWorkspaceDoc(data) &&
+        data.assetCode is string && data.assetCode.size() >= 1 && data.assetCode.size() <= 60 &&
+        data.assetName is string && data.assetName.size() >= 1 && data.assetName.size() <= 200 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 100 &&
+        data.quantity is int && data.quantity >= 0 && data.quantity <= 100000 &&
+        data.condition in ['good', 'needs_repair', 'damaged', 'missing'] &&
+        data.assignedDepartment is string && data.assignedDepartment.size() >= 1 && data.assignedDepartment.size() <= 160 &&
+        data.handoverSigned is bool &&
+        data.trimesterCountDate is string && data.trimesterCountDate.size() <= 40 &&
+        data.yearEndCenterHandover is bool &&
+        isValidOptionalString(data, 'notes', 1000) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBreadDailyReport(data) {
+      return isWorkspaceDoc(data) &&
+        data.reportDate is string && data.reportDate.size() >= 1 && data.reportDate.size() <= 40 &&
+        data.weekNumber is int && data.weekNumber >= 1 && data.weekNumber <= 20 &&
+        data.monthLabel is string && data.monthLabel.size() >= 1 && data.monthLabel.size() <= 60 &&
+        data.totalIssued is int && data.totalIssued >= 0 &&
+        data.givenToNeedy is int && data.givenToNeedy >= 0 &&
+        data.soldCount is int && data.soldCount >= 0 &&
+        data.tierBreakdown is string && data.tierBreakdown.size() <= 500 &&
+        data.totalRevenueBirr is number && data.totalRevenueBirr >= 0 &&
+        data.bankDepositedBirr is number && data.bankDepositedBirr >= 0 &&
+        isValidOptionalString(data, 'depositSlipBase64', 250000) &&
+        data.auditorOnDuty is string && data.auditorOnDuty.size() <= 120 &&
+        data.handoverConfirmed is bool &&
+        data.handoverReceiver is string && data.handoverReceiver.size() <= 120 &&
+        isValidOptionalString(data, 'notes', 1000) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBreadMerchantLog(data) {
+      return isWorkspaceDoc(data) &&
+        data.dailyReportId is string && data.dailyReportId.size() >= 1 && data.dailyReportId.size() <= 128 &&
+        data.reportDate is string && data.reportDate.size() >= 1 && data.reportDate.size() <= 40 &&
+        data.merchantName is string && data.merchantName.size() >= 1 && data.merchantName.size() <= 120 &&
+        data.grade is string && data.grade.size() <= 60 &&
+        data.breadCount is int && data.breadCount >= 0 &&
+        data.breadBirr is number && data.breadBirr >= 0 &&
+        data.unpaidCreditToday is number && data.unpaidCreditToday >= 0 &&
+        data.yesterdayCreditCollected is number && data.yesterdayCreditCollected >= 0 &&
+        data.settled is bool &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTeamRosterMember(data) {
+      return isWorkspaceDoc(data) &&
+        data.section in ['leadership', 'operational', 'finance', 'bread_shift', 'sira_asfetsami', 'maekel'] &&
+        data.roleTitle is string && data.roleTitle.size() >= 1 && data.roleTitle.size() <= 160 &&
+        data.memberNamePlaceholder is string && data.memberNamePlaceholder.size() <= 120 &&
+        data.phone is string && data.phone.size() <= 40 &&
+        data.batchDepartment is string && data.batchDepartment.size() <= 120 &&
+        data.assignedDuties is string && data.assignedDuties.size() <= 500 &&
+        data.shiftDay is string && data.shiftDay.size() <= 60 &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 500 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBroadcast(data) {
+      return isWorkspaceDoc(data) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 2000 &&
+        data.targetTeam in ['all', 'operational', 'finance', 'bread_shift', 'sira_asfetsami', 'maekel', 'visitor'] &&
+        isValidOptionalString(data, 'attachmentLabel', 160) &&
+        data.priority in ['normal', 'urgent'] &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120 &&
+        isValidStringList(data.readByUids, 200) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDynamicForm(data) {
+      return isWorkspaceDoc(data) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.description is string && data.description.size() <= 1000 &&
+        data.targetModule is string && data.targetModule.size() >= 1 && data.targetModule.size() <= 80 &&
+        isValidStringList(data.fields, 50) &&
+        data.active is bool &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDynamicFormSubmission(data) {
+      return isWorkspaceDoc(data) &&
+        data.formId is string && data.formId.size() >= 1 && data.formId.size() <= 128 &&
+        data.formTitle is string && data.formTitle.size() >= 1 && data.formTitle.size() <= 200 &&
+        data.answers is string && data.answers.size() >= 1 && data.answers.size() <= 5000 &&
+        data.submittedBy is string && data.submittedBy.size() >= 1 && data.submittedBy.size() <= 128 &&
+        data.submitterName is string && data.submitterName.size() >= 1 && data.submitterName.size() <= 120 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAdminCandidate(data) {
+      return isWorkspaceDoc(data) &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
+        data.email is string && data.email.size() <= 200 &&
+        data.phone is string && data.phone.size() <= 40 &&
+        data.department is string && data.department.size() <= 160 &&
+        data.proposedRole in ['admin', 'deputy_admin'] &&
+        data.status in ['shortlisted', 'nominated', 'approved', 'declined'] &&
+        data.notes is string && data.notes.size() <= 1000 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSpiritualTeaching(data) {
+      return isWorkspaceDoc(data) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        data.bodyText is string && data.bodyText.size() <= 8000 &&
+        isValidOptionalString(data, 'photoBase64', 250000) &&
+        isValidOptionalString(data, 'audioUrl', 1000) &&
+        isValidOptionalString(data, 'audioBase64', 600000) &&
+        isValidOptionalString(data, 'audioLocalPath', 400) &&
+        isValidOptionalString(data, 'audioFileName', 160) &&
+        (!('audioFileSizeBytes' in data) || data.audioFileSizeBytes == null || (data.audioFileSizeBytes is int && data.audioFileSizeBytes >= 0 && data.audioFileSizeBytes <= 52428800)) &&
+        isValidOptionalString(data, 'linkUrl', 1000) &&
+        isValidOptionalString(data, 'linkLabel', 160) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120 &&
+        data.authorRole in ['owner', 'admin'] &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBreadMerchantSheet(data) {
+      return isWorkspaceDoc(data) &&
+        data.sheetTitle is string && data.sheetTitle.size() >= 1 && data.sheetTitle.size() <= 160 &&
+        data.dateOne is string && data.dateOne.size() >= 1 && data.dateOne.size() <= 40 &&
+        data.dateTwo is string && data.dateTwo.size() >= 1 && data.dateTwo.size() <= 40 &&
+        isValidOptionalString(data, 'd1SoldBread', 40) &&
+        isValidOptionalString(data, 'd2SoldBread', 40) &&
+        isValidOptionalString(data, 'd1SoldBirr', 40) &&
+        isValidOptionalString(data, 'd2SoldBirr', 40) &&
+        isValidOptionalString(data, 'd1RemainingBirr', 40) &&
+        isValidOptionalString(data, 'd2RemainingBirr', 40) &&
+        isValidOptionalString(data, 'd1NetIncomeBirr', 40) &&
+        isValidOptionalString(data, 'd2NetIncomeBirr', 40) &&
+        isValidOptionalString(data, 'notes', 1000) &&
+        data.savedByName is string && data.savedByName.size() >= 1 && data.savedByName.size() <= 120 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDevelopmentAsset(data) {
+      return isWorkspaceDoc(data) &&
+        data.itemCode is string && data.itemCode.size() >= 1 && data.itemCode.size() <= 60 &&
+        data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 200 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 120 &&
+        data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40 &&
+        data.openingQty is int && data.openingQty >= 0 && data.openingQty <= 1000000 &&
+        data.addedQty is int && data.addedQty >= 0 && data.addedQty <= 1000000 &&
+        data.damagedOrDisposedQty is int && data.damagedOrDisposedQty >= 0 && data.damagedOrDisposedQty <= 1000000 &&
+        data.currentBalanceQty is int && data.currentBalanceQty >= 0 && data.currentBalanceQty <= 1000000 &&
+        data.unitValueBirr is number && data.unitValueBirr >= 0 &&
+        data.totalValueBirr is number && data.totalValueBirr >= 0 &&
+        data.custodian is string && data.custodian.size() <= 160 &&
+        data.condition in ['good', 'needs_repair', 'damaged', 'missing'] &&
+        data.countDate is string && data.countDate.size() <= 40 &&
+        data.handoverSigned is bool &&
+        data.get('departmentId', '') is string &&
+        data.get('departmentName', '') is string &&
+        data.get('trackingMonth', '') is string &&
+        data.get('factoryNumber', '') is string &&
+        data.get('registrationNumber', '') is string &&
+        data.get('receiverName', '') is string &&
+        data.get('giverName', '') is string &&
+        data.get('giverDepartment', '') is string &&
+        data.get('jobPosition', '') is string &&
+        data.get('storeOffice', '') is string &&
+        data.get('receiverSignature', '') is string &&
+        data.get('giverSignature', '') is string &&
+        data.get('observerOne', '') is string &&
+        data.get('observerTwo', '') is string &&
+        data.get('monthlyCheckStatus', 'pending') in ['pending', 'verified', 'issue_found'] &&
+        data.get('monthlyCheckNotes', '') is string &&
+        data.get('monthlyCheckedDate', '') is string &&
+        data.get('notes', '') is string && data.get('notes', '').size() <= 1000 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidGroupChatMessage(data) {
+      return isWorkspaceDoc(data) &&
+        data.channel in ['sira_asfetsami', 'maekel_group'] &&
+        data.messageType in ['text', 'photo', 'audio', 'file'] &&
+        isValidOptionalString(data, 'text', 4000) &&
+        isValidOptionalString(data, 'attachmentName', 200) &&
+        isValidOptionalString(data, 'attachmentMimeType', 120) &&
+        isValidOptionalString(data, 'attachmentBase64', 600000) &&
+        isValidOptionalString(data, 'attachmentLocalPath', 400) &&
+        isValidOptionalString(data, 'attachmentUrl', 1000) &&
+        (!('attachmentSizeBytes' in data) || data.attachmentSizeBytes == null || (data.attachmentSizeBytes is int && data.attachmentSizeBytes >= 0 && data.attachmentSizeBytes <= 52428800)) &&
+        data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        data.senderRole in ['owner', 'admin', 'auditor', 'sira_asfetsami', 'maekel'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDepartmentAnnualDocument(data) {
+      return isWorkspaceDoc(data) &&
+        data.departmentId is string && data.departmentId.size() >= 1 && data.departmentId.size() <= 80 &&
+        data.departmentName is string && data.departmentName.size() >= 1 && data.departmentName.size() <= 160 &&
+        data.fiscalYear is string && data.fiscalYear.size() >= 1 && data.fiscalYear.size() <= 40 &&
+        data.documentTitle is string && data.documentTitle.size() >= 1 && data.documentTitle.size() <= 200 &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 240 &&
+        data.extractedPlan is string && data.extractedPlan.size() <= 10000 &&
+        data.extractedBudget is string && data.extractedBudget.size() <= 10000 &&
+        data.allocatedBudgetBirr is number && data.allocatedBudgetBirr >= 0 &&
+        data.uploadedByName is string && data.uploadedByName.size() >= 1 && data.uploadedByName.size() <= 120 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMonthlyAuditSummary(data) {
+      return isWorkspaceDoc(data) &&
+        data.documentRefNo is string && data.documentRefNo.size() >= 1 && data.documentRefNo.size() <= 120 &&
+        data.auditMonth is string && data.auditMonth.size() >= 1 && data.auditMonth.size() <= 40 &&
+        data.fiscalYear is string && data.fiscalYear.size() >= 1 && data.fiscalYear.size() <= 40 &&
+        data.completionDate is string && data.completionDate.size() <= 40 &&
+        data.auditedDepartmentsCount is int && data.auditedDepartmentsCount >= 0 && data.auditedDepartmentsCount <= 10 &&
+        data.executiveSummary is string && data.executiveSummary.size() <= 3000 &&
+        data.coverageNotes is string && data.coverageNotes.size() <= 600 &&
+        data.deptStatusTable is string && data.deptStatusTable.size() <= 8000 &&
+        data.quorumParticipationSummary is string && data.quorumParticipationSummary.size() <= 2500 &&
+        data.memberQuestionsTable is string && data.memberQuestionsTable.size() <= 8000 &&
+        data.legalitySummary is string && data.legalitySummary.size() <= 2500 &&
+        data.financeAssetSummary is string && data.financeAssetSummary.size() <= 2500 &&
+        data.followUpPlanSummary is string && data.followUpPlanSummary.size() <= 2500 &&
+        data.agendasTable is string && data.agendasTable.size() <= 12000 &&
+        data.rootCauseSummary is string && data.rootCauseSummary.size() <= 2500 &&
+        data.highRiskCount is int && data.highRiskCount >= 0 && data.highRiskCount <= 10 &&
+        data.mediumRiskCount is int && data.mediumRiskCount >= 0 && data.mediumRiskCount <= 10 &&
+        data.lowRiskCount is int && data.lowRiskCount >= 0 && data.lowRiskCount <= 10 &&
+        data.overallCenterRating in ['satisfactory', 'needs_improvement', 'unsatisfactory'] &&
+        data.correctiveActionsTable is string && data.correctiveActionsTable.size() <= 10000 &&
+        data.leadAuditorName is string && data.leadAuditorName.size() <= 120 &&
+        data.leadAuditorTitle is string && data.leadAuditorTitle.size() <= 120 &&
+        data.leadAuditorDate is string && data.leadAuditorDate.size() <= 40 &&
+        data.auditHeadName is string && data.auditHeadName.size() <= 120 &&
+        data.auditHeadTitle is string && data.auditHeadTitle.size() <= 120 &&
+        data.auditHeadDate is string && data.auditHeadDate.size() <= 40 &&
+        data.centerDirectorName is string && data.centerDirectorName.size() <= 120 &&
+        data.centerDirectorTitle is string && data.centerDirectorTitle.size() <= 120 &&
+        data.centerDirectorDate is string && data.centerDirectorDate.size() <= 40 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCourseInspectionReport(data) {
+      return isWorkspaceDoc(data) &&
+        data.documentRefNo is string && data.documentRefNo.size() >= 1 && data.documentRefNo.size() <= 120 &&
+        data.reportDate is string && data.reportDate.size() >= 1 && data.reportDate.size() <= 40 &&
+        data.sessionTimeRange is string && data.sessionTimeRange.size() <= 80 &&
+        data.maleStudentCount is int && data.maleStudentCount >= 0 && data.maleStudentCount <= 10000 &&
+        data.femaleStudentCount is int && data.femaleStudentCount >= 0 && data.femaleStudentCount <= 10000 &&
+        data.courseTitle is string && data.courseTitle.size() >= 1 && data.courseTitle.size() <= 200 &&
+        data.teacherName is string && data.teacherName.size() <= 120 &&
+        data.batchName is string && data.batchName.size() <= 80 &&
+        data.auditObjective is string && data.auditObjective.size() <= 1200 &&
+        data.auditScope is string && data.auditScope.size() <= 1200 &&
+        data.findingScheduleCompliance is string && data.findingScheduleCompliance.size() <= 2000 &&
+        data.findingDogmaAlignment is string && data.findingDogmaAlignment.size() <= 2000 &&
+        data.findingTeacherPreparedness is string && data.findingTeacherPreparedness.size() <= 2000 &&
+        data.findingMaterialsQuality is string && data.findingMaterialsQuality.size() <= 2000 &&
+        data.findingBylawCompliance is string && data.findingBylawCompliance.size() <= 2000 &&
+        data.rootCauseOne is string && data.rootCauseOne.size() <= 1500 &&
+        data.rootCauseTwo is string && data.rootCauseTwo.size() <= 1500 &&
+        data.riskRating in ['low', 'medium', 'high'] &&
+        data.feedbackStrengths is string && data.feedbackStrengths.size() <= 2000 &&
+        data.feedbackGaps is string && data.feedbackGaps.size() <= 2000 &&
+        data.feedbackRecommendations is string && data.feedbackRecommendations.size() <= 2000 &&
+        data.auditorName is string && data.auditorName.size() <= 120 &&
+        data.auditorDate is string && data.auditorDate.size() <= 40 &&
+        data.approverName is string && data.approverName.size() <= 120 &&
+        data.approverDate is string && data.approverDate.size() <= 40 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFiscalYearArchive(data) {
+      return isWorkspaceDoc(data) &&
+        data.archiveTitle is string && data.archiveTitle.size() >= 1 && data.archiveTitle.size() <= 200 &&
+        data.fiscalYear is string && data.fiscalYear.size() >= 1 && data.fiscalYear.size() <= 40 &&
+        data.nextFiscalYear is string && data.nextFiscalYear.size() >= 1 && data.nextFiscalYear.size() <= 40 &&
+        data.archivedDateLabel is string && data.archivedDateLabel.size() >= 1 && data.archivedDateLabel.size() <= 80 &&
+        data.archivedByName is string && data.archivedByName.size() >= 1 && data.archivedByName.size() <= 120 &&
+        isValidOptionalString(data, 'notes', 1500) &&
+        data.totalRecordsCount is int && data.totalRecordsCount >= 0 && data.totalRecordsCount <= 1000000 &&
+        data.totalIncomeBirr is number && data.totalIncomeBirr >= 0 &&
+        data.totalExpenseBirr is number && data.totalExpenseBirr >= 0 &&
+        data.gaApprovedBudgetBirr is number && data.gaApprovedBudgetBirr >= 0 &&
+        data.breadRevenueBirr is number && data.breadRevenueBirr >= 0 &&
+        data.categoryCountsJson is string && data.categoryCountsJson.size() >= 2 && data.categoryCountsJson.size() <= 8000 &&
+        data.organizedDataJson is string && data.organizedDataJson.size() >= 2 && data.organizedDataJson.size() <= 800000 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTrainingReport(data) {
+      return isWorkspaceDoc(data) &&
+        data.documentRefNo is string && data.documentRefNo.size() >= 1 && data.documentRefNo.size() <= 120 &&
+        data.trainingTitle is string && data.trainingTitle.size() >= 1 && data.trainingTitle.size() <= 240 &&
+        data.trainingDate is string && data.trainingDate.size() >= 1 && data.trainingDate.size() <= 40 &&
+        data.trainingDuration is string && data.trainingDuration.size() <= 80 &&
+        data.venue is string && data.venue.size() <= 160 &&
+        data.organizerDepartment is string && data.organizerDepartment.size() <= 160 &&
+        data.trainerName is string && data.trainerName.size() <= 120 &&
+        data.targetAudience is string && data.targetAudience.size() <= 160 &&
+        data.maleParticipants is int && data.maleParticipants >= 0 && data.maleParticipants <= 50000 &&
+        data.femaleParticipants is int && data.femaleParticipants >= 0 && data.femaleParticipants <= 50000 &&
+        data.trainingObjectives is string && data.trainingObjectives.size() <= 2000 &&
+        data.topicsCovered is string && data.topicsCovered.size() <= 3000 &&
+        data.auditEvaluation is string && data.auditEvaluation.size() <= 2500 &&
+        data.strengths is string && data.strengths.size() <= 2000 &&
+        data.gapsAndChallenges is string && data.gapsAndChallenges.size() <= 2000 &&
+        data.recommendations is string && data.recommendations.size() <= 2000 &&
+        data.overallRating in ['excellent', 'good', 'needs_improvement'] &&
+        isValidOptionalString(data, 'attachmentBase64', 250000) &&
+        data.auditorName is string && data.auditorName.size() <= 120 &&
+        data.approverName is string && data.approverName.size() <= 120 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // --- COLLECTION RULES ---
+
+    // 1. Users & RBAC Approval Gate (Strict Owner-Only Database Isolation)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isOwner());
+      allow list: if isOwner() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        incoming().uid == request.auth.uid &&
+        incoming().keys().hasAll(['uid', 'workspaceId', 'displayName', 'email', 'requestedRole', 'role', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'workspaceId', 'displayName', 'email', 'requestedRole', 'role', 'status', 'department', 'batch', 'serviceDepartment', 'responsibility', 'phone', 'sex', 'idNumber', 'yenesehaAbat', 'assignedGroup', 'portalPasswordHash', 'passwordUpdatedAt', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming()) &&
+        (
+          (isBootstrappedOwner() && incoming().role == 'owner' && incoming().status == 'approved') ||
+          (incoming().role == 'visitor' && incoming().requestedRole in ['visitor', 'auditor', 'admin', 'sira_asfetsami', 'maekel'] && incoming().status == 'approved' && (!('assignedGroup' in incoming()) || incoming().assignedGroup == '' || incoming().assignedGroup == null)) ||
+          (incoming().role == 'auditor' && incoming().requestedRole in ['admin', 'auditor', 'sira_asfetsami', 'maekel'] && incoming().status == 'pending_approval' && (!('assignedGroup' in incoming()) || incoming().assignedGroup == '' || incoming().assignedGroup == null))
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().workspaceId == existing().workspaceId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          // Single Owner: exclusive approval, promotion (visitor/auditor/admin/sira_asfetsami/maekel ONLY for others), group assignment, profile editing, and password reset control
+          (isOwner() &&
+            (
+              (request.auth.uid != userId && incoming().role in ['visitor', 'auditor', 'admin', 'sira_asfetsami', 'maekel']) ||
+              (request.auth.uid == userId && incoming().role == 'owner' && incoming().status == 'approved')
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'requestedRole', 'role', 'status', 'department', 'batch', 'serviceDepartment', 'responsibility', 'phone', 'sex', 'idNumber', 'yenesehaAbat', 'assignedGroup', 'portalPasswordHash', 'passwordResetBy', 'passwordUpdatedAt', 'updatedAt'])) ||
+          // Atomic Ownership Transfer (target becomes owner while current owner atomically becomes admin & system_settings/global records ownerUid)
+          (isOwner() &&
+            request.auth.uid != userId &&
+            existing().status == 'approved' &&
+            incoming().role == 'owner' &&
+            incoming().status == 'approved' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'assignedGroup', 'updatedAt']) &&
+            getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' &&
+            getAfter(/databases/$(database)/documents/system_settings/global).data.ownerUid == userId) ||
+          (isOwner() &&
+            request.auth.uid == userId &&
+            incoming().role == 'admin' &&
+            incoming().status == 'approved' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'assignedGroup', 'updatedAt']) &&
+            getAfter(/databases/$(database)/documents/system_settings/global).data.ownerUid is string &&
+            getAfter(/databases/$(database)/documents/system_settings/global).data.ownerUid.size() > 0 &&
+            getAfter(/databases/$(database)/documents/system_settings/global).data.ownerUid != request.auth.uid &&
+            getAfter(/databases/$(database)/documents/users/$(getAfter(/databases/$(database)/documents/system_settings/global).data.ownerUid)).data.role == 'owner') ||
+          // Self: edit personal profile metadata or own portal password hash (never role, status, assignedGroup, or passwordResetBy)
+          (request.auth.uid == userId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'department', 'batch', 'serviceDepartment', 'responsibility', 'phone', 'sex', 'idNumber', 'yenesehaAbat', 'portalPasswordHash', 'passwordUpdatedAt', 'updatedAt']))
+        );
+
+      allow delete: if isOwner() && isValidId(userId) && request.auth.uid != userId;
+    }
+
+    // 2. Access & Recovery Inquiries
+    match /access_requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) &&
+        (existing().requesterUid == request.auth.uid || isAdminOrOwner());
+      allow list: if isSignedIn() &&
+        existing().workspaceId == 'wku_audit_main' &&
+        (existing().requesterUid == request.auth.uid || isAdminOrOwner());
+
+      allow create: if isSignedIn() &&
+        isValidId(requestId) &&
+        incoming().requesterUid == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().keys().hasAll(['workspaceId', 'requesterUid', 'requesterName', 'requesterEmail', 'requestType', 'details', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'requesterUid', 'requesterName', 'requesterEmail', 'requestType', 'details', 'status', 'resolvedBy', 'createdAt', 'updatedAt']) &&
+        isValidAccessRequest(incoming());
+
+      allow update: if isAdminOrOwner() &&
+        isValidId(requestId) &&
+        isValidAccessRequest(incoming()) &&
+        incoming().requesterUid == existing().requesterUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolvedBy', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(requestId);
+    }
+
+    // 3. System Settings (Owner-Only Write)
+    match /system_settings/{settingId} {
+      allow get: if isSignedIn() && isValidId(settingId) && (settingId == 'global');
+      allow list: if false;
+
+      allow create: if isOwner() &&
+        isValidId(settingId) &&
+        settingId == 'global' &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'fiscalYear', 'leaderTitle', 'leaderNamePlaceholder', 'gaApprovedBudget', 'totalPlanPointsTarget', 'breadPriceTiers', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'fiscalYear', 'leaderTitle', 'leaderNamePlaceholder', 'gaApprovedBudget', 'gaMinutesRef', 'totalPlanPointsTarget', 'breadPriceTiers', 'customLogoBase64', 'breadNeedySupportPhotoBase64', 'breadNeedyFeedingPhotoBase64', 'ownerUid', 'ownerEmail', 'gibiGubaeVision', 'gibiGubaeMission', 'gibiGubaeObjectives', 'gibiGubaePlan', 'monthlyPlanOpenDay', 'monthlyPlanDeadlineDay', 'monthlyPlanWindowEnabled', 'monthlyPlanForceClosed', 'githubUpdateRepo', 'latestApkDownloadUrl', 'latestAppVersionCode', 'latestAppVersionName', 'appUpdateReleaseNotes', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        isValidSystemSettings(incoming()) &&
+        (!('ownerUid' in incoming()) || incoming().ownerUid == '' || getAfter(/databases/$(database)/documents/users/$(incoming().ownerUid)).data.role == 'owner');
+
+      allow update: if isOwner() &&
+        isValidId(settingId) &&
+        settingId == 'global' &&
+        isValidSystemSettings(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['fiscalYear', 'leaderTitle', 'leaderNamePlaceholder', 'gaApprovedBudget', 'gaMinutesRef', 'totalPlanPointsTarget', 'breadPriceTiers', 'customLogoBase64', 'breadNeedySupportPhotoBase64', 'breadNeedyFeedingPhotoBase64', 'ownerUid', 'ownerEmail', 'gibiGubaeVision', 'gibiGubaeMission', 'gibiGubaeObjectives', 'gibiGubaePlan', 'monthlyPlanOpenDay', 'monthlyPlanDeadlineDay', 'monthlyPlanWindowEnabled', 'monthlyPlanForceClosed', 'githubUpdateRepo', 'latestApkDownloadUrl', 'latestAppVersionCode', 'latestAppVersionName', 'appUpdateReleaseNotes', 'updatedBy', 'updatedAt']) &&
+        (!incoming().diff(existing()).affectedKeys().hasAny(['ownerUid', 'ownerEmail']) ||
+          (incoming().ownerUid is string && incoming().ownerUid.size() > 0 && getAfter(/databases/$(database)/documents/users/$(incoming().ownerUid)).data.role == 'owner'));
+
+      allow delete: if false;
+    }
+
+    // 4. 10 Official Gibi Gubae Departments (Readable by Approved Members & Visitors)
+    match /gibi_gubae_departments/{deptId} {
+      allow get: if (isApprovedMember() || isVisitor()) && isValidId(deptId);
+      allow list: if (isApprovedMember() || isVisitor()) && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAdminOrOwner() &&
+        isValidId(deptId) &&
+        incoming().keys().hasAll(['workspaceId', 'code', 'amharicName', 'englishName', 'subDivisions', 'sectors', 'leaderNamePlaceholder', 'secretaryNamePlaceholder', 'bylawMandates', 'allocatedBudget', 'spentBudget', 'executionPercent', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'code', 'amharicName', 'englishName', 'subDivisions', 'sectors', 'leaderNamePlaceholder', 'secretaryNamePlaceholder', 'bylawMandates', 'allocatedBudget', 'spentBudget', 'executionPercent', 'budgetFileName', 'budgetIntendedAim', 'budgetFileSummary', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        isValidDepartment(incoming());
+
+      allow update: if isAdminOrOwner() &&
+        isValidId(deptId) &&
+        isValidDepartment(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['amharicName', 'englishName', 'subDivisions', 'sectors', 'leaderNamePlaceholder', 'secretaryNamePlaceholder', 'bylawMandates', 'allocatedBudget', 'spentBudget', 'executionPercent', 'budgetFileName', 'budgetIntendedAim', 'budgetFileSummary', 'sortOrder', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(deptId);
+    }
+
+    // 5. Strategic Plan Tasks & Annual Goals (Admin/Owner Write; Approved Members & Visitors Read-Only)
+    match /strategic_plan_tasks/{taskId} {
+      allow get: if (isApprovedMember() || isVisitor()) && isValidId(taskId);
+      allow list: if (isApprovedMember() || isVisitor()) && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAdminOrOwner() &&
+        isValidId(taskId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'divisionCode', 'taskCode', 'departmentId', 'titleAmharic', 'kpiMetric', 'weightPoints', 'targetCount', 'q1Done', 'q2Done', 'q3Done', 'q4Done', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'divisionCode', 'taskCode', 'departmentId', 'titleAmharic', 'kpiMetric', 'weightPoints', 'targetCount', 'q1Done', 'q2Done', 'q3Done', 'q4Done', 'status', 'notes', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidStrategicPlanTask(incoming());
+
+      allow update: if isAdminOrOwner() &&
+        isValidId(taskId) &&
+        isValidStrategicPlanTask(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['divisionCode', 'taskCode', 'departmentId', 'titleAmharic', 'kpiMetric', 'weightPoints', 'targetCount', 'q1Done', 'q2Done', 'q3Done', 'q4Done', 'status', 'notes', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['q1Done', 'q2Done', 'q3Done', 'q4Done', 'status', 'notes', 'updatedAt']))
+        );
+
+      allow delete: if isOwner() && isValidId(taskId);
+    }
+
+    // 6. Monthly Action Plans (Admin/Owner Anytime; Sira Asfetsami Within Owner-Set Open Window; Approved Members Read; Owner Delete)
+    match /monthly_action_plans/{planId} {
+      allow get: if isApprovedMember() && isValidId(planId);
+      allow list: if isApprovedMember() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if (isAdminOrOwner() || (isSiraAsfetsami() && isMonthlyPlanWindowOpen())) &&
+        isValidId(planId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'departmentId', 'departmentName', 'monthAmharic', 'fiscalYear', 'activityTitle', 'expectedOutcome', 'plannedBudget', 'actualProgressPercent', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'departmentId', 'departmentName', 'monthAmharic', 'fiscalYear', 'activityTitle', 'expectedOutcome', 'plannedBudget', 'actualProgressPercent', 'status', 'attachmentBase64', 'departmentHeadName', 'preparedDate', 'monthlyObjective', 'actionItemsTable', 'requiredResourcesTable', 'deptChallenges', 'deptSolutionsNextSteps', 'preparedBySignature', 'auditAlignmentScore', 'auditFindingsComments', 'auditNextMonthDirection', 'reviewedByNameDate', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidMonthlyActionPlan(incoming());
+
+      allow update: if (isAdminOrOwner() || (isSiraAsfetsami() && isMonthlyPlanWindowOpen())) &&
+        isValidId(planId) &&
+        isValidMonthlyActionPlan(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['departmentId', 'departmentName', 'monthAmharic', 'fiscalYear', 'activityTitle', 'expectedOutcome', 'plannedBudget', 'actualProgressPercent', 'status', 'attachmentBase64', 'departmentHeadName', 'preparedDate', 'monthlyObjective', 'actionItemsTable', 'requiredResourcesTable', 'deptChallenges', 'deptSolutionsNextSteps', 'preparedBySignature', 'auditAlignmentScore', 'auditFindingsComments', 'auditNextMonthDirection', 'reviewedByNameDate', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(planId);
+    }
+
+    // 7. Budget Requests & Approval Documents (Admin/Owner Write; Auditors Read-Only)
+    match /budget_requests/{requestId} {
+      allow get: if isApprovedMember() && isValidId(requestId);
+      allow list: if isApprovedMember() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAdminOrOwner() &&
+        isValidId(requestId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'departmentId', 'departmentName', 'lineItem', 'requestedAmount', 'purpose', 'minutesRef', 'status', 'auditorCompliant', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'departmentId', 'departmentName', 'lineItem', 'requestedAmount', 'purpose', 'minutesRef', 'docPhotoBase64', 'status', 'auditorCompliant', 'auditorNotes', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidBudgetRequest(incoming());
+
+      allow update: if isAdminOrOwner() &&
+        isValidId(requestId) &&
+        isValidBudgetRequest(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['lineItem', 'requestedAmount', 'purpose', 'minutesRef', 'docPhotoBase64', 'status', 'auditorCompliant', 'auditorNotes', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(requestId);
+    }
+
+    // 8. 6-Section Meeting Inspection Reports (Owner/Admin edit anytime; Auditors can submit & edit OWN form within 5 hours of creation)
+    match /inspection_reports/{reportId} {
+      allow get: if isApprovedMember() && isValidId(reportId);
+      allow list: if isApprovedMember() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAuditStaff() &&
+        isValidId(reportId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'meetingTitle', 'meetingDate', 'venue', 'invitedCount', 'presentCount', 'quorumMet', 'approvedAgendas', 'findingExecution', 'findingParticipation', 'findingMinutes', 'rootCauses', 'riskRating', 'correctiveActions', 'auditorNamePlaceholder', 'chairpersonNamePlaceholder', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'meetingTitle', 'documentRefNo', 'meetingDate', 'auditTime', 'venue', 'auditedDepartment', 'auditScopeType', 'invitedCount', 'presentCount', 'quorumMet', 'approvedAgendas', 'findingExecution', 'findingParticipation', 'findingMinutes', 'findingFinancial', 'rootCauses', 'riskRating', 'overallAuditRating', 'correctiveActions', 'auditorNamePlaceholder', 'auditorTitle', 'auditorSignDate', 'chairpersonNamePlaceholder', 'approverTitle', 'approverSignDate', 'status', 'overrideHistory', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidInspectionReport(incoming());
+
+      allow update: if isValidId(reportId) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['meetingTitle', 'documentRefNo', 'meetingDate', 'auditTime', 'venue', 'auditedDepartment', 'auditScopeType', 'invitedCount', 'presentCount', 'quorumMet', 'approvedAgendas', 'findingExecution', 'findingParticipation', 'findingMinutes', 'findingFinancial', 'rootCauses', 'riskRating', 'overallAuditRating', 'correctiveActions', 'auditorNamePlaceholder', 'auditorTitle', 'auditorSignDate', 'chairpersonNamePlaceholder', 'approverTitle', 'approverSignDate', 'status', 'overrideHistory', 'updatedAt']) &&
+        (
+          // Owner global inspection oversight & modification with overrideHistory at any time
+          isOwner() ||
+          // Admin can edit form fields at any time (cannot alter overrideHistory)
+          (isAdmin() &&
+            !incoming().diff(existing()).affectedKeys().hasAny(['overrideHistory'])) ||
+          // Auditor can edit ONLY their OWN form within 5 hours of creation (cannot alter overrideHistory)
+          (isAuditor() &&
+            existing().createdBy == request.auth.uid &&
+            request.time <= existing().createdAt + duration.value(5, 'h') &&
+            !incoming().diff(existing()).affectedKeys().hasAny(['overrideHistory']))
+        ) &&
+        isValidInspectionReport(incoming());
+
+      allow delete: if isOwner() && isValidId(reportId);
+    }
+
+    // 9. Official Bylaw Articles 1-29
+    match /bylaw_articles/{articleId} {
+      allow get: if isApprovedMember() && isValidId(articleId);
+      allow list: if isApprovedMember() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAdminOrOwner() &&
+        isValidId(articleId) &&
+        incoming().keys().hasAll(['workspaceId', 'articleNumber', 'amharicTitle', 'englishTitle', 'summaryAmharic', 'departmentScope', 'keyRules', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'articleNumber', 'amharicTitle', 'englishTitle', 'summaryAmharic', 'departmentScope', 'keyRules', 'createdAt', 'updatedAt']) &&
+        isValidBylawArticle(incoming());
+
+      allow update: if isOwner() &&
+        isValidId(articleId) &&
+        isValidBylawArticle(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['amharicTitle', 'englishTitle', 'summaryAmharic', 'departmentScope', 'keyRules', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(articleId);
+    }
+
+    // 10. Finance Ledger (Admin/Owner Write; Auditors Read-Only)
+    match /finance_ledger/{entryId} {
+      allow get: if isApprovedMember() && isValidId(entryId);
+      allow list: if isApprovedMember() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAdminOrOwner() &&
+        isValidId(entryId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'entryType', 'category', 'departmentId', 'departmentName', 'description', 'amount', 'entryDate', 'minutesRef', 'unplannedFlag', 'settledFlag', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'entryType', 'category', 'departmentId', 'departmentName', 'description', 'amount', 'entryDate', 'minutesRef', 'unplannedFlag', 'settledFlag', 'receiptPhotoBase64', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidFinanceLedgerEntry(incoming());
+
+      allow update: if isAdminOrOwner() &&
+        isValidId(entryId) &&
+        isValidFinanceLedgerEntry(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['category', 'description', 'amount', 'entryDate', 'minutesRef', 'unplannedFlag', 'settledFlag', 'receiptPhotoBase64', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(entryId);
+    }
+
+    // 11. Fixed Assets Registry (Admin/Owner Write; Auditors Read-Only)
+    match /fixed_assets/{assetId} {
+      allow get: if isApprovedMember() && isValidId(assetId);
+      allow list: if isApprovedMember() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAdminOrOwner() &&
+        isValidId(assetId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'assetCode', 'assetName', 'category', 'quantity', 'condition', 'assignedDepartment', 'handoverSigned', 'trimesterCountDate', 'yearEndCenterHandover', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'assetCode', 'assetName', 'category', 'quantity', 'condition', 'assignedDepartment', 'handoverSigned', 'trimesterCountDate', 'yearEndCenterHandover', 'notes', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidFixedAsset(incoming());
+
+      allow update: if isAdminOrOwner() &&
+        isValidId(assetId) &&
+        isValidFixedAsset(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['assetCode', 'assetName', 'category', 'quantity', 'condition', 'assignedDepartment', 'handoverSigned', 'trimesterCountDate', 'yearEndCenterHandover', 'notes', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(assetId);
+    }
+
+    // 12. Fasting Bread Daily Reports (Owner & Admin write/edit; Delete is strictly Owner-only)
+    match /bread_daily_reports/{reportId} {
+      allow get: if isApprovedMember() && isValidId(reportId);
+      allow list: if isApprovedMember() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAdminOrOwner() &&
+        isValidId(reportId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'reportDate', 'weekNumber', 'monthLabel', 'totalIssued', 'givenToNeedy', 'soldCount', 'tierBreakdown', 'totalRevenueBirr', 'bankDepositedBirr', 'auditorOnDuty', 'handoverConfirmed', 'handoverReceiver', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'reportDate', 'weekNumber', 'monthLabel', 'totalIssued', 'givenToNeedy', 'soldCount', 'tierBreakdown', 'totalRevenueBirr', 'bankDepositedBirr', 'depositSlipBase64', 'auditorOnDuty', 'handoverConfirmed', 'handoverReceiver', 'notes', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidBreadDailyReport(incoming());
+
+      allow update: if isAdminOrOwner() &&
+        isValidId(reportId) &&
+        isValidBreadDailyReport(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['reportDate', 'weekNumber', 'monthLabel', 'totalIssued', 'givenToNeedy', 'soldCount', 'tierBreakdown', 'totalRevenueBirr', 'bankDepositedBirr', 'depositSlipBase64', 'auditorOnDuty', 'handoverConfirmed', 'handoverReceiver', 'notes', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(reportId);
+    }
+
+    // 13. Fasting Bread Merchant & Credit (Dube) Logs (Owner & Admin write/edit; Delete is strictly Owner-only)
+    match /bread_merchant_logs/{logId} {
+      allow get: if isApprovedMember() && isValidId(logId);
+      allow list: if isApprovedMember() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAdminOrOwner() &&
+        isValidId(logId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'dailyReportId', 'reportDate', 'merchantName', 'grade', 'breadCount', 'breadBirr', 'unpaidCreditToday', 'yesterdayCreditCollected', 'settled', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'dailyReportId', 'reportDate', 'merchantName', 'grade', 'breadCount', 'breadBirr', 'unpaidCreditToday', 'yesterdayCreditCollected', 'settled', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidBreadMerchantLog(incoming());
+
+      allow update: if isAdminOrOwner() &&
+        isValidId(logId) &&
+        isValidBreadMerchantLog(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['reportDate', 'merchantName', 'grade', 'breadCount', 'breadBirr', 'unpaidCreditToday', 'yesterdayCreditCollected', 'settled', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(logId);
+    }
+
+    // 14. Audit Team Rosters & Bread Shift Schedule (Owner & Admin Editable)
+    match /team_rosters/{memberId} {
+      allow get: if isApprovedMember() && isValidId(memberId);
+      allow list: if isApprovedMember() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAdminOrOwner() &&
+        isValidId(memberId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'section', 'roleTitle', 'memberNamePlaceholder', 'phone', 'batchDepartment', 'assignedDuties', 'shiftDay', 'sortOrder', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'section', 'roleTitle', 'memberNamePlaceholder', 'phone', 'batchDepartment', 'assignedDuties', 'shiftDay', 'sortOrder', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidTeamRosterMember(incoming());
+
+      allow update: if isAdminOrOwner() &&
+        isValidId(memberId) &&
+        isValidTeamRosterMember(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['section', 'roleTitle', 'memberNamePlaceholder', 'phone', 'batchDepartment', 'assignedDuties', 'shiftDay', 'sortOrder', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(memberId);
+    }
+
+    // 15. Broadcasts & Notice Board (Separate terminals for Maekel, Sira Asfetsami, Groups, and Visitors)
+    match /broadcasts/{broadcastId} {
+      allow get: if isValidId(broadcastId) && (isApprovedMember() || (isVisitor() && existing().targetTeam == 'visitor'));
+      allow list: if existing().workspaceId == 'wku_audit_main' && (isApprovedMember() || (isVisitor() && existing().targetTeam == 'visitor'));
+
+      allow create: if isAdminOrOwner() &&
+        isValidId(broadcastId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'title', 'message', 'targetTeam', 'priority', 'createdBy', 'authorName', 'readByUids', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'title', 'message', 'targetTeam', 'attachmentLabel', 'priority', 'createdBy', 'authorName', 'readByUids', 'createdAt', 'updatedAt']) &&
+        isValidBroadcast(incoming());
+
+      allow update: if (isApprovedMember() || (isVisitor() && existing().targetTeam == 'visitor')) &&
+        isValidId(broadcastId) &&
+        isValidBroadcast(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (isAdminOrOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'targetTeam', 'attachmentLabel', 'priority', 'readByUids', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['readByUids', 'updatedAt']))
+        );
+
+      allow delete: if isOwner() && isValidId(broadcastId);
+    }
+
+    // 16. Owner-Only Dynamic Form Builder
+    match /dynamic_forms/{formId} {
+      allow get: if isApprovedMember() && isValidId(formId);
+      allow list: if isApprovedMember() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isOwner() &&
+        isValidId(formId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'title', 'description', 'targetModule', 'fields', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'title', 'description', 'targetModule', 'fields', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidDynamicForm(incoming());
+
+      allow update: if isOwner() &&
+        isValidId(formId) &&
+        isValidDynamicForm(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'targetModule', 'fields', 'active', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(formId);
+    }
+
+    // 17. Dynamic Form Submissions (Owner & Admin write/edit; Delete is strictly Owner-only)
+    match /dynamic_form_submissions/{subId} {
+      allow get: if isApprovedMember() && isValidId(subId);
+      allow list: if isApprovedMember() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAdminOrOwner() &&
+        isValidId(subId) &&
+        incoming().submittedBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'formId', 'formTitle', 'answers', 'submittedBy', 'submitterName', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'formId', 'formTitle', 'answers', 'submittedBy', 'submitterName', 'createdAt', 'updatedAt']) &&
+        isValidDynamicFormSubmission(incoming());
+
+      allow update: if isAdminOrOwner() &&
+        isValidId(subId) &&
+        isValidDynamicFormSubmission(incoming()) &&
+        incoming().submittedBy == existing().submittedBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['answers', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(subId);
+    }
+
+    // 18. Owner-Only Editable Admin Candidates Shortlist
+    match /admin_candidates/{candidateId} {
+      allow get: if isOwner() && isValidId(candidateId);
+      allow list: if isOwner() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isOwner() &&
+        isValidId(candidateId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'fullName', 'email', 'phone', 'department', 'proposedRole', 'status', 'notes', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'fullName', 'email', 'phone', 'department', 'proposedRole', 'status', 'notes', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidAdminCandidate(incoming());
+
+      allow update: if isOwner() &&
+        isValidId(candidateId) &&
+        isValidAdminCandidate(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'phone', 'department', 'proposedRole', 'status', 'notes', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(candidateId);
+    }
+
+    // 19. Spiritual Teachings (መንፈሳዊ ትምህርቶች — Owner/Admin post & edit, Owner delete, Approved members & Visitors read)
+    match /spiritual_teachings/{teachingId} {
+      allow get: if (isApprovedMember() || isVisitor()) && isValidId(teachingId);
+      allow list: if (isApprovedMember() || isVisitor()) && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAdminOrOwner() &&
+        isValidId(teachingId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'title', 'category', 'bodyText', 'authorName', 'authorRole', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'title', 'category', 'bodyText', 'photoBase64', 'audioUrl', 'audioBase64', 'audioLocalPath', 'audioFileName', 'audioFileSizeBytes', 'linkUrl', 'linkLabel', 'authorName', 'authorRole', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidSpiritualTeaching(incoming());
+
+      allow update: if isAdminOrOwner() &&
+        isValidId(teachingId) &&
+        isValidSpiritualTeaching(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'bodyText', 'photoBase64', 'audioUrl', 'audioBase64', 'audioLocalPath', 'audioFileName', 'audioFileSizeBytes', 'linkUrl', 'linkLabel', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(teachingId);
+    }
+
+    // 20. Saved Multi-Day Merchant Credit Sheets (Owner & Admin write/edit; Delete is strictly Owner-only)
+    match /bread_merchant_sheets/{sheetId} {
+      allow get: if isApprovedMember() && isValidId(sheetId);
+      allow list: if isApprovedMember() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAdminOrOwner() &&
+        isValidId(sheetId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'sheetTitle', 'dateOne', 'dateTwo', 'savedByName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'sheetTitle', 'dateOne', 'dateTwo', 'd1SoldBread', 'd2SoldBread', 'd1SoldBirr', 'd2SoldBirr', 'd1RemainingBirr', 'd2RemainingBirr', 'd1NetIncomeBirr', 'd2NetIncomeBirr', 'notes', 'savedByName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidBreadMerchantSheet(incoming());
+
+      allow update: if isAdminOrOwner() &&
+        isValidId(sheetId) &&
+        isValidBreadMerchantSheet(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['sheetTitle', 'dateOne', 'dateTwo', 'd1SoldBread', 'd2SoldBread', 'd1SoldBirr', 'd2SoldBirr', 'd1RemainingBirr', 'd2RemainingBirr', 'd1NetIncomeBirr', 'd2NetIncomeBirr', 'notes', 'savedByName', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(sheetId);
+    }
+
+    // 21. 10-Department Monthly Property Inventory Count (የግቢ ጉባኤ ክፍላት ንብረት ቆጠራ — Owner/Admin write; Delete Owner-only)
+    match /development_assets/{assetId} {
+      allow get: if isApprovedMember() && isValidId(assetId);
+      allow list: if isApprovedMember() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAdminOrOwner() &&
+        isValidId(assetId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasOnly(['workspaceId', 'departmentId', 'departmentName', 'trackingMonth', 'itemCode', 'itemName', 'category', 'factoryNumber', 'registrationNumber', 'unit', 'openingQty', 'addedQty', 'damagedOrDisposedQty', 'currentBalanceQty', 'unitValueBirr', 'totalValueBirr', 'custodian', 'receiverName', 'giverName', 'giverDepartment', 'jobPosition', 'storeOffice', 'receiverSignature', 'giverSignature', 'observerOne', 'observerTwo', 'condition', 'countDate', 'handoverSigned', 'monthlyCheckStatus', 'monthlyCheckNotes', 'monthlyCheckedDate', 'notes', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidDevelopmentAsset(incoming());
+
+      allow update: if isAdminOrOwner() &&
+        isValidId(assetId) &&
+        isValidDevelopmentAsset(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['departmentId', 'departmentName', 'trackingMonth', 'itemCode', 'itemName', 'category', 'factoryNumber', 'registrationNumber', 'unit', 'openingQty', 'addedQty', 'damagedOrDisposedQty', 'currentBalanceQty', 'unitValueBirr', 'totalValueBirr', 'custodian', 'receiverName', 'giverName', 'giverDepartment', 'jobPosition', 'storeOffice', 'receiverSignature', 'giverSignature', 'observerOne', 'observerTwo', 'condition', 'countDate', 'handoverSigned', 'monthlyCheckStatus', 'monthlyCheckNotes', 'monthlyCheckedDate', 'notes', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(assetId);
+    }
+
+    // 22. Executive & Center Group Chat (ስራ አስፈጻሚ & ማዕከል can chat with text, photo, audio, file; Owner delete)
+    match /group_chat_messages/{messageId} {
+      allow get: if isValidId(messageId) && (isOwner() || canUseGroupChatChannel(existing().channel));
+      allow list: if existing().workspaceId == 'wku_audit_main' && (isOwner() || canUseGroupChatChannel(existing().channel));
+
+      allow create: if isValidId(messageId) &&
+        canUseGroupChatChannel(incoming().channel) &&
+        incoming().senderUid == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'channel', 'messageType', 'senderUid', 'senderName', 'senderRole', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'channel', 'messageType', 'text', 'attachmentName', 'attachmentMimeType', 'attachmentBase64', 'attachmentLocalPath', 'attachmentUrl', 'attachmentSizeBytes', 'senderUid', 'senderName', 'senderRole', 'createdAt', 'updatedAt']) &&
+        isValidGroupChatMessage(incoming());
+
+      allow update: if false;
+
+      allow delete: if isOwner() && isValidId(messageId);
+    }
+
+    // 23. Append-Only Department Annual Plan & Budget Documents (Readable by Approved Members & Visitors for Plan-only priority)
+    match /department_annual_documents/{docId} {
+      allow get: if (isApprovedMember() || isVisitor()) && isValidId(docId);
+      allow list: if (isApprovedMember() || isVisitor()) && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAdminOrOwner() &&
+        isValidId(docId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'departmentId', 'departmentName', 'fiscalYear', 'documentTitle', 'fileName', 'extractedPlan', 'extractedBudget', 'allocatedBudgetBirr', 'uploadedByName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'departmentId', 'departmentName', 'fiscalYear', 'documentTitle', 'fileName', 'extractedPlan', 'extractedBudget', 'allocatedBudgetBirr', 'uploadedByName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidDepartmentAnnualDocument(incoming());
+
+      allow update: if isAdminOrOwner() &&
+        isValidId(docId) &&
+        isValidDepartmentAnnualDocument(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['fiscalYear', 'documentTitle', 'fileName', 'extractedPlan', 'extractedBudget', 'allocatedBudgetBirr', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(docId);
+    }
+
+    // 24. Monthly Consolidated Internal Audit Summary Reports (Owner/Admin anytime; Auditors create & edit OWN within 5 hours; Owner delete)
+    match /monthly_audit_summaries/{summaryId} {
+      allow get: if isApprovedMember() && isValidId(summaryId);
+      allow list: if isApprovedMember() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAuditStaff() &&
+        isValidId(summaryId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'documentRefNo', 'auditMonth', 'fiscalYear', 'completionDate', 'auditedDepartmentsCount', 'executiveSummary', 'coverageNotes', 'deptStatusTable', 'quorumParticipationSummary', 'memberQuestionsTable', 'legalitySummary', 'financeAssetSummary', 'followUpPlanSummary', 'agendasTable', 'rootCauseSummary', 'highRiskCount', 'mediumRiskCount', 'lowRiskCount', 'overallCenterRating', 'correctiveActionsTable', 'leadAuditorName', 'leadAuditorTitle', 'leadAuditorDate', 'auditHeadName', 'auditHeadTitle', 'auditHeadDate', 'centerDirectorName', 'centerDirectorTitle', 'centerDirectorDate', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'documentRefNo', 'auditMonth', 'fiscalYear', 'completionDate', 'auditedDepartmentsCount', 'executiveSummary', 'coverageNotes', 'deptStatusTable', 'quorumParticipationSummary', 'memberQuestionsTable', 'legalitySummary', 'financeAssetSummary', 'followUpPlanSummary', 'agendasTable', 'rootCauseSummary', 'highRiskCount', 'mediumRiskCount', 'lowRiskCount', 'overallCenterRating', 'correctiveActionsTable', 'leadAuditorName', 'leadAuditorTitle', 'leadAuditorDate', 'auditHeadName', 'auditHeadTitle', 'auditHeadDate', 'centerDirectorName', 'centerDirectorTitle', 'centerDirectorDate', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidMonthlyAuditSummary(incoming());
+
+      allow update: if isValidId(summaryId) &&
+        isValidMonthlyAuditSummary(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['documentRefNo', 'auditMonth', 'fiscalYear', 'completionDate', 'auditedDepartmentsCount', 'executiveSummary', 'coverageNotes', 'deptStatusTable', 'quorumParticipationSummary', 'memberQuestionsTable', 'legalitySummary', 'financeAssetSummary', 'followUpPlanSummary', 'agendasTable', 'rootCauseSummary', 'highRiskCount', 'mediumRiskCount', 'lowRiskCount', 'overallCenterRating', 'correctiveActionsTable', 'leadAuditorName', 'leadAuditorTitle', 'leadAuditorDate', 'auditHeadName', 'auditHeadTitle', 'auditHeadDate', 'centerDirectorName', 'centerDirectorTitle', 'centerDirectorDate', 'updatedAt']) &&
+        (
+          isAdminOrOwner() ||
+          (isAuditor() && existing().createdBy == request.auth.uid && request.time <= existing().createdAt + duration.value(5, 'h'))
+        );
+
+      allow delete: if isOwner() && isValidId(summaryId);
+    }
+
+    // 25. Course Program Inspection Reports (Owner/Admin anytime; Auditors create & edit OWN within 5 hours; Owner delete)
+    match /course_inspection_reports/{reportId} {
+      allow get: if isApprovedMember() && isValidId(reportId);
+      allow list: if isApprovedMember() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAuditStaff() &&
+        isValidId(reportId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'documentRefNo', 'reportDate', 'sessionTimeRange', 'maleStudentCount', 'femaleStudentCount', 'courseTitle', 'teacherName', 'batchName', 'auditObjective', 'auditScope', 'findingScheduleCompliance', 'findingDogmaAlignment', 'findingTeacherPreparedness', 'findingMaterialsQuality', 'findingBylawCompliance', 'rootCauseOne', 'rootCauseTwo', 'riskRating', 'feedbackStrengths', 'feedbackGaps', 'feedbackRecommendations', 'auditorName', 'auditorDate', 'approverName', 'approverDate', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'documentRefNo', 'reportDate', 'sessionTimeRange', 'maleStudentCount', 'femaleStudentCount', 'courseTitle', 'teacherName', 'batchName', 'auditObjective', 'auditScope', 'findingScheduleCompliance', 'findingDogmaAlignment', 'findingTeacherPreparedness', 'findingMaterialsQuality', 'findingBylawCompliance', 'rootCauseOne', 'rootCauseTwo', 'riskRating', 'feedbackStrengths', 'feedbackGaps', 'feedbackRecommendations', 'auditorName', 'auditorDate', 'approverName', 'approverDate', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidCourseInspectionReport(incoming());
+
+      allow update: if isValidId(reportId) &&
+        isValidCourseInspectionReport(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['documentRefNo', 'reportDate', 'sessionTimeRange', 'maleStudentCount', 'femaleStudentCount', 'courseTitle', 'teacherName', 'batchName', 'auditObjective', 'auditScope', 'findingScheduleCompliance', 'findingDogmaAlignment', 'findingTeacherPreparedness', 'findingMaterialsQuality', 'findingBylawCompliance', 'rootCauseOne', 'rootCauseTwo', 'riskRating', 'feedbackStrengths', 'feedbackGaps', 'feedbackRecommendations', 'auditorName', 'auditorDate', 'approverName', 'approverDate', 'updatedAt']) &&
+        (
+          isAdminOrOwner() ||
+          (isAuditor() && existing().createdBy == request.auth.uid && request.time <= existing().createdAt + duration.value(5, 'h'))
+        );
+
+      allow delete: if isOwner() && isValidId(reportId);
+    }
+
+    // 26. Owner-Only Non-Destructive Organized Record Archives (Never Wipeable)
+    match /fiscal_year_archives/{archiveId} {
+      allow get: if isOwner() && isValidId(archiveId);
+      allow list: if isOwner() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isOwner() &&
+        isValidId(archiveId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'archiveTitle', 'fiscalYear', 'nextFiscalYear', 'archivedDateLabel', 'archivedByName', 'totalRecordsCount', 'totalIncomeBirr', 'totalExpenseBirr', 'gaApprovedBudgetBirr', 'breadRevenueBirr', 'categoryCountsJson', 'organizedDataJson', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'archiveTitle', 'fiscalYear', 'nextFiscalYear', 'archivedDateLabel', 'archivedByName', 'notes', 'totalRecordsCount', 'totalIncomeBirr', 'totalExpenseBirr', 'gaApprovedBudgetBirr', 'breadRevenueBirr', 'categoryCountsJson', 'organizedDataJson', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidFiscalYearArchive(incoming());
+
+      allow update: if isOwner() &&
+        isValidId(archiveId) &&
+        isValidFiscalYearArchive(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['archiveTitle', 'notes', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // 27. Training Reports inside Operations Audit (የስልጠና ሪፖርት — Owner/Admin anytime; Auditors create & edit OWN within 5 hours; Owner delete)
+    match /training_reports/{reportId} {
+      allow get: if isApprovedMember() && isValidId(reportId);
+      allow list: if isApprovedMember() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAuditStaff() &&
+        isValidId(reportId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'documentRefNo', 'trainingTitle', 'trainingDate', 'trainingDuration', 'venue', 'organizerDepartment', 'trainerName', 'targetAudience', 'maleParticipants', 'femaleParticipants', 'trainingObjectives', 'topicsCovered', 'auditEvaluation', 'strengths', 'gapsAndChallenges', 'recommendations', 'overallRating', 'auditorName', 'approverName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'documentRefNo', 'trainingTitle', 'trainingDate', 'trainingDuration', 'venue', 'organizerDepartment', 'trainerName', 'targetAudience', 'maleParticipants', 'femaleParticipants', 'trainingObjectives', 'topicsCovered', 'auditEvaluation', 'strengths', 'gapsAndChallenges', 'recommendations', 'overallRating', 'attachmentBase64', 'auditorName', 'approverName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidTrainingReport(incoming());
+
+      allow update: if isValidId(reportId) &&
+        isValidTrainingReport(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['documentRefNo', 'trainingTitle', 'trainingDate', 'trainingDuration', 'venue', 'organizerDepartment', 'trainerName', 'targetAudience', 'maleParticipants', 'femaleParticipants', 'trainingObjectives', 'topicsCovered', 'auditEvaluation', 'strengths', 'gapsAndChallenges', 'recommendations', 'overallRating', 'attachmentBase64', 'auditorName', 'approverName', 'updatedAt']) &&
+        (
+          isAdminOrOwner() ||
+          (isAuditor() && existing().createdBy == request.auth.uid && request.time <= existing().createdAt + duration.value(5, 'h'))
+        );
+
+      allow delete: if isOwner() && isValidId(reportId);
+    }
+  }
+}

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="exported_reports" path="exports/" />
+    <cache-path name="chat_files" path="chat_files/" />
+    <cache-path name="apk_updates" path="apk_updates/" />
+    <files-path name="wku_media" path="wku_media/" />
+</paths>

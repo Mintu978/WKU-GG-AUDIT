@@ -1,0 +1,244 @@
+name: Build Android APK
+
+on:
+  push:
+    branches-ignore:
+      - gh-pages
+  workflow_dispatch:
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build WKU Audit APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK (latest command-line tools)
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android 36 / 36.1 SDK platforms and accept licenses
+        shell: bash
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "Using Android SDK at: $SDK_DIR"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          yes | sdkmanager --install "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
+          yes | sdkmanager --install "platforms;android-36.1" || true
+          yes | sdkmanager --install "build-tools;36.1.0" || true
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Prepare debug keystore, environment, and Firebase config
+        shell: bash
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > debug.keystore || rm -f debug.keystore
+              echo "Restored debug.keystore from DEBUG_KEYSTORE_BASE64 secret."
+            elif [ -f debug.keystore.base64 ]; then
+              tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
+              echo "Restored debug.keystore from repository debug.keystore.base64."
+            fi
+            if ! keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
+              echo "::warning::DEBUG_KEYSTORE_BASE64 secret not set and debug.keystore.base64 not found — generating a temporary random keystore (Google Sign-In will fail until you add DEBUG_KEYSTORE_BASE64 in GitHub Actions secrets)."
+              rm -f debug.keystore
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+          SHA1_HEX=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 "SHA1:" | sed 's/.*SHA1:[[:space:]]*//; s/://g' | tr '[:upper:]' '[:lower:]')
+          echo "Active debug.keystore SHA-1: $SHA1_HEX"
+          if [ ! -f .env ]; then
+            if [ -f .env.example ]; then
+              cp .env.example .env
+            else
+              touch .env
+            fi
+          fi
+          if [ ! -f app/google-services.json ]; then
+            if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+              echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON secret."
+            elif [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON_B64" | tr -d '\r\n ' | base64 -d > app/google-services.json
+              echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_B64 secret."
+            else
+              echo "::warning::app/google-services.json not found. Add GOOGLE_SERVICES_JSON in GitHub Actions secrets so the APK connects to Firebase."
+            fi
+          fi
+          if [ -f app/google-services.json ] && [ -n "$SHA1_HEX" ]; then
+            if grep -qi "$SHA1_HEX" app/google-services.json; then
+              echo "Verified: debug.keystore SHA-1 matches app/google-services.json."
+            else
+              echo "::warning::debug.keystore SHA-1 ($SHA1_HEX) does not match app/google-services.json! Add the DEBUG_KEYSTORE_BASE64 secret (copied from debug.keystore.base64 in AI Studio) so Google Sign-In works."
+            fi
+          fi
+
+      - name: Build Debug APK with automatic monotonic version
+        shell: bash
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+        run: |
+          set -o pipefail
+          RUN_NUM="${{ github.run_number }}"
+          VERSION_CODE=$(( 100000 + RUN_NUM ))
+          VERSION_NAME="1.0.${RUN_NUM}"
+          echo "APK_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "APK_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+
+          gradle :app:assembleDebug \
+            --no-daemon \
+            --no-configuration-cache \
+            --max-workers=2 \
+            -PVERSION_CODE="$VERSION_CODE" \
+            -PVERSION_NAME="$VERSION_NAME" \
+            -PUPDATE_REPO="${{ github.repository }}" \
+            -PBUILD_COMMIT_SHA="${{ github.sha }}" \
+            --stacktrace 2>&1 | tee build-apk.log
+
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/*.apk dist/WKU-Audit.apk
+
+          SHA1_COLON=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 "SHA1:" | sed 's/.*SHA1:[[:space:]]*//')
+          APK_SIZE=$(wc -c < dist/WKU-Audit.apk | tr -d ' ')
+          COMMIT_MSG=$(git log -1 --pretty=%s 2>/dev/null || echo "Latest WKU Audit update")
+          export VERSION_CODE VERSION_NAME SHA1_COLON APK_SIZE COMMIT_MSG
+          python3 -c '
+          import json, os
+          from datetime import datetime, timezone
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          payload = {
+              "versionCode": int(os.environ["VERSION_CODE"]),
+              "versionName": os.environ["VERSION_NAME"],
+              "commitSha": os.environ.get("GITHUB_SHA", ""),
+              "apkUrl": f"https://github.com/{repo}/releases/download/latest-apk/WKU-Audit.apk",
+              "sha1": os.environ["SHA1_COLON"],
+              "apkSizeBytes": int(os.environ["APK_SIZE"]),
+              "releaseNotes": os.environ["COMMIT_MSG"],
+              "publishedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+          }
+          with open("dist/version.json", "w", encoding="utf-8") as f:
+              json.dump(payload, f, indent=2, ensure_ascii=False)
+          '
+
+      - name: Publish direct 1-tap APK and update manifest to GitHub Releases
+        if: success()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest-apk"
+          if [ -f app/google-services.json ]; then
+            NOTES="Version **v${APK_VERSION_NAME}** (build \`${APK_VERSION_CODE}\`) — Tap **WKU-Audit.apk** below to update over your installed app without uninstalling (Firebase config included)."
+          else
+            NOTES="Version **v${APK_VERSION_NAME}** (build \`${APK_VERSION_CODE}\`) — Tap **WKU-Audit.apk** below to update over your installed app without uninstalling. Note: add the \`GOOGLE_SERVICES_JSON\` repository secret and re-run **Build Android APK** to enable Firebase Google Sign-In & cloud sync."
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/WKU-Audit.apk dist/version.json --clobber
+            gh release edit "$TAG" --title "WKU Audit (Latest APK v${APK_VERSION_NAME})" --notes "$NOTES"
+          else
+            gh release create "$TAG" dist/WKU-Audit.apk dist/version.json \
+              --title "WKU Audit (Latest APK v${APK_VERSION_NAME})" \
+              --notes "$NOTES"
+          fi
+
+      - name: Upload APK artifact
+        if: success()
+        uses: actions/upload-artifact@v5
+        with:
+          name: WKU-Audit-APK
+          path: |
+            dist/WKU-Audit.apk
+            dist/version.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish APK download summary
+        if: success()
+        shell: bash
+        run: |
+          SIZE=$(du -h dist/WKU-Audit.apk | cut -f1)
+          SHA1_COLON=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 "SHA1:" | sed 's/.*SHA1:[[:space:]]*//')
+          SHA1_HEX=$(printf '%s' "$SHA1_COLON" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          {
+            echo "## WKU Audit APK Build Succeeded (v${APK_VERSION_NAME} / code ${APK_VERSION_CODE})"
+            echo ""
+            echo "### Seamless In-Place Update"
+            echo "Open your repository's **Releases** page -> **WKU Audit (Latest APK)** -> tap **\`WKU-Audit.apk\`** ($SIZE) directly on your Android phone, or use **Check for Updates** inside the app to update without uninstalling."
+            echo ""
+            echo "**APK Signing SHA-1:** \`$SHA1_COLON\`"
+            if [ -f app/google-services.json ] && grep -qi "$SHA1_HEX" app/google-services.json; then
+              echo "**Firebase SHA-1 Match:** Verified (matches \`app/google-services.json\`)"
+            else
+              echo ""
+              echo "> **Action Needed for Google Sign-In:** This APK's SHA-1 (\`$SHA1_COLON\`) does **not** match \`app/google-services.json\`. Make sure \`debug.keystore.base64\` is committed to your repo or add this SHA-1 in Firebase Console → Project Settings → Android App → Add fingerprint."
+            fi
+            echo ""
+            echo "You can also download **WKU-Audit-APK** from the **Artifacts** section below."
+            if [ ! -f app/google-services.json ]; then
+              echo ""
+              echo "> **Action Needed for Sign-In:** \`app/google-services.json\` was not present in this build. Add a repository secret named \`GOOGLE_SERVICES_JSON\` under **Settings → Secrets and variables → Actions** and re-run this workflow."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish failure diagnostics summary
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "## WKU Audit APK Build Failed"
+            echo ""
+            if [ -f build-apk.log ]; then
+              echo "### Key Error Lines"
+              echo '```text'
+              grep -nE "FAILURE:|What went wrong:|> Task .* FAILED|Caused by:|^e: |Could not resolve|Failed to find|Execution failed" build-apk.log | tail -n 60 || tail -n 80 build-apk.log
+              echo '```'
+              echo ""
+              echo "### Last 40 Lines of Build Log"
+              echo '```text'
+              tail -n 40 build-apk.log
+              echo '```'
+            else
+              echo "The failure occurred before Gradle started. Check the red-X step above for details."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: build-failure-log
+          path: build-apk.log
+          if-no-files-found: ignore
+          retention-days: 7

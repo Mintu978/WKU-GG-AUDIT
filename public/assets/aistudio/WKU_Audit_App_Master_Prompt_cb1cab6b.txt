@@ -1,0 +1,268 @@
+================================================================================
+MASTER SYSTEM & FULL-STACK WEB APP BUILDER PROMPT
+Project Title: WKU Audit & Inspection Department Digital Portal
+(የወልቂጤ ዩኒቨርሲቲ ግቢ ጉባኤ ኦዲትና ኢንስፔክሽን ክፍል)
+================================================================================
+
+--------------------------------------------------------------------------------
+0. STRICT EXCLUSIONS — WHAT NOT TO INCLUDE (MANDATORY RULES)
+--------------------------------------------------------------------------------
+When generating the codebase, database schema, seed data, UI, and reports, you MUST NOT include any of the following:
+1. NO Hardcoded Personal Names: Do NOT hardcode any individual's real name (no department leader names, coordinator names, auditor names, or merchant names) anywhere in the code, database seeds, or report footers. Use [Editable Name Placeholder] fields stored in the database and managed by the Owner/Admins.
+2. NO Hardcoded Budget Numbers or Financial Figures: Do NOT hardcode fixed Birr amounts, static General Assembly annual budget totals, fixed department allocations, or historical 2018 financial balances from sample templates. All financial numbers must default to 0 or [Editable Budget Placeholder] editable by the Owner.
+3. NO Static / Hardcoded Report Data: Do NOT populate the General Assembly Presentation Report, Daily/Weekly/Monthly Bread Reports, Monthly Action Plans, or Inspection Analytics with fake or static numbers—every chart, table, and percentage must compute live from user-entered database records.
+4. NO Hardcoded Bread Unit Prices or Fixed Task Weights: Do NOT lock bread unit prices or strategic plan task points/weights in code; store them as editable rows in system_settings so the Owner can adjust them anytime.
+5. NO Paid Third-Party Services or Paid Hosting: Do NOT use AWS, Firebase Blaze, Paid Vercel Pro features, Clerk, Auth0, Cloudinary, or any tool requiring a credit card. Use 100% Free-Tier Vercel + Supabase only.
+6. NO Offline-Only / Local-Only Storage Architecture: Do NOT build an offline-only app or store user accounts/files in browser localStorage instead of the cloud database. All accounts, approvals, records, and files must live online in Supabase PostgreSQL & Supabase Storage (use localStorage solely for temporary unsaved form draft recovery).
+7. NO Public Unapproved Sign-Ups: Do NOT allow anyone to register and immediately access the dashboard without approval (Admins require Owner approval; Auditors require Admin or Owner approval).
+8. NO Heavy/Bloat UI Libraries or Cluttered Layouts: Do NOT use heavy UI frameworks (like Material UI or Ant Design) that lag on low-RAM Android phones, and do NOT mix unrelated fonts—use clean Tailwind CSS + Noto Sans Ethiopic.
+9. NO Unrequested Extra Modules or Social Features: Do NOT add unrelated features (such as public blogs, e-commerce carts, external social feeds, or AI chatbots) outside the exact modules specified below.
+
+--------------------------------------------------------------------------------
+1. CORE ARCHITECTURE, FREE CLOUD HOSTING & TECHNICAL STACK
+--------------------------------------------------------------------------------
+Build a complete, production-ready, 100% online, free-tier cloud-hosted, mobile-responsive full-stack web application that digitizes the entire workflow of the WKU Campus Fellowship Audit & Inspection Department.
+
+- Web Hosting & Frontend: Vercel (Hobby Free Tier) — Next.js (App Router) + TypeScript + Tailwind CSS + Framer Motion (lightweight GPU-accelerated transitions).
+- Database, Auth & File Storage: Supabase (Free Tier):
+  * PostgreSQL Database: Central cloud storage for user accounts, approval queues, role permissions, dynamic custom forms, department profiles, annual/monthly plans, budget ledgers, inspection reports, fasting bread logs, team rosters, broadcasts, and fixed asset registries.
+  * Authentication + Approval Gate: Username/Email & Password authentication with session persistence, password reset queue, and role-based access control.
+  * Cloud File Storage (Supabase Storage): Buckets (branding-assets, action-plans, budget-requests, finance-receipts, inspection-docs, broadcast-files, generated-reports) with automatic client-side image compression (browser-image-compression, max 1200px width, ~200 KB) so photo receipts and scanned documents load fast and stay within the 1 GB free storage tier.
+- Typography & Modern UI/UX Design System:
+  * Mandatory Font: Load Noto Sans Ethiopic (via next/font/google, paired with Inter for numbers/Latin text) across the entire application so Amharic (አማርኛ) renders crisply at every weight with 1.65 line height.
+  * Visual Style: Smooth, clean, modern UI with a Dark-Mode default (#0B0F19 canvas, #111827 elevated cards, 1px solid #1F2937 subtle borders, backdrop-blur-md sticky headers, Orthodox Heritage Gold #F59E0B & Emerald #10B981 accents, Crimson #EF4444 alerts) plus a smooth Light/Dark theme toggle.
+  * Ergonomics & Performance: Collapsible desktop sidebar + mobile sticky bottom navigation bar (44px x 44px minimum touch targets), skeleton loaders, optimistic UI saves, keyboard Enter/Tab spreadsheet navigation in bread/merchant tables, and Amharic confirmation toasts.
+
+--------------------------------------------------------------------------------
+2. LOGIN / SIGN-UP PAGE (/login)
+--------------------------------------------------------------------------------
+Build a sleek, centered glass-card authentication screen with Login and Request Sign Up tabs plus a Lost Password modal:
+
+- Top Branding & Header:
+  * Logo: WKU Campus Fellowship Logo ([WKU_FELLOWSHIP_LOGO_PLACEHOLDER] — uploadable/replaceable by Owner in Admin Settings).
+  * Title: WKU Audit and Inspection Department
+  * Official 3-Line Header:
+    1. በስመአብ ወወልድ ወመንፈስ ቅዱስ አሐዱ አምላክ አሜን
+    2. በኢ/ኦ/ተ/ቤ/ክ በሰ/ት/ቤቶች ማ/መምሪያ ወልቂጤ ማዕከል የወልቂጤ ዩኒቨርስቲ ግቢ ጉባኤ
+    3. ኦዲትና ኢንስፔክሽን ክፍል
+- Form Fields & Controls:
+  * Role Dropdown (with Placeholder): Placeholder "Select Role (Owner / Admin / Auditor)" with options:
+    - Owner (Department Leader / Super Admin)
+    - Admin (Division Coordinator — requires Owner approval)
+    - Auditor (Operational / Finance Auditor — requires Admin/Owner approval)
+  * Username: Input (Placeholder: "Username")
+  * Password: Input with show/hide eye toggle (Placeholder: "Password")
+  * Submit Button: "Login" / "Sign Up"
+  * Recovery Link: "Lost password?" link opening a modal where the user submits their Username/Email to create a Password Reset Request in the Admin/Owner approval queue.
+- Middleware & Approval Gate: Unauthenticated visitors redirect to /login. Accounts in pending_approval status see a clean waiting screen until approved.
+
+--------------------------------------------------------------------------------
+3. INNER PAGE APP LAYOUT & PERSISTENT HEADER
+--------------------------------------------------------------------------------
+Every authenticated inner page renders inside a unified, smooth layout shell:
+- Persistent Top Header:
+  * Left: WKU Campus Fellowship Logo ([Editable Logo])
+  * Center (3-Line Official Header):
+    - በስመአብ ወወልድ ወመንፈስ ቅዱስ አሐዱ አምላክ አሜን
+    - በኢ/ኦ/ተ/ቤ/ክ በሰ/ት/ቤቶች ማ/መምሪያ ወልቂጤ ማዕከል የወልቂጤ ዩኒቨርስቲ ግቢ ጉባኤ
+    - ኦዲትና ኢንስፔክሽን ክፍል
+  * Right: Active Fiscal Year badge ([Editable Fiscal Year Placeholder]), User pill ([Username • Role]), Notification Bell (pending approvals & audit alerts), Theme Toggle, and Logout button.
+- Navigation Structure:
+  * Executive Dashboard (ዋና ዳሽቦርድ)
+  * 1) የግቢ ጉባኤ ክፍሎች (Gibi Gubae Service Departments)
+  * 2) የግቢ ጉባኤው Budget Tracking
+  * 3) Subdivision of Audit (የኦዲት ንዑሳን ክፍላት)
+     - 3.1) Inspection (ክዋኔ ኦዲት / ኢንስፔክሽን)
+     - 3.2) Finance (ፋይናንስ ኦዲት)
+  * 4) የጾም ዳቦ መቆጣጠሪያ (Fasting Bread Control)
+  * 5) Team Organizer and Broadcast (የቡድን አደረጃጀትና መልዕክት ማስተላለፊያ)
+  * 7) Leader and Admin Tab (የክፍሉ ተጠሪ እና አስተዳዳሪ ማዕከል)
+
+--------------------------------------------------------------------------------
+4. COMPLETE MODULE SPECIFICATIONS
+--------------------------------------------------------------------------------
+
+EXECUTIVE DASHBOARD (/dashboard)
+Live KPI cards and visual charts driven strictly by database records and Owner-configured placeholders:
+- Overall Audit & Plan Execution (%) against [Editable Total Plan Points/Target].
+- General Assembly Approved Annual Budget vs. Allocated vs. Remaining ([Editable Budget Placeholder]).
+- Service Departments Performance Overview across all 10 standard Gibi Gubae departments.
+- Fasting Bread Daily/Monthly Net Revenue & Pending Merchant Credit (ዱቤ) Alert.
+- Pending Approvals & High-Risk Meeting Findings Counter.
+
+MODULE 1: የግቢ ጉባኤ ክፍሎች (Gibi Gubae Service Departments — Full Directory & Display)
+Pre-seed the gibi_gubae_departments table with all 10 official undergraduate Gibi Gubae Service Departments (መዋቅር ፩), including their Sub-Divisions (ንዑስ ክፍላት), Sectors (ዘርፎች), Leadership Structure (ሰብሳቢ፣ ም/ሰብሳቢ፣ ፀሐፊ with [Editable Name Placeholders]), and Detailed Mandate & Responsibilities (ዝርዝር ተግባርና ኃላፊነቶች) from the Domestic Undergraduate Gibi Gubae Bylaw, with Owner ability to add/edit units:
+
+1. የሥራ አስፈጻሚ ጽ/ቤት (Executive Secretariat)
+   - Leadership: ሰብሳቢ (Chairperson), ምክትል ሰብሳቢ (Vice-Chairperson), ፀሐፊ (Secretary).
+   - Core Mandate: Overall leadership of the Gibi Gubae, preparing Executive Committee (ሥራ አስፈጻሚ) agendas and minutes (ቃለ ጉባኤ), organizing the semi-annual General Assembly (ጠቅላላ ጉባኤ), managing incoming/outgoing official letters (ፕሮቶኮል መዝገብ), distributing approved annual plans, opening/monitoring the joint savings account (የጋራ ቁጠባ ሂሳብ) with Center & Gibi Gubae representatives, and visiting department meetings.
+
+2. ትምህርትና ሐዋርያዊ አገልግሎት ክፍል (Education & Apostolic Service Department)
+   - Sub-Divisions & Sectors:
+     * የትምህርት ንዑስ ክፍል: የመደበኛ ስርዓተ ትምህርት ክትትል ዘርፍ (Regular curriculum & attendance tracking), የመምህራን ምደባ ዘርፍ (Teacher assignment & scheduling), የትምህርታዊ ጽሁፎች ዝግጅትና የህትመት ውጤቶች ስርጭት ዘርፍ (Publications & countering anti-church materials), የአጋዥ ስርዓተ ትምህርት /co-curriculum/ ክትትል ዘርፍ (Seminars & life-skills courses).
+     * የሐዋርያዊ አገልግሎት ማስተባበሪያ ንዑስ ክፍል: የወጣቶች አገልግሎት ማጠናከሪያ ዘርፍ (Pre-college & parish youth outreach), የገጠር ስብከተ ወንጌል ማጠናከሪያ ዘርፍ (Rural church support & internship deployment), የተደራሽ አገልግሎት ማስተባበሪያ ዘርፍ (Schools, hospitals, prisons, orphanages).
+     * የመምህራን ስልጠና ንዑስ ክፍል: Training replacement teachers & program leaders.
+     * የአብነት ትምህርት ማስተባበሪያ ንዑስ ክፍል: የአብነት ስርዓተ ትምህርት ትግበራና መርሐ ግብር ክትትል ዘርፍ & የአብነት መምህራን ምደባና አገልግሎት ስምሪት ዘርፍ (Traditional church school courses, materials, and deacon/priest ordination preparation).
+
+3. የቋንቋዎችና ልዩ ፍላጎቶች አገልግሎት ማስተባበሪያ ክፍል (Languages & Special Needs Coordination)
+   - Sub-Divisions & Sectors:
+     * የቋንቋዎች ማስተባበሪያ ንዑስ ክፍል: Coordinating spiritual programs and courses in multiple local languages.
+     * የልዩ ፍላጎት መርሃ ግብራት ማስተባበሪያ ንዑስ ክፍል: የልዩ ፍላጎቶች ትምህርት ማስተባበሪያ ዘርፍ (Tailored programs for female students እህቶች, students with disabilities, and newcomers), የልዩ ፍላጎቶች ድጋፍ ማስተባበሪያ ዘርፍ (Braille materials, academic & language barrier support), የልዩ ልዩ ተልዕኮ ማብቂያ ዘርፍ (Preparing Health Extension, Agriculture DA, Primary Teachers, Journalism & Film students for mission service).
+
+4. የአባላት እንክብካቤ፣ ምክክርና አቅም ማጎልበቻ ክፍል (Member Care, Counseling & Capacity Building)
+   - Sub-Divisions & Sectors:
+     * የአባላት እንክብካቤ ንዑስ ክፍል: Member registration with photos, anti-heresy monitoring (አጽራረ ቤተ ክርስቲያን), graduation magazine vetting, and the 4-Tier Family Mentorship Structure (የቤተሰብ መዋቅር: ቅድመ አያት/የባች ተወካይ -> አያት/የዲፓርትመንት ተወካይ -> አባት/እናት -> ልጆች, named after Saints, meeting weekly/bi-weekly).
+     * የመረጃ መሰብሰቢያና ማደራጃ ንዑስ ክፍል: Quarterly member demographics, digital archives, exhibitions, and photo/audio/video documentation.
+     * የአቅም ማጎልበቻ ስልጠና ንዑስ ክፍል: Leadership and service capacity-building trainings for EC, department heads, and graduates.
+     * የምክክር አገልግሎት ማስተባበሪያ ንዑስ ክፍል: የቀለም ትምህርት ጉዳዮች ምክክር ዘርፍ (Academic tutoring & handouts) & የሃይማኖታዊና የምግባር ጉዳዮች ምክክር ዘርፍ (Spiritual/social counseling & addiction recovery support).
+     * የንስሐ አገልግሎት ማስተባበሪያ ንዑስ ክፍል: የንስሐ ትምህርታዊ መርሃ ግብራት ማስተባበሪያ ዘርፍ & የመምህራነ ንስሐ ምደባና ክትትል ዘርፍ (Assigning Confession Fathers የንስሐ አባት and tracking Holy Communion life).
+
+5. የመዝሙርና ሥነ ጥበባት ክፍል (Hymns & Arts Department)
+   - Sub-Divisions & Sectors:
+     * የመዝሙር ንዑስ ክፍል: የመዝሙር ጥናት ዘርፍ (Approved hymnbooks & choir practice), የመዝሙር ስልጠና ዘርፍ (Vocal, liturgical rhythm ሽብሸባ, and Orthodox hymnology training), የዜማ መሳሪያዎች ዘርፍ (Kebero, Begena, Masinko, Washint training).
+     * የስነ ጥበባት ንዑስ ክፍል: የስነ ጽሑፍ ዘርፍ (Poetry, spiritual essays, historical site reports), የስነ ሥዕል ዘርፍ (Sacred iconography & exhibitions), የተውኔት ዘርፍ (Spiritual drama, film directing, acting, and media production).
+
+6. የልማትና ገቢ አሰባሰብ ክፍል (Development & Fundraising Department)
+   - Sub-Divisions:
+     * የፕሮጀክት ቀረፃና ትግበራ ንዑስ ክፍል: Designing sustainable income-generating projects (with prior Center approval) and engaging skilled members.
+     * የገቢ አሰባሰብ ንዑስ ክፍል: Distributing approved publications (ሐመር መጽሔት, ስምዓ ጽድቅ ጋዜጣ), organizing fundraising events, and depositing all collected funds into the Gibi Gubae account under financial guidelines.
+
+7. ሒሳብና ንብረት ክፍል (Accounts & Property Department)
+   - Sub-Divisions:
+     * የሒሳብ ንዑስ ክፍል: Recording all income/expense vouchers, enforcing budget-approved and Chairperson-signed disbursements, managing bank deposits, collecting member contributions, and preparing monthly/trimester/annual financial statements.
+     * የንብረት ንዑስ ክፍል: Coding and registering all fixed and consumable assets, tracking signed custody handovers, conducting quarterly (every 3 months) physical counts, arranging repairs, and legally handing over all property to the Center at the end of the academic year.
+
+8. የባችና መርሐ ግብራት ማስተባበሪያ ክፍል (Batch & Program Coordination Department)
+   - Sub-Divisions:
+     * የማስታወቂያና ቅስቀሳ ንዑስ ክፍል: Campus announcements, approving/removing posted notices, preventing unauthorized gatherings (ጽዋ ማኅበራት), and overseeing Batch/Department Committees (የዲፓርትመንት/ባች ኮሚቴ: Batch Head, Secretary, Member Care Rep, Education Rep, Program Rep).
+     * የመርሃ ግብራት ጥራት ቁጥጥርና ቦታ ዝግጅት ንዑስ ክፍል: Venue preparation, preventing schedule overlaps, verifying teacher attendance, and evaluating program quality.
+     * የጉዞ፣ በዓላትና ፅዋ መርሃ ግብራት ማስተባበሪያ ንዑስ ክፍል: Organizing monastery pilgrimages (ጉዞ), major feasts (መስቀል, ልደት, ጥምቀት, ትንሳኤ, etc.), fresher welcome/graduation events, and ፅዋ fellowships.
+
+9. የሞያና በጎ አድራጎት ማስተባበሪያ ክፍል (Professional & Charity Coordination Department)
+   - Sub-Divisions:
+     * የሞያ አገልግሎት ንዑስ ክፍል: Fresher academic orientation, collecting past exams/handouts, advising church-related senior theses, and applying students' professional skills for the Church and community.
+     * የበጎ አድራጎት ንዑስ ክፍል: Supporting needy/disabled students, collecting used clothes and fasting breakfast bread (በአጽዋማት ወቅት የቁርስ ዳቦ) for the needy (ነዳያን), and parish church cleaning/service.
+     * የቤተ መጻህፍትና መዛግብት ንዑስ ክፍል: Managing physical/mobile libraries, quarterly book inventory, and archiving completed departmental minutes, letters, reports, and media.
+
+10. ዕቅድ ክትትል፣ ሪፖርትና መረጃ ማደራጃ ክፍል (Plan Monitoring, Reporting & Data Organization)
+    - Sub-Divisions:
+      * ዕቅድ ክትትልና ሪፖርት ንዑስ ክፍል: Consolidating annual plans for Center review, monitoring departmental execution against plans, training leaders on planning/reporting, and compiling monthly/trimester/annual reports.
+      * መረጃ ማደራጃ ንዑስ ክፍል: Collecting, analyzing, and organizing campus, parish, rural outreach, and anti-church activity data.
+
+Interactive Department Display & 5-Tab Detail View (/departments & /departments/[slug]):
+- Department Grid View: Clean dark-mode cards for all 10 departments displaying Department Name, Sub-Division count badge, Annual Plan Execution % bar, Budget Utilization %, and latest Audit Risk badge (ከፍተኛ / መካከለኛ / ዝቅተኛ ስጋት).
+- Department Detail Page / Drawer (5 Smooth Tabs per Department):
+  1. መዋቅርና ተግባራት (Structure & Mandate): Displays the department's official organizational tree (ክፍል -> ንዑስ ክፍላት -> ዘርፎች), leadership roles (ሰብሳቢ, ም/ሰብሳቢ, ፀሐፊ with [Editable Name Placeholders]), and full searchable list of bylaw duties & responsibilities (ዝርዝር ተግባርና ኃላፊነቶች).
+  2. ዓመታዊ ዕቅድ (Each Department's Annual Plan): Editable annual goals (መለኪያ, ክብደት, [Editable Target Placeholder]).
+  3. ወርሐዊ አክሽን ፕላን (Each Department's Monthly Action Plan — Standardized Digital Form & Uploader):
+     - Standardized WKU Gibi Gubae Monthly Action Plan Form (የወርሐዊ አክሽን ፕላን ቅጽ) with fields: ክፍል (Department), ወር እና ዓ.ም (Ethiopian Month & Year), ተ.ቁ, ከዓመታዊ ዕቅድ የተወሰደ ዐቢይ ተግባር (Linked Annual Plan Activity), ዝርዝር የወሩ ተግባራት (Detailed Monthly Activities), የሚከናወንበት ቀን/ሳምንት (Target Week/Date), የሚጠበቅ ውጤት (Expected Output), ፈጻሚ አካል (Responsible Sub-Division/Person Placeholder), የሚያስፈልግ ግብዓት/በጀት (Required Input/Budget), የአፈጻጸም ሁኔታ (ተከናውኗል / በሂደት ላይ / ያልተከናወነ), plus an option to upload signed .docx/.pdf Monthly Action Plan files to Supabase Storage.
+  4. የአፈጻጸም ትንተና (Work & Action Plan Analysis vs. Annual Plan): Live variance table and progress charts comparing actual execution (ክንውን) against the Annual Plan (ዕቅድ), plus auditor commentary.
+  5. የወደፊት ትንበያ (Future Analysis & Prediction by Audit): Predictive analytics projecting year-end completion percentages (%) based on current quarterly velocity, flagging underperforming departments early, and generating recommended audit interventions.
+
+MODULE 2: የግቢ ጉባኤው BUDGET TRACKING
+- 2.1 Allocated Place for All Gibi Gubae Departments (የሁሉም ግቢ ጉባኤ ክፍሎች የተመደበ በጀት): Interactive table listing all 10 service departments with Owner-editable [Allocated Budget Placeholder], [Approved/Spent Amount], [Remaining Balance], and visual utilization bars.
+- 2.2 Total Annual Budget Approved by General Assembly (አጠቃላይ የግቢ ጉባኤው በጉባኤ የጸደቀ አመታዊ በጀት): Master budget summary card & ledger where the Owner sets [General Assembly Approved Annual Budget Placeholder], [Approval Minutes / ቃለ ጉባኤ Reference], and tracks total allocated vs. unallocated funds.
+- 2.3 Department Budget Request Approval Document Organizer (የክፍሎች በጀት መጠየቂያ እና ማጽደቂያ ሰነድ ማደራጃ):
+  * Digital submission & approval vault for department budget requests.
+  * Fields: Requesting Department, Budget Line Item, Requested Amount ([Amount]), Purpose, Executive Minutes Reference (ቃለ ጉባኤ), Uploaded Request/Approval Document (PDF/Photo in Supabase Storage), Approval Status (Pending / Approved / Rejected), and Auditor Compliance Check (verifying request matches approved budget).
+
+MODULE 3: SUBDIVISION OF AUDIT (የኦዲት ንዑሳን ክፍላት — Mapped to Strategic Plan Divisions 2 & 3)
+Pre-seed the Audit & Inspection Department's own Strategic Plan structure (Divisions 1, 2, and 3) with editable weights and targets:
+
+3.1) Inspection (ክዋኔ ኦዲት ንዑስ ክፍል — Strategic Plan Tasks 2.1–2.11)
+- Pre-Seeded Operational Audit Workflows (2.1–2.11):
+  * 2.1 የዕቅድ አፈፃፀም ክትትል (Department plan execution monitoring)
+  * 2.2 የደንብና መመሪያ ተገዥነት (Bylaw & regulation compliance)
+  * 2.3 የድርጊት መርሃ ግብር ድጋፍ (Monthly action plan coordination — links directly to Module 1.3)
+  * 2.4 የጥያቄዎች ማስተላለፍና መፍትሄ (Escalating departmental issues to EC & tracking solutions)
+  * 2.5 የስራዎች አፈፃፀም ቁጥጥር (Activity execution control with Plan Monitoring Dept)
+  * 2.6 የስብሰባ ክትትል (Department meeting attendance & evaluation)
+  * 2.7 የቅጾች ቁጥጥር (Circulating forms authorization & serial tracking before distribution)
+  * 2.8 የዕቅድ ውጤታማነት (Plan effectiveness & conflict resolution)
+  * 2.9 የመርሐ ግብር ቁጥጥር (Campus program punctuality & time-waste control: የንስሐ አባት, ስልጠና, የመሀረነ አብ ጸሎት, and meetings)
+  * 2.10 የመደበኛ ስብሰባ ቁጥጥር (Monthly regular meeting control across all 10 departments)
+  * 2.11 የሪፖርት አቀራረብ (Monthly performance report generation for the Secretariat ጽሕፈት ቤት)
+- Action Report Analysis for Each Department (የእያንዳንዱ ክፍል አክሽን ሪፖርት ትንተና): Evaluates monthly/quarterly department action reports, checking broad member participation (ብዙኃኑን አባላት ያሳተፈ መሆኑን), strengths (ጠንካራ ጎኖች), gaps (ክፍተቶች), and follow-up actions.
+- Gibi Gubae Bylaw & Regulation Viewer (የግቢ ጉባኤው ሕገ ደንብ ማሳያ): Searchable, categorized digital reference of the official Domestic Undergraduate Gibi Gubae Service Bylaw (Articles 1–29, fiscal year Meskerem 1–Pagume 5/6, General Assembly Tir 1–Ginbot 30 window, weekly EC 2/3 quorum rules, joint bank account rule, start/end-of-year asset custody rules, and prior Center approval rules), with Owner ability to edit/upload policy documents and link bylaw articles directly to audit findings.
+- Department Report Organizer & Analyzer (የክፍሎች ሪፖርት ማደራጃና መተንተኛ):
+  * Embeds the digital Service Department Meeting Inspection Form (የክፍላት/የኮሚቴዎች ስብሰባ አፈጻጸም የቁጥጥርና የክትትል ሪፖርት) as a guided multi-step wizard:
+    - Header: Auto-generated Document ID (የሰነድ መለያ ቁጥር), Date (ቀን), Time (ሰዓት).
+    - ፩. General Info (አጠቃላይ መረጃ): Audited Department dropdown, Meeting Type (መደበኛ | አስቸኳይ), Quorum Met >50% (ተሟልቷል | አልተሟላም), Attendance Count (ወንድ, ሴት, Auto-Total).
+    - ፪. Approved Agendas (የስብሰባው ዓላማና የጸደቁ አጀንዳዎች): Dynamic numbered agenda list (፩, ፪, ፫, ፬+).
+    - ፫. Audit Findings (የቁጥጥርና የፍተሻ ግኝቶች): ሀ/ Member Participation (የአባላት ተሳትፎ), ለ/ Financial, Property & Budget Decisions (የፋይናንስ፣ የንብረትና የበጀት ነክ ውሳኔዎች), ሐ/ Follow-up on Previous Decisions & Plan Execution (የቀደሙ ውሳኔዎችና የዕቅድ አፈጻጸም ክትትል).
+    - ፬. Root Cause & Risk Rating (የመንስኤ ትንተና፣ የስጋት ደረጃ እና የኦዲት ምዘና): ሀ/ Root Cause tags/notes (የሰው ኃይል እጥረት, የሥልጠና ማነስ, የግንዛቤ እጥረት, የቁጥጥር ክፍተት), ለ/ Color-coded Risk Rating (ከፍተኛ ስጋት | መካከለኛ ስጋት | ዝቅተኛ ስጋት).
+    - ፭. Corrective Action Plan (የተሰጡ ድምዳሜዎችና የማሻሻያ ሐሳቦች): Dynamic table (ተ.ቁ | የታየ ክፍተት | የማሻሻያ እርምጃ | ኃላፊነቱ የተጣለበት አካል | የጊዜ ገደብ).
+    - ፮. Sign-Off (ማረጋገጫና ፊርማ): Auditor Name (ኦዲት ያደረገው ባለሙያ) & Department Head Approval (ሪፖርቱን ያረጋገጠው የክፍሉ ኃላፊ + date/status lock).
+  * Organizes all submitted reports by department, quarter, and risk level with analytical charts and printable exports.
+
+3.2) Finance (ፋይናንስ ኦዲት ንዑስ ክፍል — Strategic Plan Tasks 3.1–3.9 & 1.1, 1.5, 1.6, 1.10)
+- Pre-Seeded Finance Audit Workflows (3.1–3.9):
+  * 3.1 የወጪና ገቢ ቁጥጥር (Overall income & expense transaction audit)
+  * 3.2 የወጪ ማወራረድ ቁጥጥር (Expense settlement & unspent cash return verification)
+  * 3.3 የፋይናንስ ሪፖርት (Semi-annual General Assembly financial reporting)
+  * 3.4 የንብረት ቆጠራ (Trimester በየሲሶ ዓመቱ physical asset inventory count)
+  * 3.5 የንብረት አስተዳደር ቁጥጥር (Signed asset handover verification)
+  * 3.6 የፋይናንስ አሰራር ማዘመን (Digital modernization of finance & asset records)
+  * 3.7 የገቢና ወጪ ሰነድ ዝግጅት (Income & expense statement preparation)
+  * 3.8 የገቢ ማስገባት ቁጥጥር (Revenue collection control from Fasika ፋሲካ, Genna ገና, Forms ቅፅ, Bread ዳቦ, Sound system & chair rentals ሞንታርቦና ወንበር ኪራይ)
+  * 3.9 የወጪ ተገዥነት ክትትል (Ensuring all expenses match approved budget or EC minutes ቃለ ጉባኤ)
+- Income & Expense Control Document / Photo Acceptor (የወጪ እና ገቢ ቁጥጥር ሰነድ/ፎቶ መቀበያ):
+  * Digital ledger with camera/file upload (Supabase Storage with auto-compression) to accept receipt photos, bank deposit slips, and payment vouchers.
+  * Auto-flags any expense lacking an approved budget line or EC minutes reference as ከዕቅድ ውጭ (Unplanned Expense Alert) and tracks ወጪ ማወራረጃ (Settlements) and ጣምራ የሂሳብ መዝገብ (Joint Bank Account checks).
+- Financial Report Analyzer (የፋይናንስ ሪፖርት መተንተኛ):
+  * Live analytics dashboard + General Assembly Annual / Semi-Annual Presentation Report Builder modeled dynamically on the official General Assembly presentation structure (1. መግቢያ, 2. የክፍሉ እቅድ አፈጻጸም ሪፖርት, 3. በክፍላት አገልግሎት የታዩ ጉዳዮች — በጥንካሬ፣ በክፍተት እና መፍትሔ, 4. የግቢ ጉባኤው የፋይናንስና ንብረት ሪፖርት — የገቢና ወጪ ዝርዝር እና የንብረት ሚዛን መግለጫ/Balance Sheet) populated strictly from live database records (zero static 2018 figures) and exporting to Interactive Slide Mode, .pptx (pptxgenjs), .pdf, and .xlsx.
+- Gibi Gubae Fixed Asset Registry & Control (የግቢ ጉባኤው ቋሚ ንብረት መመዝገቢያና መቆጣጠሪያ):
+  * Master inventory register with Asset Code, Item Name, Category, Quantity, Condition (ጥሩ / ጥገና የሚፈልግ / የተበላሸ), Assigned Department/Custodian, Signed Handover Form upload (ተፈርሞ መሰጠቱን), Trimester Physical Count (በየሲሶ ዓመቱ ቆጠራ), and End-of-Year Center Handover (በዓመቱ መጨረሻ ለማዕከል ርክክብ) tracking.
+
+MODULE 4: የጾም ዳቦ መቆጣጠሪያ (Fasting Bread Control System)
+Automated, cascading 4-level reporting workflow with zero manual re-entry:
+1. የቀን ሪፖርት (Daily Bread & Merchant Report):
+   - Merchant/Vendor Bread & Credit Sub-Table (የነጋዴዎች ዕለታዊ መመዝገቢያ): Tracks [Editable Merchant Name Placeholder], [Grade/ደረጃ], የዳቦ ብዛት, ዳቦ በብር, የዛሬ ያልተከፈለ ዱቤ ብር (Today's Unpaid Credit), and የትላንት ዱቤ ገቢ ብር (Yesterday's Credit Collected), auto-carrying unpaid balances forward as highlighted reminder badges on the next day's sheet.
+   - Daily Bread Price-Tier & Bank Deposit Table (ዕለታዊ የዳቦ ሪፖርት): Tracks ቀን, ጠቅላላ በዕለቱ የወጣ የዳቦ ብዛት, ለነዳያን የተሰጠ ዳቦ, የተሸጠ ዳቦ, Owner-configurable price tiers ([Editable Unit Price Tiers]), ወደ ባንክ የገባ ብር (with deposit slip photo upload), Auditor on Duty sign-off, and mandatory Shift Handover Verification (ማሳሰቢያ፡ ይህን ሪፖርት ለቀጣይ አገልጋይ ይስጡ፤ ተረካቢውም ያልተከፈለ ዱቤ መከፈሉን ያረጋግጥ) with a "Confirm Handover (ርክክብ አረጋግጥ)" button.
+2. የሳምንት ሪፖርት (Weekly Report):
+   - Auto-aggregates Daily Reports into weekly tables (____ ኛ ሳምንት: ተ.ቁ, ቀን, የወጣ ዳቦ ብዛት, ለነዳያን የተሰጠ ዳቦ, የተሸጠ ዳቦ, የተሸጠ ዳቦ በብር) and weekly subtotals.
+3. የወር ሪፖርት (Monthly Report):
+   - Rolls up all weeks in the selected Ethiopian month with visual charts comparing Sold vs. Given to Needy and Bank Deposits vs. Pending Credit.
+4. Final Report (Fasting Season Summary Report):
+   - Generates the official formatted Fasting Season Grand Total Analysis Report (በጾም ወቅት የሚወጡ ዳቦዎች መከታተያና ሪፖርት ማቅረቢያ ቅጽ) displaying የወጣ ዳቦ ድምር, የተሸጠ ዳቦ ድምር, ለነዳያን የተሰጠ ዳቦ ድምር, and የብር ድምር, with one-click Word (.docx) / PDF / Excel export.
+
+MODULE 5: TEAM ORGANIZER AND BROADCAST (የቡድን አደረጃጀትና መልዕክት ማስተላለፊያ)
+Dedicated, interactive Owner & Admin Editable Team Organizer and Broadcast Center:
+- 5.1 Audit Department Organizational Structure & Team Rosters (Editable by Owner & Admins):
+  * Pre-Seeded Hierarchy Placeholders:
+    1. Department Leadership (የኦዲትና ኢንስፔክሽን ክፍል አመራር):
+       - የክፍሉ ተጠሪ / ሰብሳቢ (Department Head / Owner) — [Editable Name & Phone Placeholder]
+       - ምክትል ሰብሳቢ (Vice-Chairperson / Admin) — [Editable Name & Phone Placeholder]
+       - ፀሐፊ (Secretary / Admin) — [Editable Name & Phone Placeholder]
+    2. Operational Audit Sub-Division Team (የክዋኔ ኦዲት ንዑስ ክፍል ቡድን):
+       - የክዋኔ ኦዲት ንዑስ ክፍል ተጠሪ (Coordinator / Admin) + editable list of assigned Operational Auditors ([Editable Member Name, Batch/Dept, Phone, Assigned Gibi Gubae Departments]).
+    3. Finance Audit Sub-Division Team (የፋይናንስ ኦዲት ንዑስ ክፍል ቡድን):
+       - የፋይናንስ ኦዲት ንዑስ ክፍል ተጠሪ (Coordinator / Admin) + editable list of assigned Finance Auditors ([Editable Member Name, Batch/Dept, Phone, Assigned Financial/Asset Duties]).
+    4. Daily Fasting Bread Duty Shift Roster (የጾም ዳቦ ዕለታዊ ተረኛ ኦዲተሮች መርሐ ግብር):
+       - Editable weekly/daily shift schedule assigning pairs of auditors ([Auditor 1 Placeholder], [Auditor 2 Placeholder]) to each day (ሰኞ – እሑድ) with shift handover status.
+  * Permissions: Both Owner and approved Admins can add, edit, reassign, or remove team members, update phone numbers/roles, and publish updated duty schedules in real time. Auditors have read-only view of rosters and their assigned duties.
+- 5.2 Broadcast & Notice Board (የመልዕክት እና ማስታወቂያ ማስተላለፊያ):
+  * Allows the Owner and Admins to post urgent announcements, inspection schedules, and downloadable file attachments (Supabase Storage) targeted to All Teams, Operational Audit, or Finance Audit, with read-receipt tracking (የታየበት ሁኔታ).
+
+MODULE 7: LEADER AND ADMIN TAB (/admin — Strict Role-Restricted Governance Center)
+Enforce strict backend (Supabase Row-Level Security / RLS) and frontend role guards:
+- 7.1) Sign-Up & Password Reset Approval Center (Admin & Owner):
+  * Sign-Up Requests Queue: View pending user registrations (Username, Requested Role, Timestamp).
+    - Rule: Admins must be approved by the Leader (Owner) — only the Owner can approve Admin role sign-ups, while both Owner and approved Admins can approve Auditor sign-ups.
+  * Password Reset Requests Queue: View "Lost password?" requests and issue password resets after identity verification.
+- Owner-Exclusive Super-Admin Powers (Owner / Leader Only):
+  1. Database Administration & Placeholder Configuration (Owner Only): View live database table stats, edit all global template placeholders (Fellowship Logo, Fiscal Year, Leader Title/Name, General Assembly Approved Budget, Department Budget Allocations, Strategic Plan Tasks/Weights, Bread Unit Prices), and export/restore full JSON/SQL/Excel backups.
+  2. Master Inspection Report Oversight & Modification (Owner Only): View, audit, edit, override, or lock all inspection reports submitted by any auditor across all divisions, with an automatic modification audit log.
+  3. Dynamic Form Builder (Owner Only — "Only Leader can make new form"): Interactive form builder allowing the Owner to create brand-new custom inspection checklists, financial vouchers, or survey forms (supporting text, number, currency, dropdown, checkbox, date, and photo-upload fields) and publish them to any department or audit subdivision.
+
+--------------------------------------------------------------------------------
+5. DELIVERABLES REQUIRED
+--------------------------------------------------------------------------------
+Generate the complete, production-ready codebase:
+1. Full Next.js + TypeScript project folder structure with Noto Sans Ethiopic font configuration, smooth dark/light theme, responsive mobile bottom nav + desktop sidebar, and skeleton loaders.
+2. Complete Supabase schema.sql & seed.sql:
+   - All tables (system_settings with editable placeholders, users_profile with owner/admin/auditor roles and approval status, password_reset_requests, gibi_gubae_departments pre-seeded with all 10 service departments, sub-divisions, sectors, and mandates, monthly_action_plans, department_plans pre-seeded with the 31 strategic plan task templates with editable targets, budget_allocations, budget_requests, dynamic_forms, inspection_reports, bylaw_articles, finance_ledger, fixed_assets, bread_daily_reports, bread_merchant_logs, team_rosters, broadcasts).
+   - Strict Row-Level Security (RLS) policies enforcing Owner-only database administration, Owner-only Admin approval, Owner-only custom form creation, Owner-only global inspection report modification, and Owner/Admin team roster editing.
+3. Complete /login page (with Role Dropdown, Sign-Up Request, and Lost Password flow) and all inner modules (Executive Dashboard, 1. የግቢ ጉባኤ ክፍሎች, 2. Budget Tracking, 3.1 Inspection, 3.2 Finance, 4. የጾም ዳቦ መቆጣጠሪያ, 5. Team Organizer & Broadcast, and 7. Leader & Admin Tab).
+4. Client-side export utilities (PPTX, PDF, DOCX, and XLSX generators using dynamic placeholders) + step-by-step free deployment guide for Supabase and Vercel.
+================================================================================

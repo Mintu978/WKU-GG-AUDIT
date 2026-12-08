@@ -1,0 +1,432 @@
+package com.example.ui.components
+
+import com.example.data.model.DepartmentAnnualDocument
+import com.example.data.model.GibiGubaeDepartment
+import com.example.data.model.InspectionReport
+import com.example.data.model.MonthlyActionPlan
+import com.example.data.model.SystemSettings
+import com.example.data.model.UserProfile
+import com.example.data.model.UserRoles
+import com.example.ui.viewmodel.ExecutiveMetrics
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ReportAndDashboardTest {
+
+    @Test
+    fun `final report periods include Q1 through Q4 semi-annual and annual final`() {
+        val periods = EotcReportingPeriod.entries
+        assertEquals(
+            listOf(
+                EotcReportingPeriod.Q1,
+                EotcReportingPeriod.Q2,
+                EotcReportingPeriod.Q3,
+                EotcReportingPeriod.Q4,
+                EotcReportingPeriod.SEMI_ANNUAL,
+                EotcReportingPeriod.ANNUAL_FINAL
+            ),
+            periods
+        )
+        assertEquals("3ኛ ሩብ ዓመት", EotcReportingPeriod.Q3.amharic)
+        assertEquals("4ኛ ሩብ ዓመት", EotcReportingPeriod.Q4.amharic)
+        assertTrue(EotcReportingPeriod.Q3.defaultDateWindowAmharic.contains("መጋቢት"))
+        assertTrue(EotcReportingPeriod.Q4.defaultDateWindowAmharic.contains("ሰኔ"))
+    }
+
+    @Test
+    fun `plan verification builds structured unit rows cleanly`() {
+        val dept = GibiGubaeDepartment(
+            id = "dept_edu",
+            amharicName = "ትምህርትና ሐዋርያዊ አገልግሎት ክፍል",
+            englishName = "Education",
+            sortOrder = 1
+        )
+        val relations = buildAllUnitWorkflowRelations(
+            departments = listOf(dept),
+            annualDocuments = listOf(
+                DepartmentAnnualDocument(
+                    id = "doc1",
+                    departmentId = dept.id,
+                    departmentName = dept.amharicName,
+                    documentTitle = "የ2019 ዓመታዊ ዕቅድ"
+                )
+            ),
+            strategicTasks = emptyList(),
+            monthlyPlans = listOf(
+                MonthlyActionPlan(
+                    id = "mp1",
+                    departmentId = dept.id,
+                    departmentName = dept.amharicName,
+                    monthAmharic = "መጋቢት",
+                    actualProgressPercent = 85.0
+                )
+            ),
+            inspectionReports = listOf(
+                InspectionReport(
+                    id = "insp1",
+                    auditedDepartment = dept.amharicName,
+                    quorumMet = true,
+                    riskRating = "low",
+                    overallAuditRating = "satisfactory"
+                )
+            ),
+            budgetRequests = emptyList(),
+            financeLedger = emptyList()
+        )
+        val fourForms = analyzeFourOperationalAuditForms(
+            inspectionReports = relations.flatMap { it.inspections },
+            monthlyAuditSummaries = emptyList(),
+            courseInspectionReports = emptyList(),
+            monthlyPlans = relations.flatMap { it.monthlyPlans }
+        )
+
+        val verification = buildPlanVsInspectionVerification(relations, fourForms)
+
+        val eduItem = verification.unitVerifications.first { it.departmentId == dept.id }
+        assertEquals(1, eduItem.annualDocsCount)
+        assertEquals(1, eduItem.monthlyPlansCount)
+        assertEquals(1, eduItem.inspectionsCount)
+        assertEquals(PlanAlignmentLevel.ALIGNED, eduItem.alignmentLevel)
+        assertTrue(verification.unitVerificationLines.none { it.contains("→") })
+    }
+
+    @Test
+    fun `final pdf builder renders Q3 and Q4 period headers without errors`() {
+        val profile = UserProfile(uid = "u1", displayName = "Test Auditor", role = UserRoles.AUDITOR)
+        val settings = SystemSettings(fiscalYear = "2019 ዓ.ም")
+        val metrics = ExecutiveMetrics()
+
+        listOf(EotcReportingPeriod.Q3, EotcReportingPeriod.Q4).forEach { period ->
+            val sections = buildMkEotcFinalPdfSections(
+                profile = profile,
+                settings = settings,
+                metrics = metrics,
+                departments = emptyList(),
+                strategicTasks = emptyList(),
+                monthlyPlans = emptyList(),
+                annualDocuments = emptyList(),
+                budgetRequests = emptyList(),
+                inspectionReports = emptyList(),
+                financeLedger = emptyList(),
+                fixedAssets = emptyList(),
+                selectedPeriod = period,
+                selectedOpinion = EotcAuditOpinion.UNQUALIFIED,
+                docRefNo = "REF-1",
+                minutesRef = "MIN-1",
+                reportDateWindow = period.defaultDateWindowAmharic,
+                introductionText = MkReportTextDefaults.DEFAULT_INTRODUCTION,
+                additionalActivitiesText = MkReportTextDefaults.DEFAULT_ADDITIONAL_ACTIVITIES,
+                deptChallengesText = MkReportTextDefaults.DEFAULT_DEPT_CHALLENGES,
+                deptSolutionsText = MkReportTextDefaults.DEFAULT_DEPT_SOLUTIONS,
+                selectedMethods = MkReportTextDefaults.METHODOLOGY_ITEMS.toSet(),
+                departmentObservations = emptyMap(),
+                crossCuttingGapsText = MkReportTextDefaults.DEFAULT_CROSS_CUTTING_GAPS,
+                nextDirectionsText = MkReportTextDefaults.DEFAULT_NEXT_DIRECTIONS,
+                balanceSheet = MkBalanceSheetInput(),
+                recommendations = "1. Test",
+                inspectionLeadName = "",
+                financeLeadName = "",
+                deptHeadName = ""
+            )
+            assertFalse(sections.isEmpty())
+            val coverLines = sections.first().second
+            assertTrue(coverLines.any { it.contains(period.amharic) })
+            assertTrue(coverLines.any { it.contains(period.defaultDateWindowAmharic) })
+        }
+    }
+
+    @Test
+    fun `executive chat access restricts plain admin and allows owner exec and tsihefet bet`() {
+        val owner = UserProfile(uid = "o1", role = UserRoles.OWNER, status = "approved")
+        val exec = UserProfile(uid = "e1", role = UserRoles.SIRA_ASFETSAMI, status = "approved")
+        val tsihefetAuditor = UserProfile(
+            uid = "t1",
+            role = UserRoles.AUDITOR,
+            status = "approved",
+            serviceDepartment = "ጽሕፈት ቤት ፀሐፊ"
+        )
+        val plainAdmin = UserProfile(
+            uid = "a1",
+            role = UserRoles.ADMIN,
+            status = "approved",
+            serviceDepartment = "ትምህርት ክፍል"
+        )
+        val plainAuditor = UserProfile(
+            uid = "u2",
+            role = UserRoles.AUDITOR,
+            status = "approved",
+            serviceDepartment = "ፋይናንስ ኦዲት"
+        )
+        val maekel = UserProfile(uid = "m1", role = UserRoles.MAEKEL, status = "approved")
+
+        assertTrue(UserRoles.canAccessExecutiveChat(owner))
+        assertTrue(UserRoles.canAccessExecutiveChat(exec))
+        assertTrue(UserRoles.canAccessExecutiveChat(tsihefetAuditor))
+        assertFalse(UserRoles.canAccessExecutiveChat(plainAdmin))
+        assertFalse(UserRoles.canAccessExecutiveChat(plainAuditor))
+        assertFalse(UserRoles.canAccessExecutiveChat(maekel))
+    }
+
+    @Test
+    fun `consolidated audit plan summary excludes dept goals and computes analytics accurately`() {
+        val tasks = listOf(
+            com.example.data.model.StrategicPlanTask(
+                id = "t_main",
+                taskCode = "0.1",
+                divisionCode = "DIV1_MAIN",
+                titleAmharic = "ዋና ዕቅድ",
+                targetCount = 4.0,
+                q1Done = 1.0,
+                q2Done = 1.0,
+                q3Done = 1.0,
+                q4Done = 1.0,
+                weightPoints = 20.0,
+                status = "completed"
+            ),
+            com.example.data.model.StrategicPlanTask(
+                id = "t_op",
+                taskCode = "1.1",
+                divisionCode = "DIV2_OPERATIONAL",
+                titleAmharic = "ክዋኔ 1.1",
+                targetCount = 4.0,
+                q1Done = 1.0,
+                q2Done = 1.0,
+                weightPoints = 40.0,
+                status = "in_progress"
+            ),
+            com.example.data.model.StrategicPlanTask(
+                id = "t_fin",
+                taskCode = "3.1",
+                divisionCode = "DIV3_FINANCE",
+                titleAmharic = "ፋይናንስ 3.1",
+                targetCount = 4.0,
+                q1Done = 1.0,
+                weightPoints = 40.0,
+                status = "in_progress"
+            ),
+            com.example.data.model.StrategicPlanTask(
+                id = "t_dept",
+                taskCode = "DEPT-1",
+                divisionCode = "DEPT_GOAL",
+                titleAmharic = "ክፍል ግብ",
+                weightPoints = 50.0
+            )
+        )
+
+        val summary = computeAuditPlanSummary(tasks, 100.0)
+        assertEquals(3, summary.totalTasks)
+        assertEquals(1, summary.completedTasks)
+        assertEquals(1, summary.mainCount)
+        assertEquals(1, summary.operationalCount)
+        assertEquals(1, summary.financeCount)
+        assertEquals(100.0, summary.totalWeightPoints, 0.01)
+        assertEquals(50.0, summary.totalEarnedPoints, 0.01)
+        assertEquals(2, filterAuditPlanTasks(tasks, "DIV2_OPERATIONAL").size + filterAuditPlanTasks(tasks, "DIV3_FINANCE").size)
+
+        val dept = GibiGubaeDepartment(
+            id = "d1",
+            amharicName = "ጽሕፈት ቤት",
+            allocatedBudget = 1000.0,
+            spentBudget = 250.0
+        )
+        val analytics = computeAdminAnalyticsSummary(
+            settings = SystemSettings(gaApprovedBudget = 2000.0),
+            metrics = ExecutiveMetrics(totalAllocatedBudget = 1000.0, totalSpentBudget = 250.0),
+            departments = listOf(dept),
+            strategicTasks = tasks,
+            inspectionReports = listOf(InspectionReport(id = "r1", riskRating = "low", status = "resolved")),
+            financeLedger = emptyList()
+        )
+        assertEquals(3, analytics.divisions.size)
+        assertEquals(4, analytics.quarterlyExecution.size)
+        assertEquals(1, analytics.resolvedInspections)
+        assertEquals(25.0, analytics.departmentBudgets.first().utilizationPercent, 0.01)
+    }
+
+    @Test
+    fun `monthly plan time limit is off by default and window is open`() {
+        val defaultSettings = SystemSettings()
+        assertFalse(defaultSettings.monthlyPlanWindowEnabled)
+        assertFalse(defaultSettings.monthlyPlanForceClosed)
+        val status = com.example.utils.EthiopianCalendarUtils.monthlyPlanWindowStatus(defaultSettings)
+        assertTrue(status.isOpen)
+    }
+
+    @Test
+    fun `distributeProgressToQuarters maps 0 50 and 100 percent cleanly`() {
+        assertEquals(
+            listOf(0.0, 0.0, 0.0, 0.0),
+            distributeProgressToQuarters(percent = 0, targetCount = 4.0, activeQuarterIndex = 1)
+        )
+        assertEquals(
+            listOf(0.0, 2.0, 0.0, 0.0),
+            distributeProgressToQuarters(percent = 50, targetCount = 4.0, activeQuarterIndex = 1)
+        )
+        assertEquals(
+            listOf(1.0, 3.0, 0.0, 0.0),
+            distributeProgressToQuarters(
+                percent = 100,
+                targetCount = 4.0,
+                existingQuarters = listOf(1.0, 0.0, 0.0, 0.0),
+                activeQuarterIndex = 1
+            )
+        )
+    }
+
+    @Test
+    fun `monthly audit summary excludes secretariat and audit department and analyzes strictly 9 departments`() {
+        val seedDepts = com.example.data.model.SeedData.officialDepartments()
+        val sampleInspection = InspectionReport(
+            id = "insp_1",
+            auditedDepartment = "ትምህርትና ሐዋርያዊ አገልግሎት ክፍል",
+            meetingDate = "ኅዳር 15, 2019 ዓ.ም",
+            invitedCount = 20,
+            presentCount = 18,
+            quorumMet = true,
+            riskRating = "low",
+            overallAuditRating = "satisfactory",
+            findingParticipation = "90% ተሳትፎ"
+        )
+        val auditDeptInspection = InspectionReport(
+            id = "insp_audit",
+            auditedDepartment = "ኦዲትና ኢንስፔክሽን ክፍል",
+            meetingDate = "ኅዳር 16, 2019 ዓ.ም"
+        )
+        val summary = buildAutoAggregatedMonthlySummary(
+            monthName = "ኅዳር",
+            fiscalYear = "2019 ዓ.ም",
+            departments = seedDepts,
+            inspectionReports = listOf(sampleInspection, auditDeptInspection),
+            defaultAuditorName = "ዋና ኦዲተር",
+            defaultLeaderName = "ዲ/ን ባለቤት",
+            monthlyPlans = listOf(
+                MonthlyActionPlan(
+                    id = "mp_1",
+                    departmentId = "dept_1",
+                    departmentName = "ትምህርትና ሐዋርያዊ አገልግሎት ክፍል",
+                    monthAmharic = "ኅዳር",
+                    plannedBudget = 1500.0,
+                    actualProgressPercent = 80.0
+                )
+            )
+        )
+
+        val statusRows = summary.deptStatusTable.lines().filter { it.isNotBlank() }
+        assertEquals(9, statusRows.size)
+        assertTrue(statusRows.none { it.contains("ጽሕፈት ቤት") })
+        assertTrue(statusRows.none { it.contains("ኦዲትና ኢንስፔክሽን") })
+        assertEquals("ዲ/ን ባለቤት", summary.auditHeadName)
+        assertTrue(summary.executiveSummary.contains("ወርሐዊ ዕቅድ"))
+
+        val exportSections = buildMonthlyAuditSummarySections(summary, "ዲ/ን ባለቤት")
+        val tableSection = exportSections.first { it.first.startsWith("፪.") }.second
+        assertEquals(10, tableSection.size) // 1 header + 9 department rows
+        assertTrue(tableSection.none { it.contains("ጽሕፈት ቤት") || it.contains("ኦዲትና ኢንስፔክሽን") })
+    }
+
+    @Test
+    fun `monthly action plan export strictly follows uploaded PDF 3-section structure`() {
+        val plan = MonthlyActionPlan(
+            id = "p1",
+            departmentName = "ትምህርትና ሐዋርያዊ አገልግሎት ክፍል",
+            monthAmharic = "ኅዳር",
+            fiscalYear = "2019 ዓ.ም",
+            departmentHeadName = "አበበ ከበደ",
+            preparedBySignature = "ዳዊት ተስፋዬ",
+            monthlyObjective = "የተማሪዎች ኮርስ ማጠናከር",
+            actionItemsTable = serializeMonthlyActionRows(
+                listOf(
+                    MonthlyActionItemRow(
+                        activity = "ኮርስ ማዘጋጀት",
+                        kpiTarget = "2 ኮርስ",
+                        responsible = "መምህር አለሙ",
+                        timeframe = "ኅዳር 1-15",
+                        budgetBirr = "1200 ብር",
+                        statusRemarks = "ጽሕፈት ቤት"
+                    )
+                )
+            ),
+            requiredResourcesTable = serializeMonthlyResourceRows(
+                listOf(
+                    MonthlyResourceRow(
+                        resourceType = "የመማሪያ ክፍል እጥረት",
+                        source = "ቀድሞ ቦታ ማስያዝ",
+                        estimatedCostNotes = "የክፍሉ ኃላፊ"
+                    )
+                )
+            )
+        )
+
+        val sections = buildMonthlyPlanExportSections(plan)
+        val titles = sections.map { it.first }
+        assertTrue(titles.contains("፩. አጠቃላይ መረጃ"))
+        assertTrue(titles.contains("፪. የወርሃዊ የድርጊት መርሃ ግብር ዝርዝር"))
+        assertTrue(titles.contains("፫. ስጋቶች፣ ማነቆዎች እና የመፍትሔ እርምጃዎች"))
+        assertTrue(titles.none { it.startsWith("፬.") })
+
+        val sec2 = sections.first { it.first.startsWith("፪.") }.second
+        assertEquals(6, sec2.size) // header + 5 padded PDF rows
+        assertTrue(sec2.first().contains("የስኬት መለኪያ"))
+        assertTrue(sec2.first().contains("ጥገኝነት / ተባባሪ አካል"))
+
+        val sec3 = sections.first { it.first.startsWith("፫.") }.second
+        assertEquals(3, sec3.size) // header + 2 padded PDF rows
+        assertTrue(sec3.first().contains("ሊያጋጥም የሚችል ስጋት / ማነቆ"))
+    }
+
+    @Test
+    fun `owner head name resolution replaces placeholders and notifications restrict non-admin roles`() {
+        assertEquals("ዲ/ን ባለቤት", com.example.data.model.resolveOwnerHeadName("[Editable Leader Name]", "ዲ/ን ባለቤት"))
+        assertEquals("ዲ/ን ባለቤት", com.example.data.model.resolveOwnerHeadName("", "ዲ/ን ባለቤት"))
+        assertEquals("ዲ/ን ባለቤት", com.example.data.model.resolveOwnerHeadName("________", "ዲ/ን ባለቤት"))
+
+        val now = 1_750_000_000L
+        assertFalse(com.example.utils.SpiritualTeachingNotifier.isCurrentNotificationTimestamp(null, now, now))
+        assertFalse(com.example.utils.SpiritualTeachingNotifier.isCurrentNotificationTimestamp(0L, now, now))
+        assertFalse(com.example.utils.SpiritualTeachingNotifier.isCurrentNotificationTimestamp(now - 3600L, now, now))
+        assertTrue(com.example.utils.SpiritualTeachingNotifier.isCurrentNotificationTimestamp(now + 5L, now, now + 10L))
+
+        // Visitor receives visitor broadcasts, non-Owner/Admin get ZERO deadline reminders
+        assertTrue(com.example.utils.SpiritualTeachingNotifier.isBroadcastRelevantToRole("visitor", UserRoles.VISITOR))
+        assertFalse(com.example.utils.SpiritualTeachingNotifier.isBroadcastRelevantToRole("all", UserRoles.VISITOR))
+
+        val settings = SystemSettings(monthlyPlanWindowEnabled = true, monthlyPlanOpenDay = 1L, monthlyPlanDeadlineDay = 10L)
+        val today = com.example.utils.EthiopianDate(2019, 3, 9, java.util.Calendar.MONDAY)
+        val officialDepts = com.example.data.model.SeedData.officialDepartments()
+        assertTrue(
+            com.example.utils.DeadlineReminderManager.evaluateActiveReminders(
+                settings = settings,
+                departments = officialDepts,
+                monthlyPlans = emptyList(),
+                financeLedger = emptyList(),
+                breadMerchantLogs = emptyList(),
+                currentUserRole = UserRoles.AUDITOR,
+                today = today
+            ).isEmpty()
+        )
+        assertTrue(
+            com.example.utils.DeadlineReminderManager.evaluateActiveReminders(
+                settings = settings,
+                departments = officialDepts,
+                monthlyPlans = emptyList(),
+                financeLedger = emptyList(),
+                breadMerchantLogs = emptyList(),
+                currentUserRole = UserRoles.SIRA_ASFETSAMI,
+                today = today
+            ).isEmpty()
+        )
+        assertFalse(
+            com.example.utils.DeadlineReminderManager.evaluateActiveReminders(
+                settings = settings,
+                departments = officialDepts,
+                monthlyPlans = emptyList(),
+                financeLedger = emptyList(),
+                breadMerchantLogs = emptyList(),
+                currentUserRole = UserRoles.OWNER,
+                today = today
+            ).isEmpty()
+        )
+    }
+}
