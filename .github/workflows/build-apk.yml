@@ -67,12 +67,28 @@ jobs:
               echo "Restored debug.keystore from repository debug.keystore.base64."
             fi
             if ! keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
-              echo "::error::Valid debug.keystore not found. Commit debug.keystore.base64 or set DEBUG_KEYSTORE_BASE64 so every release keeps the same signing key."
+              echo "::error::Valid debug.keystore not found. AI Studio excludes debug.keystore.base64 when pushing to GitHub. Add the DEBUG_KEYSTORE_BASE64 repository secret (copy the contents of debug.keystore.base64 from AI Studio) under Settings -> Secrets and variables -> Actions, then re-run this workflow."
+              {
+                echo "## Missing Signing Keystore (\`DEBUG_KEYSTORE_BASE64\`)"
+                echo ""
+                echo "AI Studio excludes \`debug.keystore\` and \`debug.keystore.base64\` when pushing to GitHub, so GitHub Actions needs the signing key in a repository secret to keep every release signed with the same SHA-1 (\`73:11:2B:D5:D5:86:43:A1:9C:C2:E2:A8:51:B9:7E:A6:68:71:EA:13\`)."
+                echo ""
+                echo "### How to fix (one-time setup)"
+                echo "1. Open **\`debug.keystore.base64\`** in AI Studio's file explorer and copy its entire contents."
+                echo "2. In GitHub, open **Settings → Secrets and variables → Actions → New repository secret**."
+                echo "3. Name it **\`DEBUG_KEYSTORE_BASE64\`**, paste the copied text, and save."
+                echo "4. Re-run the **Build Android APK** workflow."
+              } >> "$GITHUB_STEP_SUMMARY"
               exit 1
             fi
           fi
-          SHA1_HEX=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 "SHA1:" | sed 's/.*SHA1:[[:space:]]*//; s/://g' | tr '[:upper:]' '[:lower:]')
-          echo "Active signing keystore SHA-1: $SHA1_HEX"
+          SHA1_COLON=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -oE '([0-9A-Fa-f]{2}:){19}[0-9A-Fa-f]{2}' | head -n 1 | tr '[:lower:]' '[:upper:]')
+          SHA1_HEX=$(printf '%s' "$SHA1_COLON" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          if [ "${#SHA1_HEX}" -ne 40 ]; then
+            echo "::error::Failed to read a valid 40-character SHA-1 fingerprint from debug.keystore (got '$SHA1_HEX')."
+            exit 1
+          fi
+          echo "Active signing keystore SHA-1: $SHA1_COLON ($SHA1_HEX)"
           if [ ! -f .env ]; then
             if [ -f .env.example ]; then
               cp .env.example .env
@@ -100,23 +116,57 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          if ! python3 -m json.tool app/google-services.json >/dev/null 2>&1; then
-            echo "::error::app/google-services.json is not valid JSON. Re-copy the full JSON into your GOOGLE_SERVICES_JSON secret."
-            exit 1
-          fi
-          if grep -q '"remixed-project-id"' app/google-services.json; then
-            echo "::error::app/google-services.json still contains placeholder remixed-project-id. Update your GOOGLE_SERVICES_JSON secret with the provisioned app/google-services.json from AI Studio."
-            exit 1
-          fi
-          if ! grep -qi "$SHA1_HEX" app/google-services.json; then
-            echo "::error::Signing keystore SHA-1 ($SHA1_HEX) does not match app/google-services.json! Aborting so a broken APK is never published."
-            exit 1
-          fi
-          if ! grep -q '"client_type": 3' app/google-services.json; then
-            echo "::error::app/google-services.json is missing a Web OAuth client (client_type: 3) required for Google Sign-In."
-            exit 1
-          fi
-          echo "Verified: app/google-services.json is valid, has Web OAuth client (client_type: 3), and matches signing SHA-1 ($SHA1_HEX)."
+          export SHA1_HEX SHA1_COLON
+          python3 - <<'PY'
+          import json, os, sys
+
+          expected_sha1 = os.environ["SHA1_HEX"].lower()
+          expected_sha1_colon = os.environ["SHA1_COLON"]
+          try:
+              with open("app/google-services.json", "r", encoding="utf-8") as f:
+                  data = json.load(f)
+          except Exception as exc:
+              print(f"::error::app/google-services.json is not valid JSON ({exc}). Re-copy the full JSON into your GOOGLE_SERVICES_JSON secret.")
+              sys.exit(1)
+
+          project_id = (data.get("project_info") or {}).get("project_id", "")
+          if not project_id or project_id == "remixed-project-id":
+              print("::error::app/google-services.json still contains placeholder remixed-project-id. Update your GOOGLE_SERVICES_JSON secret with the provisioned app/google-services.json from AI Studio.")
+              sys.exit(1)
+
+          clients = data.get("client") or []
+          matching_client = None
+          for c in clients:
+              pkg = ((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name", "")
+              if pkg == "com.aistudio.wkuaudit.ggklhd":
+                  matching_client = c
+                  break
+          if matching_client is None:
+              print("::error::app/google-services.json does not contain package com.aistudio.wkuaudit.ggklhd.")
+              sys.exit(1)
+
+          oauth_clients = matching_client.get("oauth_client") or []
+          other_oauth = ((matching_client.get("services") or {}).get("appinvite_service") or {}).get("other_platform_oauth_client") or []
+          all_oauth = oauth_clients + other_oauth
+
+          hashes = {
+              (oc.get("android_info") or {}).get("certificate_hash", "").replace(":", "").lower()
+              for oc in oauth_clients
+              if isinstance(oc, dict) and oc.get("android_info")
+          }
+          if expected_sha1 not in hashes:
+              print(
+                  f"::error::Signing keystore SHA-1 ({expected_sha1_colon} / {expected_sha1}) does not match any certificate_hash in app/google-services.json ({sorted(h for h in hashes if h)}). Update your GOOGLE_SERVICES_JSON secret with the latest app/google-services.json from AI Studio."
+              )
+              sys.exit(1)
+
+          has_web_client = any(isinstance(oc, dict) and oc.get("client_type") == 3 and oc.get("client_id") for oc in all_oauth)
+          if not has_web_client:
+              print("::error::app/google-services.json is missing a Web OAuth client (client_type: 3) required for Google Sign-In.")
+              sys.exit(1)
+
+          print(f"Verified: app/google-services.json (project={project_id}) has Web OAuth client (client_type: 3) and matches signing SHA-1 ({expected_sha1_colon}).")
+          PY
 
       - name: Compute strictly monotonic versionCode and versionName
         shell: bash
@@ -214,7 +264,7 @@ jobs:
             echo "Verified APK signature integrity with apksigner."
           fi
 
-          SHA1_COLON=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 "SHA1:" | sed 's/.*SHA1:[[:space:]]*//')
+          SHA1_COLON=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -oE '([0-9A-Fa-f]{2}:){19}[0-9A-Fa-f]{2}' | head -n 1 | tr '[:lower:]' '[:upper:]')
           COMMIT_MSG=$(git log -1 --pretty=%s 2>/dev/null || echo "Latest WKU Audit update")
           export APK_VERSION_CODE APK_VERSION_NAME RELEASE_TAG APK_ASSET_NAME TARGET_RELEASE_REPO SHA1_COLON APK_SIZE COMMIT_MSG
           python3 -c '
@@ -315,7 +365,7 @@ jobs:
         shell: bash
         run: |
           SIZE=$(du -h "dist/${APK_ASSET_NAME}" | cut -f1)
-          SHA1_COLON=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 "SHA1:" | sed 's/.*SHA1:[[:space:]]*//')
+          SHA1_COLON=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -oE '([0-9A-Fa-f]{2}:){19}[0-9A-Fa-f]{2}' | head -n 1 | tr '[:lower:]' '[:upper:]')
           {
             echo "## WKU Audit Release Published (${RELEASE_TAG} / versionCode ${APK_VERSION_CODE})"
             echo ""
