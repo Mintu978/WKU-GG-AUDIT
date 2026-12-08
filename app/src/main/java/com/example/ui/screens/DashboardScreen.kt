@@ -75,10 +75,7 @@ fun DashboardScreen(
     val showUnpaidDubeAlert = isOwnerOrAdmin
     val showFinalReportAction = isOwnerOrAdmin
 
-    val avgDeptExecution = departments.map { it.executionPercent }.average().takeIf { !it.isNaN() } ?: 0.0
-    val budgetUtilPct = if (settings.gaApprovedBudget > 0.0) {
-        (metrics.totalSpentBudget / settings.gaApprovedBudget * 100.0).coerceAtLeast(0.0)
-    } else 0.0
+    val realDepartmentsCount = departments.count { !ExecutiveOfficeIds.isExecutiveOffice(it) }
 
     val roleFilteredBroadcasts = when (profile.role) {
         UserRoles.VISITOR -> broadcasts.filter { it.targetTeam == "visitor" }
@@ -245,7 +242,7 @@ fun DashboardScreen(
                     KpiMetricCard(
                         title = "የጸደቀ በጀት",
                         value = MediaAndExportUtils.formatBirr(metrics.gaApprovedBudget),
-                        subtitle = "አጠቃቀም: ${String.format(Locale.US, "%.0f", budgetUtilPct)}% • ቀሪ: ${MediaAndExportUtils.formatBirr(metrics.remainingBudget)}",
+                        subtitle = "ወጪ: ${MediaAndExportUtils.formatBirr(metrics.totalSpentBudget)} • ቀሪ: ${MediaAndExportUtils.formatBirr(metrics.remainingBudget)}",
                         icon = Icons.Filled.AccountBalance,
                         accentColor = HeritageGold,
                         modifier = Modifier.weight(1f)
@@ -278,9 +275,9 @@ fun DashboardScreen(
                     )
                     if (!isSiraAsfetsami) {
                         KpiMetricCard(
-                            title = "የክፍላት አማካይ አፈጻጸም",
-                            value = "${String.format(Locale.US, "%.1f", avgDeptExecution)}%",
-                            subtitle = "${departments.count { !ExecutiveOfficeIds.isExecutiveOffice(it) }} ክፍላት • ${fixedAssets.size} ቋሚ ንብረት",
+                            title = "የክፍላት ዕቅድና ንብረት",
+                            value = "$realDepartmentsCount ክፍላት",
+                            subtitle = "${monthlyPlans.size} ወርሃዊ ዕቅድ • ${annualDocuments.size} ሰነድ • ${fixedAssets.size} ንብረት",
                             icon = Icons.Filled.Analytics,
                             accentColor = AuditSapphire,
                             modifier = Modifier.weight(1f)

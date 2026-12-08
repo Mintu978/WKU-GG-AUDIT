@@ -591,65 +591,26 @@ private fun AuthenticatedPortalShell(
         }
         ProfileGateState.NeedsRegistration -> {
             val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
-            var autoProvisionAttempted by remember(currentUserId) { mutableStateOf(false) }
-            var autoProvisionFailed by remember(currentUserId) { mutableStateOf(false) }
-
-            LaunchedEffect(currentUserId) {
-                if (!autoProvisionAttempted) {
-                    autoProvisionAttempted = true
-                    val autoName = userDefaultName.trim().ifBlank {
-                        userEmail.substringBefore("@").trim().ifBlank { "WKU Member" }
-                    }
+            CompleteProfileScreen(
+                defaultName = userDefaultName,
+                email = userEmail,
+                isBusy = isBusy,
+                snackbarHostState = snackbarHostState,
+                onSubmitProfile = { fullName, phone, idNumber, department, batch, yenesehaAbat, serviceDepartment, responsibility, sex ->
                     viewModel.registerProfile(
-                        displayName = autoName,
-                        phone = "",
-                        sex = "",
-                        idNumber = "",
-                        onFailed = { autoProvisionFailed = true }
+                        displayName = fullName,
+                        phone = phone,
+                        idNumber = idNumber,
+                        department = department,
+                        batch = batch,
+                        yenesehaAbat = yenesehaAbat,
+                        serviceDepartment = serviceDepartment,
+                        responsibility = responsibility,
+                        sex = sex
                     )
-                }
-            }
-
-            if (!autoProvisionFailed) {
-                Surface(
-                    color = MaterialTheme.colorScheme.background,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp)
-                    ) {
-                        FellowshipLogoImage(customLogoBase64 = "", size = 96.dp)
-                        Spacer(modifier = Modifier.height(16.dp))
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "መለያዎ በመዘጋጀት ላይ…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            } else {
-                CompleteProfileScreen(
-                    defaultName = userDefaultName,
-                    email = userEmail,
-                    isBusy = isBusy,
-                    snackbarHostState = snackbarHostState,
-                    onSubmitProfile = { fullName, phone, sex, idNumber ->
-                        viewModel.registerProfile(
-                            displayName = fullName,
-                            phone = phone,
-                            sex = sex,
-                            idNumber = idNumber
-                        )
-                    },
-                    onSignOut = performSignOut
-                )
-            }
+                },
+                onSignOut = performSignOut
+            )
         }
         is ProfileGateState.Visitor -> {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -997,6 +958,7 @@ private fun ApprovedPortalWorkspace(
                             val annualDocuments by viewModel.departmentAnnualDocuments.collectAsStateWithLifecycle()
                             DepartmentsScreen(
                                 profile = profile,
+                                settings = settings,
                                 fiscalYear = settings.fiscalYear,
                                 departments = departments,
                                 strategicTasks = strategicTasks,
@@ -1009,6 +971,9 @@ private fun ApprovedPortalWorkspace(
                                 onDeleteAnnualDocument = viewModel::deleteDepartmentAnnualDocument,
                                 onCreateDeptGoal = viewModel::createPlanTask,
                                 onCreateMonthlyPlan = viewModel::addMonthlyActionPlan,
+                                onEditMonthlyPlan = viewModel::editMonthlyActionPlan,
+                                onDeleteMonthlyPlan = viewModel::deleteMonthlyActionPlan,
+                                onSaveGlobalSettings = viewModel::saveGlobalSettings,
                                 onSeedOfficialTemplates = {
                                     viewModel.seedWorkspaceNow(profile.role == UserRoles.OWNER)
                                 }
@@ -1095,7 +1060,8 @@ private fun ApprovedPortalWorkspace(
                                 onUpdateDepartmentBudgetFromFile = viewModel::updateDepartmentBudgetFromFile,
                                 onCreateBudgetRequest = viewModel::addBudgetRequest,
                                 onReviewBudgetRequest = viewModel::reviewBudgetRequest,
-                                onAttachBudgetRequestPhoto = viewModel::attachBudgetRequestPhoto
+                                onAttachBudgetRequestPhoto = viewModel::attachBudgetRequestPhoto,
+                                onSaveGlobalSettings = viewModel::saveGlobalSettings
                             )
                         }
                         composable("bread") {
@@ -1268,7 +1234,8 @@ private fun ApprovedPortalWorkspace(
                                 },
                                 onPerformFreshStart = { options, onCompleted ->
                                     viewModel.performNonDestructiveFreshStart(options, onCompleted)
-                                }
+                                },
+                                onDeleteUser = viewModel::deleteUserProfile
                             )
                         }
                         composable("profile") {
@@ -1281,6 +1248,7 @@ private fun ApprovedPortalWorkspace(
                                 isBusy = isBusy,
                                 onUpdateMyProfile = viewModel::updateMyPersonalProfile,
                                 onOwnerUpdateUserProfile = viewModel::ownerUpdateUserProfile,
+                                onDeleteUser = viewModel::deleteUserProfile,
                                 onSignOut = onSignOut
                             )
                         }

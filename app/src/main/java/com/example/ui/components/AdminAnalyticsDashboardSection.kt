@@ -46,7 +46,8 @@ data class DivisionProgressChartItem(
 
 data class QuarterChartPoint(
     val quarterLabel: String,
-    val percent: Double
+    val percent: Double,
+    val activeTasksCount: Int = 0
 )
 
 data class DepartmentBudgetChartRow(
@@ -121,21 +122,19 @@ fun computeAdminAnalyticsSummary(
         )
     }
 
-    fun quarterPct(selector: (StrategicPlanTask) -> Double): Double {
-        val valid = planTasks.filter { it.targetCount > 0.0 }
-        if (valid.isEmpty()) return 0.0
-        val avgRatio = valid.map { task ->
-            val qTarget = (task.targetCount / 4.0).coerceAtLeast(1.0)
-            (selector(task) / qTarget).coerceIn(0.0, 1.0)
-        }.average()
-        return (avgRatio * 100.0).coerceIn(0.0, 100.0)
+    fun quarterActiveTasks(selector: (StrategicPlanTask) -> Double): Int =
+        planTasks.count { selector(it) > 0.0 }
+
+    fun quarterRatioPct(selector: (StrategicPlanTask) -> Double): Double {
+        if (planTasks.isEmpty()) return 0.0
+        return ((quarterActiveTasks(selector).toDouble() / planTasks.size.toDouble()) * 100.0).coerceIn(0.0, 100.0)
     }
 
     val quarterly = listOf(
-        QuarterChartPoint("1ኛ ሩብ", quarterPct { it.q1Done }),
-        QuarterChartPoint("2ኛ ሩብ", quarterPct { it.q2Done }),
-        QuarterChartPoint("3ኛ ሩብ", quarterPct { it.q3Done }),
-        QuarterChartPoint("4ኛ ሩብ", quarterPct { it.q4Done })
+        QuarterChartPoint("1ኛ ሩብ", quarterRatioPct { it.q1Done }, quarterActiveTasks { it.q1Done }),
+        QuarterChartPoint("2ኛ ሩብ", quarterRatioPct { it.q2Done }, quarterActiveTasks { it.q2Done }),
+        QuarterChartPoint("3ኛ ሩብ", quarterRatioPct { it.q3Done }, quarterActiveTasks { it.q3Done }),
+        QuarterChartPoint("4ኛ ሩብ", quarterRatioPct { it.q4Done }, quarterActiveTasks { it.q4Done })
     )
 
     val sortedDepts = departments.sortedBy { it.sortOrder }
@@ -248,7 +247,8 @@ fun AdminAnalyticsDashboardSection(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 AuditProgressDonutCanvas(
-                    percent = summary.overallAuditPercent,
+                    completedTasks = summary.completedPlanTasks,
+                    totalTasks = summary.totalPlanTasks,
                     modifier = Modifier.size(104.dp)
                 )
                 Column(
@@ -261,6 +261,7 @@ fun AdminAnalyticsDashboardSection(
                             "DIV2_OPERATIONAL" -> AuditSapphire
                             else -> ComplianceEmerald
                         }
+                        val progressFraction = (div.completedCount.toFloat() / div.taskCount.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Row(
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -275,14 +276,14 @@ fun AdminAnalyticsDashboardSection(
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
-                                    text = "${div.percent.toInt()}% (${String.format(Locale.US, "%.1f", div.earnedPoints)}/${String.format(Locale.US, "%.0f", div.totalWeightPoints)})",
+                                    text = "${div.completedCount}/${div.taskCount} ተጠናቋል",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = barColor,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                             LinearProgressIndicator(
-                                progress = { (div.percent / 100.0).toFloat().coerceIn(0f, 1f) },
+                                progress = { progressFraction },
                                 color = barColor,
                                 trackColor = MaterialTheme.colorScheme.surfaceVariant,
                                 modifier = Modifier.fillMaxWidth().height(7.dp)
@@ -302,14 +303,14 @@ fun AdminAnalyticsDashboardSection(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "የሩብ ዓመት ዕቅድ አፈጻጸም ቻርት (Q1–Q4)",
+                    text = "የሩብ ዓመት የተከናወኑ ተግባራት ቻርት (Q1–Q4)",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
                 if (selectedQuarterIndex in summary.quarterlyExecution.indices) {
                     val q = summary.quarterlyExecution[selectedQuarterIndex]
                     StatusPill(
-                        text = "${q.quarterLabel}: ${q.percent.toInt()}%",
+                        text = "${q.quarterLabel}: ${q.activeTasksCount} ሥራ",
                         containerColor = AuditSapphire.copy(alpha = 0.14f),
                         contentColor = AuditSapphire
                     )
@@ -331,7 +332,7 @@ fun AdminAnalyticsDashboardSection(
                     FilterChip(
                         selected = selectedQuarterIndex == idx,
                         onClick = { selectedQuarterIndex = if (selectedQuarterIndex == idx) -1 else idx },
-                        label = { Text("${q.quarterLabel} (${q.percent.toInt()}%)", style = MaterialTheme.typography.labelSmall) },
+                        label = { Text("${q.quarterLabel} (${q.activeTasksCount})", style = MaterialTheme.typography.labelSmall) },
                         modifier = Modifier.testTag("admin_chart_quarter_$idx")
                     )
                 }
@@ -377,10 +378,12 @@ fun AdminAnalyticsDashboardSection(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                val budgetBase = settings.gaApprovedBudget.takeIf { it > 0.0 } ?: summary.totalAllocated
+                val budgetRemaining = budgetBase - summary.totalSpent
                 StatusPill(
-                    text = "${summary.overallBudgetPercent.toInt()}% ጥቅም ላይ",
-                    containerColor = ComplianceEmerald.copy(alpha = 0.14f),
-                    contentColor = ComplianceEmerald
+                    text = if (budgetRemaining >= 0.0) "በበጀት ውስጥ" else "ከበጀት አልፏል",
+                    containerColor = (if (budgetRemaining >= 0.0) ComplianceEmerald else AlertCrimson).copy(alpha = 0.14f),
+                    contentColor = if (budgetRemaining >= 0.0) ComplianceEmerald else AlertCrimson
                 )
             }
 
@@ -395,11 +398,11 @@ fun AdminAnalyticsDashboardSection(
             }
 
             Spacer(modifier = Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 ChartLegendDot(AuditSapphire.copy(alpha = 0.35f), "የተደለደለ በጀት")
-                ChartLegendDot(ComplianceEmerald, "ወጪ (<=80%)")
-                ChartLegendDot(HeritageGold, "81–100%")
-                ChartLegendDot(AlertCrimson, ">100%")
+                ChartLegendDot(ComplianceEmerald, "በበጀት ውስጥ")
+                ChartLegendDot(HeritageGold, "ወጪ ከፍተኛ")
+                ChartLegendDot(AlertCrimson, "ከበጀት አልፏል")
             }
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -426,6 +429,12 @@ fun AdminAnalyticsDashboardSection(
                             row.utilizationPercent > 100.0 -> AlertCrimson
                             row.utilizationPercent >= 80.0 -> HeritageGold
                             else -> ComplianceEmerald
+                        }
+                        val budgetHealthText = when {
+                            row.utilizationPercent > 100.0 -> "ከበጀት አልፏል"
+                            row.utilizationPercent >= 80.0 -> "ወጪ ከፍተኛ"
+                            row.spent > 0.0 -> "በበጀት ውስጥ"
+                            else -> "ወጪ የለም"
                         }
                         Surface(
                             color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
@@ -456,7 +465,7 @@ fun AdminAnalyticsDashboardSection(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "${String.format(Locale.US, "%.1f", row.utilizationPercent)}%",
+                                        text = budgetHealthText,
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = spentColor
@@ -529,16 +538,18 @@ fun AdminAnalyticsDashboardSection(
 
 @Composable
 private fun AuditProgressDonutCanvas(
-    percent: Double,
+    completedTasks: Int,
+    totalTasks: Int,
     modifier: Modifier = Modifier
 ) {
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
+    val ratio = if (totalTasks > 0) (completedTasks.toDouble() / totalTasks.toDouble()).coerceIn(0.0, 1.0) else 0.0
     val activeColor = when {
-        percent >= 75.0 -> ComplianceEmerald
-        percent >= 40.0 -> HeritageGold
+        ratio >= 0.75 -> ComplianceEmerald
+        ratio >= 0.40 -> HeritageGold
         else -> AuditSapphire
     }
-    val sweep = ((percent.coerceIn(0.0, 100.0) / 100.0) * 360.0).toFloat()
+    val sweep = (ratio * 360.0).toFloat()
 
     Box(contentAlignment = Alignment.Center, modifier = modifier) {
         Canvas(modifier = Modifier.fillMaxSize().padding(6.dp)) {
@@ -560,13 +571,13 @@ private fun AuditProgressDonutCanvas(
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                text = "${percent.toInt()}%",
-                style = MaterialTheme.typography.titleLarge,
+                text = "$completedTasks/$totalTasks",
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = activeColor
             )
             Text(
-                text = "አፈጻጸም",
+                text = "የተጠናቀቁ",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

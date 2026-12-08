@@ -46,10 +46,10 @@ fun MonthlyActionPlanCard(
     val actionRows = remember(plan.actionItemsTable) { parseMonthlyActionRows(plan.actionItemsTable) }
     val resourceRows = remember(plan.requiredResourcesTable) { parseMonthlyResourceRows(plan.requiredResourcesTable) }
 
-    val progressColor = when {
-        plan.actualProgressPercent >= 75.0 -> ComplianceEmerald
-        plan.actualProgressPercent >= 50.0 -> HeritageGold
-        else -> AlertCrimson
+    val statusColor = when (plan.status) {
+        "completed" -> ComplianceEmerald
+        "reviewed", "submitted" -> AuditSapphire
+        else -> HeritageGold
     }
 
     PortalCard(accentColor = AuditSapphire) {
@@ -76,9 +76,9 @@ fun MonthlyActionPlanCard(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 StatusPill(
-                    text = "${String.format(Locale.US, "%.0f", plan.actualProgressPercent)}%",
-                    containerColor = progressColor.copy(alpha = 0.16f),
-                    contentColor = progressColor
+                    text = monthlyPlanStatusAmharic(plan.status),
+                    containerColor = statusColor.copy(alpha = 0.16f),
+                    contentColor = statusColor
                 )
                 IconButton(
                     onClick = { expanded = !expanded },
@@ -105,11 +105,6 @@ fun MonthlyActionPlanCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.horizontalScroll(rememberScrollState())
         ) {
-            StatusPill(
-                text = monthlyPlanStatusAmharic(plan.status),
-                containerColor = ComplianceEmerald.copy(alpha = 0.14f),
-                contentColor = ComplianceEmerald
-            )
             StatusPill(
                 text = "በጀት፡ ${MediaAndExportUtils.formatBirr(plan.plannedBudget)}",
                 containerColor = HeritageGold.copy(alpha = 0.14f),

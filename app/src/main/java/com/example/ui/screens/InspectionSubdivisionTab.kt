@@ -175,15 +175,15 @@ fun InspectionSubdivisionTab(
     if ((showOfficialForm || editingReport != null) && (isAdminOrOwner || isAuditor)) {
         val currentEditing = editingReport
         OfficialInspectionFormScreen(
+            profile = profile,
+            settings = settings,
             departments = departments,
-            defaultAuditorName = profile.displayName,
-            defaultLeaderName = settings.leaderNamePlaceholder,
             existingReport = currentEditing,
             onDismiss = {
                 showOfficialForm = false
                 editingReport = null
             },
-            onSave = { report ->
+            onSubmit = { report ->
                 if (currentEditing != null) {
                     onEditInspectionReport(currentEditing.id, report)
                 } else {

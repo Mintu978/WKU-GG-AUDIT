@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -37,6 +38,8 @@ import com.example.R
 import com.example.data.auth.AuthManager
 import com.example.data.model.AccessRequest
 import com.example.data.model.BOOTSTRAPPED_OWNER_EMAIL
+import com.example.data.model.ResponsibilityOptions
+import com.example.data.model.SeedData
 import com.example.data.model.SexOptions
 import com.example.data.model.UserProfile
 import com.example.ui.components.FellowshipLogoImage
@@ -358,9 +361,9 @@ fun SignInScreen(
 }
 
 /**
- * Fallback profile completion screen shown ONLY if automatic 1-tap registration could not complete
- * (e.g., offline network). Only Full Name (pre-filled from Google) is required; Phone, Sex, and ID
- * are optional so users can enter the app effortlessly and update details later on their Profile page.
+ * New user registration form collecting all required and optional Gibi Gubae member fields:
+ * ሙሉ ስም, ስልክ ቁጥር, መታወቂያ ቁጥር (NSR OR SSR 1234/56), የንስሐ አባት (አማራጭ),
+ * ዲፓርትመንት, ባች, የአገልግሎት ክፍል (አማራጭ), ኃላፊነት (አማራጭ), and ጾታ (አማራጭ).
  */
 @Composable
 fun CompleteProfileScreen(
@@ -368,7 +371,17 @@ fun CompleteProfileScreen(
     email: String,
     isBusy: Boolean,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
-    onSubmitProfile: (fullName: String, phone: String, sex: String, idNumber: String) -> Unit,
+    onSubmitProfile: (
+        fullName: String,
+        phone: String,
+        idNumber: String,
+        department: String,
+        batch: String,
+        yenesehaAbat: String,
+        serviceDepartment: String,
+        responsibility: String,
+        sex: String
+    ) -> Unit,
     onSignOut: () -> Unit
 ) {
     val fallbackName = remember(defaultName, email) {
@@ -379,10 +392,32 @@ fun CompleteProfileScreen(
     val isBootstrapOwner = remember(email) {
         email.equals(BOOTSTRAPPED_OWNER_EMAIL, ignoreCase = true)
     }
+    val idPattern = remember {
+        Regex("""^(?:NSR|SSR)[\s/-]*\d{3,5}[\s/-]*\d{2,4}$""", RegexOption.IGNORE_CASE)
+    }
+    val serviceDepartmentSuggestions = remember {
+        SeedData.officialDepartments().map { it.amharicName } + "ጽሕፈት ቤት"
+    }
+
     var fullName by remember(fallbackName) { mutableStateOf(fallbackName) }
     var phone by remember { mutableStateOf("") }
-    var sex by remember { mutableStateOf("") }
     var idNumber by remember { mutableStateOf("") }
+    var yenesehaAbat by remember { mutableStateOf("") }
+    var department by remember { mutableStateOf("") }
+    var batch by remember { mutableStateOf("") }
+    var serviceDepartment by remember { mutableStateOf("") }
+    var responsibility by remember { mutableStateOf("") }
+    var sex by remember { mutableStateOf("") }
+
+    val trimmedId = idNumber.trim()
+    val isIdValid = idPattern.matches(trimmedId)
+    val showIdError = trimmedId.isNotEmpty() && !isIdValid
+    val canSubmit = !isBusy &&
+        fullName.isNotBlank() &&
+        phone.isNotBlank() &&
+        isIdValid &&
+        department.isNotBlank() &&
+        batch.isNotBlank()
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -406,7 +441,7 @@ fun CompleteProfileScreen(
                 FellowshipLogoImage(customLogoBase64 = "", size = 72.dp)
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = "መግቢያዎን ያረጋግጡ",
+                    text = "የአዲስ ተመዝጋቢ መረጃ መሙያ",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.primary,
                     textAlign = TextAlign.Center
@@ -433,7 +468,7 @@ fun CompleteProfileScreen(
                                 Icon(Icons.Filled.Shield, contentDescription = null, tint = HeritageGold)
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Text(
-                                    text = "የተረጋገጠ የክፍሉ ኃላፊ — መለያዎ በቀጥታ በሙሉ የኃላፊነት ፍቃድ ይከፈታል።",
+                                    text = "የተረጋገጠ የክፍሉ ኃላፊ — መረጃዎን ካስገቡ በኋላ በሙሉ የኃላፊነት ፍቃድ ይከፈታል።",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = HeritageGold
                                 )
@@ -447,7 +482,7 @@ fun CompleteProfileScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "ስምዎን ብቻ አረጋግጠው በቀጥታ ይግቡ። ሌሎች መረጃዎች አማራጭ ናቸው፤ በኋላ በመገለጫ ገጽዎ ማስተካከል ይችላሉ።",
+                                text = "እባክዎ የሚጠየቁትን መሠረታዊ መረጃዎች (*) በትክክል ይሙሉ፤ አማራጭ መስኮችን እንደ አስፈላጊነቱ ማስገባት ይችላሉ።",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(12.dp)
@@ -456,6 +491,7 @@ fun CompleteProfileScreen(
                         Spacer(modifier = Modifier.height(12.dp))
                     }
 
+                    // 1. ሙሉ ስም *
                     OutlinedTextField(
                         value = fullName,
                         onValueChange = { fullName = it },
@@ -465,19 +501,126 @@ fun CompleteProfileScreen(
                             .fillMaxWidth()
                             .testTag("register_name_input")
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
+                    // 2. ስልክ ቁጥር *
                     OutlinedTextField(
                         value = phone,
                         onValueChange = { phone = it },
-                        label = { Text("ስልክ ቁጥር (አማራጭ)") },
+                        label = { Text("ስልክ ቁጥር *") },
+                        placeholder = { Text("09xxxxxxxx") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("register_phone_input")
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // 3. መታወቂያ ቁጥር (NSR OR SSR 1234/56) *
+                    OutlinedTextField(
+                        value = idNumber,
+                        onValueChange = { idNumber = it.uppercase() },
+                        label = { Text("መታወቂያ ቁጥር (NSR ወይም SSR 1234/56) *") },
+                        placeholder = { Text("ለምሳሌ፡ NSR 1234/16 ወይም SSR/1234/16") },
+                        isError = showIdError,
+                        supportingText = if (showIdError) {
+                            { Text("በ NSR ወይም SSR የሚጀምር ትክክለኛ መታወቂያ ያስገቡ (ለምሳሌ NSR 1234/16)") }
+                        } else null,
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("register_id_number_input")
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // 4. የንስሐ አባት (አማራጭ)
+                    OutlinedTextField(
+                        value = yenesehaAbat,
+                        onValueChange = { yenesehaAbat = it },
+                        label = { Text("የንስሐ አባት (አማራጭ)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("register_yeneseha_abat_input")
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // 5. ዲፓርትመንት * & 6. ባች *
+                    OutlinedTextField(
+                        value = department,
+                        onValueChange = { department = it },
+                        label = { Text("ዲፓርትመንት *") },
+                        placeholder = { Text("ለምሳሌ፡ ሶፍትዌር ምህንድስና") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("register_department_input")
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedTextField(
+                        value = batch,
+                        onValueChange = { batch = it },
+                        label = { Text("ባች / ዓመት *") },
+                        placeholder = { Text("ለምሳሌ፡ 2016 / 3ኛ ዓመት") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("register_batch_input")
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // 7. የአገልግሎት ክፍል (አማራጭ)
+                    OutlinedTextField(
+                        value = serviceDepartment,
+                        onValueChange = { serviceDepartment = it },
+                        label = { Text("የአገልግሎት ክፍል (አማራጭ)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("register_service_department_input")
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        serviceDepartmentSuggestions.forEach { deptName ->
+                            FilterChip(
+                                selected = serviceDepartment == deptName,
+                                onClick = {
+                                    serviceDepartment = if (serviceDepartment == deptName) "" else deptName
+                                },
+                                label = { Text(deptName, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // 8. ኃላፊነት (አማራጭ)
+                    Text("ኃላፊነት (አማራጭ)", style = MaterialTheme.typography.labelLarge)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        ResponsibilityOptions.ALL.forEach { option ->
+                            FilterChip(
+                                selected = responsibility == option,
+                                onClick = { responsibility = if (responsibility == option) "" else option },
+                                label = { Text(option) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("register_responsibility_$option")
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     Text("ጾታ (አማራጭ)", style = MaterialTheme.typography.labelLarge)
                     Spacer(modifier = Modifier.height(6.dp))
@@ -497,25 +640,23 @@ fun CompleteProfileScreen(
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    OutlinedTextField(
-                        value = idNumber,
-                        onValueChange = { idNumber = it },
-                        label = { Text("መታወቂያ ቁጥር (አማራጭ)") },
-                        placeholder = { Text("ለምሳሌ፡ WKU/1234/16") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("register_id_number_input")
-                    )
 
                     Spacer(modifier = Modifier.height(20.dp))
                     Button(
                         onClick = {
-                            onSubmitProfile(fullName.trim(), phone.trim(), sex, idNumber.trim())
+                            onSubmitProfile(
+                                fullName.trim(),
+                                phone.trim(),
+                                trimmedId.uppercase(),
+                                department.trim(),
+                                batch.trim(),
+                                yenesehaAbat.trim(),
+                                serviceDepartment.trim(),
+                                responsibility.trim(),
+                                sex
+                            )
                         },
-                        enabled = !isBusy && fullName.isNotBlank(),
+                        enabled = canSubmit,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
@@ -528,7 +669,7 @@ fun CompleteProfileScreen(
                                 strokeWidth = 2.dp
                             )
                         } else {
-                            Text("ግባ / ቀጥል")
+                            Text("ምዝገባ አጠናቅቅና ግባ")
                         }
                     }
                     Spacer(modifier = Modifier.height(8.dp))

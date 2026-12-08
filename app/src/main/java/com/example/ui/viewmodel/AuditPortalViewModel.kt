@@ -450,9 +450,13 @@ class AuditPortalViewModel(
     fun registerProfile(
         displayName: String,
         phone: String,
-        sex: String,
         idNumber: String,
-        department: String = "",
+        department: String,
+        batch: String,
+        yenesehaAbat: String = "",
+        serviceDepartment: String = "",
+        responsibility: String = "",
+        sex: String = "",
         portalPassword: String = "",
         onRegistered: () -> Unit = {},
         onFailed: (String) -> Unit = {}
@@ -462,9 +466,13 @@ class AuditPortalViewModel(
             val result = auditRepo.registerUserProfile(
                 displayName = displayName,
                 phone = phone,
-                sex = sex,
                 idNumber = idNumber,
                 department = department,
+                batch = batch,
+                yenesehaAbat = yenesehaAbat,
+                serviceDepartment = serviceDepartment,
+                responsibility = responsibility,
+                sex = sex,
                 portalPassword = portalPassword
             )
             _isBusy.value = false
@@ -479,6 +487,12 @@ class AuditPortalViewModel(
                     onFailed(message)
                 }
             )
+        }
+    }
+
+    fun deleteUserProfile(targetUid: String) {
+        runMutation("ተጠቃሚው ከስርዓቱ ተወግዷል") {
+            auditRepo.deleteUserProfile(targetUid)
         }
     }
 

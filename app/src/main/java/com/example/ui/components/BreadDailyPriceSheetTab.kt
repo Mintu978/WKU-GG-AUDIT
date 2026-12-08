@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.BreadDailyReport
+import com.example.data.model.BreadMerchantLog
+import com.example.data.model.BreadMerchantSheet
 import com.example.data.model.SystemSettings
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.ComplianceEmerald
@@ -38,29 +40,41 @@ import com.example.ui.theme.HeritageGold
 import com.example.utils.MediaAndExportUtils
 
 /**
- * Official Form 3: ዕለታዊ የዳቦ ዋጋ ደረጃ፣ ባንክ ገቢ እና ርክክብ ቅጽ
- * Matches the attached daily sheet verbatim:
- * - Header: በወ/ዩ/ግ/ጉ/ ኦዲትና ኢንሰፔክሽ ክፍል የተዘጋጀ | 2019 ዓ.ም
- * - Summary Strip: ቀን | ጠቅላላ በዕለቱ የወጣ የዳቦ ብዛት | ለነዳያን የተሰጠ ዳቦ | የተሸጠ ዳቦ
- * - Exact 6 Columns: የዳቦ ዋጋ በብር | የዳቦ ብዛት | ዳቦ በብር ሲተመን | ወደ ባንክ የገባ ብር | የዛሬ ያልተከፈለ ዱቤ ብር | የትላንት ዱቤ ገቢ ብር
- * - Exact Rows: ባለ 9 ብር, ባለ 10 ብር, ባለ 11 ብር, ባለ 12 ብር, ባለ 15 ብር, ድምር
- * - Footer: በዕለቱ የነበሩ የኦዲተር ስም ____ ፊርማ ____ + ማሳሰቢያ
+ * Unified Official Form: ዕለታዊ የዳቦ ዋጋ፣ የነጋዴ ዱቤ፣ ባንክ ገቢ እና ርክክብ ቅጽ (እለታዊ የዳቦ ረፖርት FF)
+ * Combines:
+ * - Section 1 & 2: ዕለታዊ ጠቅላላ መረጃ + ባለ 9, 10, 11, 12, 15 ብር ሠንጠረዥ + የኦዲተር ፊርማና ርክክብ
+ * - Section 3: የነጋዴዎች ዳቦ እና ዱቤ መከታተያ (ባለ 2 ቀን ሠንጠረዥ፣ ያልተከፈለ ዱቤ እና የተቀመጡ ቅጾች)
+ * - Section 4: የተመዘገቡ ዕለታዊ ቅጾች ማህደር
  */
 @Composable
 fun BreadDailyPriceSheetTab(
     settings: SystemSettings,
+    currentUserName: String = "",
     canFillAndEdit: Boolean,
     canConfirmHandover: Boolean,
     isOwner: Boolean,
     dailyReports: List<BreadDailyReport>,
+    merchantLogs: List<BreadMerchantLog> = emptyList(),
+    merchantSheets: List<BreadMerchantSheet> = emptyList(),
     onAddDailyReport: (BreadDailyReport) -> Unit,
     onUpdateDailyReport: (reportId: String, report: BreadDailyReport) -> Unit,
     onDeleteDailyReport: (reportId: String) -> Unit,
-    onConfirmHandover: (reportId: String, receiver: String) -> Unit
+    onConfirmHandover: (reportId: String, receiver: String) -> Unit,
+    onAddMerchantLog: (BreadMerchantLog) -> Unit = {},
+    onUpdateMerchantLog: (logId: String, log: BreadMerchantLog) -> Unit = { _, _ -> },
+    onDeleteMerchantLog: (logId: String) -> Unit = {},
+    onSettleMerchantDube: (logId: String, collected: Double) -> Unit = { _, _ -> },
+    onSaveMerchantSheet: (BreadMerchantSheet, (String) -> Unit) -> Unit = { _, _ -> },
+    onDeleteMerchantSheet: (sheetId: String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val merchantState = rememberBreadMerchantDubeState(
+        merchantLogs = merchantLogs,
+        merchantSheets = merchantSheets,
+        listState = listState
+    )
 
     // Interactive Form 3 inputs
     var editingReportId by remember { mutableStateOf<String?>(null) }
@@ -233,7 +247,7 @@ fun BreadDailyPriceSheetTab(
                     documentTitle = if (editingReportId != null) {
                         "የተመዘገበ ዕለታዊ ቅጽ በማስተካከል ላይ"
                     } else {
-                        "ዕለታዊ የዳቦ ዋጋ፣ ባንክ ገቢ እና ዱቤ መመዝገቢያ ቅጽ"
+                        "ክፍል 1፡ $OFFICIAL_BREAD_DAILY_UNIFIED_TITLE"
                     }
                 ) {
                 if (editingReportId != null) {
@@ -631,9 +645,95 @@ fun BreadDailyPriceSheetTab(
                         Text(if (editingReportId != null) "ለውጥ አስቀምጥ" else "ዕለታዊ ቅጽ መዝግብ")
                     }
                 }
+
+                val dayMerchants = merchantLogs.filter { it.reportDate.trim() == reportDate.trim() }
+                val buildUnifiedDaySections = {
+                    val tierLines = listOf("የዳቦ ዋጋ | ብዛት | ሲተመን | ባንክ የገባ | የዛሬ ዱቤ | የትላንት ዱቤ") +
+                        tierRows.mapIndexed { idx, r ->
+                            "${formatPriceTierLabel(r.priceBirr)} | ${r.count} | ${MediaAndExportUtils.formatBirr(effectiveRowValuedBirr[idx])} | ${MediaAndExportUtils.formatBirr(r.bankDeposited)} | ${MediaAndExportUtils.formatBirr(r.unpaidCreditToday)} | ${MediaAndExportUtils.formatBirr(r.yesterdayCreditCollected)}"
+                        } + listOf(
+                            "ድምር | $computedSoldCount | ${MediaAndExportUtils.formatBirr(sumValuedBirr)} | ${MediaAndExportUtils.formatBirr(sumBankDeposited)} | ${MediaAndExportUtils.formatBirr(sumUnpaidToday)} | ${MediaAndExportUtils.formatBirr(sumYesterdayCollected)}"
+                        )
+                    val merchantLines = if (dayMerchants.isEmpty()) {
+                        listOf("ለቀን ${reportDate.trim()} የተመዘገበ የነጋዴ ዱቤ የለም")
+                    } else {
+                        listOf("ተ.ቁ | የነጋዴ ስም | ደረጃ | ብዛት | ብር | የዛሬ ዱቤ | የትላንት ገቢ | ሁኔታ") +
+                            dayMerchants.mapIndexed { i, m ->
+                                "${i + 1} | ${m.merchantName} | ${m.grade} | ${m.breadCount} | ${MediaAndExportUtils.formatBirr(m.breadBirr)} | ${MediaAndExportUtils.formatBirr(if (m.settled) 0.0 else m.unpaidCreditToday)} | ${MediaAndExportUtils.formatBirr(m.yesterdayCreditCollected)} | ${if (m.settled) "ተከፍሏል" else "ቀሪ"}"
+                            }
+                    }
+                    listOf(
+                        "ዕለታዊ ጠቅላላ መረጃ" to listOf(
+                            "ቀን፡ ${reportDate.trim()} | ሳምንት፡ ${weekNumber}ኛ (${monthLabel.trim()})",
+                            "ጠቅላላ የወጣ ዳቦ፡ $effectiveIssued | ለነዳያን የተሰጠ፡ $givenToNeedyVal | የተሸጠ፡ $computedSoldCount"
+                        ),
+                        "የዳቦ ዋጋ ዝርዝር (ባለ 9–15 ብር)" to tierLines,
+                        "የነጋዴዎች ዳቦና ዱቤ (${reportDate.trim()})" to merchantLines,
+                        "የኦዲተር ፊርማና ማሳሰቢያ" to listOf(
+                            "ኦዲተር፡ ${auditorName.trim().ifBlank { "____" }} | ፊርማ፡ ${auditorSignature.trim().ifBlank { "____" }}",
+                            OFFICIAL_BREAD_HANDOVER_NOTICE
+                        )
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            MediaAndExportUtils.exportTextSectionsAsPdf(
+                                context = context,
+                                fileName = "WKU_Unified_Daily_Bread_${reportDate.trim().replace("/", "-")}",
+                                reportTitle = "$OFFICIAL_BREAD_DAILY_UNIFIED_TITLE | ${settings.fiscalYear}",
+                                fiscalYear = settings.fiscalYear,
+                                leaderTitle = "በዕለቱ የነበሩ የኦዲተር ስም",
+                                leaderName = auditorName.trim().ifBlank { settings.leaderNamePlaceholder },
+                                sections = buildUnifiedDaySections()
+                            )
+                        },
+                        modifier = Modifier.weight(1f).testTag("unified_daily_export_pdf_btn")
+                    ) {
+                        Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("ሙሉ ዕለታዊ ፒዲኤፍ", fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            MediaAndExportUtils.exportTextSectionsAsDocx(
+                                context = context,
+                                fileName = "WKU_Unified_Daily_Bread_${reportDate.trim().replace("/", "-")}",
+                                reportTitle = "$OFFICIAL_BREAD_DAILY_UNIFIED_TITLE | ${settings.fiscalYear}",
+                                fiscalYear = settings.fiscalYear,
+                                leaderTitle = "በዕለቱ የነበሩ የኦዲተር ስም",
+                                leaderName = auditorName.trim().ifBlank { settings.leaderNamePlaceholder },
+                                sections = buildUnifiedDaySections()
+                            )
+                        },
+                        modifier = Modifier.weight(1f).testTag("unified_daily_export_docx_btn")
+                    ) {
+                        Icon(Icons.Filled.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("ሙሉ ዕለታዊ ወርድ", fontSize = 11.sp)
+                    }
+                }
             }
             }
         }
+
+        // MERGED SECTION: የነጋዴዎች ዳቦ እና ዱቤ (Form 1 merged seamlessly into Unified Daily Report)
+        breadMerchantDubeItems(
+            state = merchantState,
+            settings = settings,
+            currentUserName = currentUserName,
+            canFillAndEdit = canFillAndEdit,
+            isOwner = isOwner,
+            merchantLogs = merchantLogs,
+            merchantSheets = merchantSheets,
+            onSettleMerchantDube = onSettleMerchantDube,
+            onSaveMerchantSheet = onSaveMerchantSheet,
+            syncDateButtonLabel = "የክፍል 1 ቀን ($reportDate) ወደ ነጋዴ ዱቤ አምጣ",
+            onSyncWithDailyDate = { reportDate }
+        )
 
         // SAVED OFFICIAL DAILY SLIPS (Rendered in exact Form 3 table format!)
         item {
@@ -787,6 +887,17 @@ fun BreadDailyPriceSheetTab(
             )
         }
     }
+
+    BreadMerchantDubeDialogs(
+        state = merchantState,
+        isOwner = isOwner,
+        dailyReports = dailyReports,
+        onAddMerchantLog = onAddMerchantLog,
+        onUpdateMerchantLog = onUpdateMerchantLog,
+        onDeleteMerchantLog = onDeleteMerchantLog,
+        onSettleMerchantDube = onSettleMerchantDube,
+        onDeleteMerchantSheet = onDeleteMerchantSheet
+    )
 }
 
 @Composable

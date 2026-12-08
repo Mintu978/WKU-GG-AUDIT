@@ -81,7 +81,8 @@ data class QuarterTrendPoint(
     val monthlyPlanAvgPct: Double,
     val inspectionsCount: Int,
     val ledgerActivityCount: Int,
-    val compositeScorePct: Double
+    val compositeScorePct: Double,
+    val activePlanTasksCount: Int = 0
 )
 
 data class DivisionQuarterScore(
@@ -92,7 +93,10 @@ data class DivisionQuarterScore(
     val quarterTargetTotal: Double,
     val ytdDoneTotal: Double,
     val annualTargetTotal: Double,
-    val quarterPct: Double
+    val quarterPct: Double,
+    val completedCount: Int = 0,
+    val inProgressCount: Int = 0,
+    val quarterActiveCount: Int = 0
 )
 
 data class DepartmentQuarterCoverage(
@@ -321,13 +325,14 @@ fun analyzeQuarterlyAudit(
     fun breadMerchantsFor(q: AuditQuarter): List<BreadMerchantLog> =
         breadMerchantLogs.filter { detectQuarterFromText(it.reportDate) == q }
 
-    // Build recurring Q1 -> Q4 trend strip
+    // Build recurring Q1 -> Q4 trend strip (counts & real work execution)
     val trendPoints = AuditQuarter.entries.map { q ->
         val annualPct = computeAnnualQuarterPct(strategicTasks, q)
         val qPlans = plansFor(q)
         val monthlyAvg = if (qPlans.isNotEmpty()) qPlans.map { it.actualProgressPercent }.average() else 0.0
         val qInsp = inspectionsFor(q)
         val qLedger = ledgerFor(q)
+        val activePlanTasks = strategicTasks.count { it.doneForQuarter(q) > 0.0 }
         val composite = when {
             strategicTasks.isNotEmpty() && qPlans.isNotEmpty() -> annualPct * 0.55 + monthlyAvg * 0.45
             qPlans.isNotEmpty() -> monthlyAvg
@@ -340,7 +345,8 @@ fun analyzeQuarterlyAudit(
             monthlyPlanAvgPct = monthlyAvg,
             inspectionsCount = qInsp.size,
             ledgerActivityCount = qLedger.size,
-            compositeScorePct = composite
+            compositeScorePct = composite,
+            activePlanTasksCount = activePlanTasks
         )
     }
 
@@ -367,12 +373,15 @@ fun analyzeQuarterlyAudit(
             quarterTargetTotal = qTarget,
             ytdDoneTotal = ytdDone,
             annualTargetTotal = annualTarget,
-            quarterPct = qPct
+            quarterPct = qPct,
+            completedCount = items.count { it.status == "completed" },
+            inProgressCount = items.count { it.status == "in_progress" },
+            quarterActiveCount = items.count { it.doneForQuarter(quarter) > 0.0 }
         )
     }
 
     val divisionTitleMap = divLabels.toMap()
-    // STRICTLY works performed ONLY in the selected quarter (never mixing other quarters)
+    // STRICTLY works performed ONLY in the selected quarter (or completed/recorded work with quarter execution)
     val quarterTaskDetails = strategicTasks
         .filter { it.doneForQuarter(quarter) > 0.0 }
         .sortedWith(compareBy<StrategicPlanTask> { it.divisionCode }.thenBy { it.taskCode })
@@ -547,11 +556,12 @@ fun analyzeQuarterlyAudit(
     }
 
     val strengths = buildList {
-        if (annualQuarterPct >= 65.0) {
-            add("የዓመቱ ድርጊት ዕቅድ በ${quarter.shortLabel} ${String.format(Locale.US, "%.1f%%", annualQuarterPct)} አፈጻጸም አስመዝግቧል።")
+        if (quarterTaskDetails.isNotEmpty()) {
+            val completedInQ = quarterTaskDetails.count { it.status == "completed" }
+            add("የዓመቱ ድርጊት ዕቅድ በ${quarter.shortLabel} ${quarterTaskDetails.size} ተግባራት ላይ ክንውን ተመዝግቧል ($completedInQ የተጠናቀቁ)።")
         }
         if (qMonthlyPlans.isNotEmpty()) {
-            add("በ${quarter.monthsLabel} ውስጥ ${qMonthlyPlans.size} ወርሐዊ የድርጊት ዕቅዶች ቀርበዋል (አማካይ አፈጻጸም ${String.format(Locale.US, "%.1f%%", monthlyAvgPct)})።")
+            add("በ${quarter.monthsLabel} ውስጥ ${qMonthlyPlans.size} ወርሐዊ የድርጊት ዕቅዶች ቀርበዋል (የተገመገሙ/ያለቁ $monthlyDoneCount)።")
         }
         if (qInspections.isNotEmpty()) {
             add("${qInspections.size} የስብሰባ ኢንስፔክሽን ቅጾች ተሞልተው ${quorumMetCount} ጊዜ ምልዓተ ጉባኤ ተረጋግጧል።")
@@ -705,48 +715,53 @@ fun analyzeQuarterlyAudit(
 
 fun buildQuarterlyAuditPdfSections(analysis: QuarterlyAuditAnalysis): List<Pair<String, List<String>>> {
     val q = analysis.quarter
+    val verdictBadge = when (analysis.overallVerdictLevel) {
+        "good" -> "አጥጋቢ አፈጻጸም"
+        "medium" -> "መካከለኛ / መሻሻል የሚሻ"
+        else -> "አፋጣኝ ትኩረት የሚሻ"
+    }
     return listOf(
         "1. የሩብ ዓመቱ ኦዲት አጠቃላይ መግለጫ (${q.amharicTitle})" to listOf(
             "የሪፖርት ጊዜ፡ ${q.amharicTitle} (${q.monthsLabel}) • ${analysis.fiscalYear}",
-            "ጠቅላላ የተቀናጀ የሩብ ዓመት አፈጻጸም፡ ${String.format(Locale.US, "%.1f%%", analysis.compositeScorePct)}",
+            "አጠቃላይ ደረጃ፡ $verdictBadge",
             "የኦዲት ውሳኔ (Audit Opinion)፡ ${analysis.overallVerdictAmharic}",
-            "Q1–Q4 ንጽጽር፡ " + analysis.trendPoints.joinToString(" | ") {
-                "${it.quarter.shortLabel}: ${String.format(Locale.US, "%.0f%%", it.compositeScorePct)} (ዕቅድ ${it.monthlyPlansCount})"
+            "Q1–Q4 የሥራ ንጽጽር፡ " + analysis.trendPoints.joinToString(" | ") {
+                "${it.quarter.shortLabel}: ዕቅድ ${it.monthlyPlansCount} • ኢንስፔክሽን ${it.inspectionsCount} • የተከናወኑ ተግባራት ${it.activePlanTasksCount}"
             }
         ),
         "2. የዓመቱ የድርጊት ዕቅድ ትንተና (Annual Action Plan — ${q.shortLabel})" to buildList {
-            add("የ${q.shortLabel} ስትራቴጂክ ዕቅድ አፈጻጸም፡ ${String.format(Locale.US, "%.1f%%", analysis.annualPlanQuarterPct)} | ዓመታዊ ድምር (YTD)፡ ${String.format(Locale.US, "%.1f%%", analysis.annualPlanYtdPct)}")
+            val totalCompleted = analysis.divisionScores.sumOf { it.completedCount }
+            val totalInProgress = analysis.divisionScores.sumOf { it.inProgressCount }
+            add("የተከናወኑ ሥራዎች (${q.shortLabel})፡ ${analysis.quarterTaskDetails.size} ተግባራት • አጠቃላይ የተጠናቀቁ $totalCompleted / ${analysis.totalStrategicTasks} • በሂደት ላይ $totalInProgress")
             add("የተጫኑ የ10ሩ ክፍላት ዓመታዊ ተግባርና በጀት ሰነዶች፡ ${analysis.tenDeptsAnnualPlanBudget.departmentsWithDocsCount}/10 ክፍላት (ጠቅላላ ሰነዶች ${analysis.annualDocsCount})")
-            add("ንዑስ ክፍል | ተግባራት | የ${q.shortLabel} ክንውን | የ${q.shortLabel} ዒላማ | አፈጻጸም %")
+            add("ንዑስ ክፍል | ጠቅላላ ተግባራት | የተጠናቀቁ | በሂደት ላይ | በ${q.shortLabel} የተሠሩ")
             analysis.divisionScores.forEach { d ->
                 add(
-                    "${d.divisionTitle} | ${d.taskCount} | ${String.format(Locale.US, "%.1f", d.quarterDoneTotal)} | " +
-                        "${String.format(Locale.US, "%.1f", d.quarterTargetTotal)} | ${String.format(Locale.US, "%.1f%%", d.quarterPct)}"
+                    "${d.divisionTitle} | ${d.taskCount} | ${d.completedCount} | ${d.inProgressCount} | ${d.quarterActiveCount}"
                 )
             }
             add("በ${q.shortLabel} (${q.monthsLabel}) ብቻ የተከናወኑ የዓመቱ ዕቅድ ዝርዝር ሥራዎች (${analysis.quarterTaskDetails.size} ተግባራት)፡")
             if (analysis.quarterTaskDetails.isEmpty()) {
                 add("በ${q.shortLabel} ውስጥ የተመዘገበ የዓመቱ ዕቅድ ክንውን የለም።")
             } else {
-                add("ኮድ | የስራው ርዕስ | የ${q.shortLabel} ክንውን / ዒላማ | አፈጻጸም % | መለኪያ / ማስታወሻ")
+                add("ኮድ | የታቀደው ሥራ | ሁኔታ | መለኪያ / የተከናወነው ሥራ")
                 analysis.quarterTaskDetails.forEach { task ->
                     val noteSuffix = if (task.notes.isNotBlank()) " — ${task.notes}" else ""
                     add(
-                        "${task.taskCode} | ${task.titleAmharic} | ${String.format(Locale.US, "%.1f", task.quarterDone)} / ${String.format(Locale.US, "%.1f", task.quarterTarget)} | " +
-                            "${String.format(Locale.US, "%.1f%%", task.quarterPct)} | ${task.kpiMetric.ifBlank { "—" }}$noteSuffix"
+                        "${task.taskCode} | ${task.titleAmharic} | ${planStatusLabelAmharic(task.status)} | ${task.kpiMetric.ifBlank { "መደበኛ" }}$noteSuffix"
                     )
                 }
             }
         },
         "3. የወርሐዊ ድርጊት ዕቅዶች ትንተና (${q.monthsLabel})" to buildList {
             add("በ${q.shortLabel} የቀረቡ ወርሐዊ ዕቅዶች፡ ${analysis.monthlyPlansInQuarter.size} (ዓመታዊ ጠቅላላ ${analysis.totalMonthlyPlansYtd})")
-            add("አማካይ አፈጻጸም፡ ${String.format(Locale.US, "%.1f%%", analysis.monthlyAvgProgressPct)} | የተጠናቀቁ/የተገመገሙ፡ ${analysis.monthlyCompletedOrReviewed} | የታቀደ በጀት፡ ${MediaAndExportUtils.formatBirr(analysis.monthlyPlannedBudgetTotal)}")
-            add("ክፍል / ጽሕፈት ቤት | ዓመታዊ ሰነድ | የ${q.shortLabel} ወርሐዊ ዕቅድ | አማካይ % | የተመደበ በጀት")
+            add("የተጠናቀቁ/የተገመገሙ፡ ${analysis.monthlyCompletedOrReviewed}/${analysis.monthlyPlansInQuarter.size} | የታቀደ በጀት፡ ${MediaAndExportUtils.formatBirr(analysis.monthlyPlannedBudgetTotal)}")
+            add("ክፍል / ጽሕፈት ቤት | ዓመታዊ ሰነድ | የ${q.shortLabel} ወርሐዊ ዕቅድ | ሁኔታ | የተመደበ በጀት")
             analysis.departmentCoverages.forEach { dep ->
                 val tag = if (dep.isSecretariat) "${dep.deptName} (የበላይ አስተዳዳሪ)" else dep.deptName
+                val depStatus = if (dep.monthlyPlansInQuarter > 0) "ቀርቧል (${dep.monthlyPlansInQuarter})" else "አልገባም"
                 add(
-                    "$tag | ${dep.annualDocsCount} | ${dep.monthlyPlansInQuarter} | " +
-                        "${String.format(Locale.US, "%.0f%%", dep.avgMonthlyProgressPct)} | ${MediaAndExportUtils.formatBirr(dep.allocatedBudget)}"
+                    "$tag | ${dep.annualDocsCount} | ${dep.monthlyPlansInQuarter} | $depStatus | ${MediaAndExportUtils.formatBirr(dep.allocatedBudget)}"
                 )
             }
             if (analysis.monthlyChallengesList.isNotEmpty()) {
@@ -775,7 +790,7 @@ fun buildQuarterlyAuditPdfSections(analysis: QuarterlyAuditAnalysis): List<Pair<
             if (analysis.quarterExpenseByCategory.isNotEmpty()) {
                 add("የ${q.shortLabel} ወጪ ዝርዝር፡ " + analysis.quarterExpenseByCategory.joinToString(" • ") { "${it.first} (${MediaAndExportUtils.formatBirr(it.second)})" })
             }
-            add("ዓመታዊ ድምር (YTD) ገቢ፡ ${MediaAndExportUtils.formatBirr(analysis.ytdIncome)} | ወጪ፡ ${MediaAndExportUtils.formatBirr(analysis.ytdExpense)} | የጠ/ጉ በጀት አጠቃቀም፡ ${String.format(Locale.US, "%.1f%%", analysis.gaBudgetUtilizationPct)} (ከ${MediaAndExportUtils.formatBirr(analysis.gaApprovedBudget)})")
+            add("ዓመታዊ ድምር (YTD) ገቢ፡ ${MediaAndExportUtils.formatBirr(analysis.ytdIncome)} | ወጪ፡ ${MediaAndExportUtils.formatBirr(analysis.ytdExpense)} | የጸደቀ የጠ/ጉ በጀት፡ ${MediaAndExportUtils.formatBirr(analysis.gaApprovedBudget)}")
             add("የፋይናንስ ዲሲፕሊን (${q.shortLabel} / YTD)፡ ከዕቅድ ውጭ ወጪዎች ${analysis.quarterUnplannedExpenseCount}/${analysis.unplannedExpenseCount} | ያልተወራረዱ ሰነዶች ${analysis.quarterUnsettledExpenseCount}/${analysis.unsettledExpenseCount}")
             add("የበጀት ጥያቄዎች፡ የጸደቁ ${analysis.budgetApprovedCount} | በመጠባበቅ ${analysis.budgetPendingCount} | ውድቅ ${analysis.budgetRejectedCount} | ጠቅላላ የተጠየቀ ${MediaAndExportUtils.formatBirr(analysis.budgetRequestedTotal)}")
             add("ቋሚ ንብረቶች፡ ${analysis.fixedAssetsCount} (ርክክብ የተፈረመ ${analysis.fixedAssetsHandoverSigned}) | የልማት/ክፍል ንብረት ቆጠራ፡ ${analysis.developmentAssetsCount} (ዋጋ ${MediaAndExportUtils.formatBirr(analysis.developmentAssetsValueBirr)}) | የተጎዱ/የጠፉ፡ ${analysis.damagedOrMissingAssetsCount}")
@@ -1042,21 +1057,26 @@ fun QuarterlyAuditReportTab(
 
                         OutlinedButton(
                             onClick = {
-                                val headers = listOf("ዘርፍ / ክፍል", "የ${selectedQuarter.shortLabel} ቁጥር", "አፈጻጸም / መጠን", "ማብራሪያ")
+                                val headers = listOf("ዘርፍ / ክፍል", "የ${selectedQuarter.shortLabel} ሥራ / መጠን", "ሁኔታ", "ማብራሪያ")
+                                val qStatusLabel = when (analysis.overallVerdictLevel) {
+                                    "good" -> "አጥጋቢ"
+                                    "medium" -> "መካከለኛ"
+                                    else -> "ትኩረት የሚሻ"
+                                }
                                 val rows = buildList {
-                                    add(listOf("ጠቅላላ የተቀናጀ ውጤት", selectedQuarter.shortLabel, String.format(Locale.US, "%.1f%%", analysis.compositeScorePct), analysis.overallVerdictAmharic))
-                                    add(listOf("ዓመታዊ ድርጊት ዕቅድ", "${analysis.quarterTaskDetails.size} በ${selectedQuarter.shortLabel} የተሠሩ", String.format(Locale.US, "%.1f%%", analysis.annualPlanQuarterPct), "ዓመታዊ ድምር ${String.format(Locale.US, "%.1f%%", analysis.annualPlanYtdPct)}"))
+                                    add(listOf("አጠቃላይ የሩብ ዓመት ግምገማ", selectedQuarter.shortLabel, qStatusLabel, analysis.overallVerdictAmharic))
+                                    add(listOf("ዓመታዊ ድርጊት ዕቅድ", "${analysis.quarterTaskDetails.size} በ${selectedQuarter.shortLabel} የተሠሩ", "${analysis.divisionScores.sumOf { it.completedCount }}/${analysis.totalStrategicTasks} ተጠናቅቀዋል", "ዓመታዊ ሰነዶች ${analysis.tenDeptsAnnualPlanBudget.departmentsWithDocsCount}/10"))
                                     analysis.quarterTaskDetails.forEach { t ->
                                         add(
                                             listOf(
                                                 "[${t.taskCode}] ${t.titleAmharic}",
-                                                "${String.format(Locale.US, "%.1f", t.quarterDone)} / ${String.format(Locale.US, "%.1f", t.quarterTarget)}",
-                                                String.format(Locale.US, "%.1f%%", t.quarterPct),
-                                                "${t.divisionTitle} • ${t.kpiMetric}${if (t.notes.isNotBlank()) " • ${t.notes}" else ""}"
+                                                t.kpiMetric.ifBlank { "መደበኛ" },
+                                                planStatusLabelAmharic(t.status),
+                                                "${t.divisionTitle}${if (t.notes.isNotBlank()) " • ${t.notes}" else ""}"
                                             )
                                         )
                                     }
-                                    add(listOf("ወርሐዊ ድርጊት ዕቅድ", "${analysis.monthlyPlansInQuarter.size} ዕቅዶች", String.format(Locale.US, "%.1f%%", analysis.monthlyAvgProgressPct), "የታቀደ በጀት ${MediaAndExportUtils.formatBirr(analysis.monthlyPlannedBudgetTotal)}"))
+                                    add(listOf("ወርሐዊ ድርጊት ዕቅድ", "${analysis.monthlyPlansInQuarter.size} ዕቅዶች", "የተገመገሙ/ያለቁ ${analysis.monthlyCompletedOrReviewed}", "የታቀደ በጀት ${MediaAndExportUtils.formatBirr(analysis.monthlyPlannedBudgetTotal)}"))
                                     add(listOf("የስብሰባ ኢንስፔክሽን", "${analysis.inspectionsInQuarter.size} (${analysis.totalInspectionsYtd} ጠቅላላ)", "ከፍተኛ ስጋት ${analysis.inspectionHighRisk}", "ምልዓተ ጉባኤ ${analysis.inspectionQuorumMetCount}"))
                                     add(listOf("ወርሐዊ ማጠቃለያ ሪፖርት", "${analysis.summariesInQuarter.size} (${analysis.totalSummariesYtd} ጠቅላላ)", selectedQuarter.monthsLabel, "የተጠቃለለ ኦዲት"))
                                     add(listOf("የኮርስ ኢንስፔክሽን", "${analysis.courseReportsInQuarter.size} (${analysis.totalCourseReportsYtd} ጠቅላላ)", "${analysis.courseStudentsTotal} ተማሪዎች", "ወንድ ${analysis.courseMaleStudents} • ሴት ${analysis.courseFemaleStudents}"))
@@ -1064,7 +1084,7 @@ fun QuarterlyAuditReportTab(
                                         val totalTrainees = analysis.trainingMaleTotal + analysis.trainingFemaleTotal
                                         add(listOf("የስልጠና ሪፖርት", "${analysis.trainingsInQuarter.size} ስልጠናዎች (YTD ${analysis.totalTrainingsYtd})", "$totalTrainees ተሳታፊዎች", "ወንድ ${analysis.trainingMaleTotal} • ሴት ${analysis.trainingFemaleTotal}"))
                                     }
-                                    add(listOf("ፋይናንስ ገቢ/ወጪ (${selectedQuarter.shortLabel})", "ገቢ ${MediaAndExportUtils.formatBirr(analysis.quarterIncome)}", "ወጪ ${MediaAndExportUtils.formatBirr(analysis.quarterExpense)}", "ቀሪ ${MediaAndExportUtils.formatBirr(analysis.quarterNetBalance)} • በጀት አጠቃቀም ${String.format(Locale.US, "%.1f%%", analysis.gaBudgetUtilizationPct)} • ያልተወራረደ ${analysis.quarterUnsettledExpenseCount} • ከዕቅድ ውጭ ${analysis.quarterUnplannedExpenseCount}"))
+                                    add(listOf("ፋይናንስ ገቢ/ወጪ (${selectedQuarter.shortLabel})", "ገቢ ${MediaAndExportUtils.formatBirr(analysis.quarterIncome)}", "ወጪ ${MediaAndExportUtils.formatBirr(analysis.quarterExpense)}", "ቀሪ ${MediaAndExportUtils.formatBirr(analysis.quarterNetBalance)} • የጸደቀ በጀት ${MediaAndExportUtils.formatBirr(analysis.gaApprovedBudget)} • ያልተወራረደ ${analysis.quarterUnsettledExpenseCount} • ከዕቅድ ውጭ ${analysis.quarterUnplannedExpenseCount}"))
                                     analysis.quarterIncomeByCategory.forEach { (cat, amt) ->
                                         add(listOf("የ${selectedQuarter.shortLabel} ገቢ ዝርዝር", cat, MediaAndExportUtils.formatBirr(amt), "የሩብ ዓመቱ ገቢ"))
                                     }
@@ -1075,7 +1095,8 @@ fun QuarterlyAuditReportTab(
                                         add(listOf("የጾም ዳቦ ልማት", "${analysis.breadTotalIssued} ዳቦ", MediaAndExportUtils.formatBirr(analysis.breadRevenueBirr), "ባንክ ${MediaAndExportUtils.formatBirr(analysis.breadDepositedBirr)} • ዱቤ ${MediaAndExportUtils.formatBirr(analysis.breadUnpaidDubeBirr)}"))
                                     }
                                     analysis.departmentCoverages.forEach { d ->
-                                        add(listOf(d.deptName, "${d.monthlyPlansInQuarter} ወርሐዊ ዕቅድ", String.format(Locale.US, "%.0f%%", d.avgMonthlyProgressPct), "በጀት ${MediaAndExportUtils.formatBirr(d.allocatedBudget)} • ዓመታዊ ሰነድ ${d.annualDocsCount}"))
+                                        val dStatus = if (d.monthlyPlansInQuarter > 0) "ቀርቧል (${d.monthlyPlansInQuarter})" else "አልገባም"
+                                        add(listOf(d.deptName, "${d.monthlyPlansInQuarter} ወርሐዊ ዕቅድ", dStatus, "በጀት ${MediaAndExportUtils.formatBirr(d.allocatedBudget)} • ዓመታዊ ሰነድ ${d.annualDocsCount}"))
                                     }
                                 }
                                 val res = MediaAndExportUtils.exportCsvAndShare(
@@ -1138,12 +1159,17 @@ fun QuarterlyAuditReportTab(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
+                        val verdictShort = when (analysis.overallVerdictLevel) {
+                            "good" -> "አጥጋቢ"
+                            "medium" -> "መካከለኛ"
+                            else -> "ትኩረት የሚሻ"
+                        }
                         Surface(
                             color = verdictColor.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = "${selectedQuarter.shortLabel}: ${String.format(Locale.US, "%.1f%%", analysis.compositeScorePct)}",
+                                text = "${selectedQuarter.shortLabel} • $verdictShort",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = verdictColor,
@@ -1152,7 +1178,7 @@ fun QuarterlyAuditReportTab(
                         }
                     }
 
-                    // 4-Quarter Visual Bar Strip
+                    // 4-Quarter Visual Strip (Task counts, Monthly plans & Inspections)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -1180,13 +1206,16 @@ fun QuarterlyAuditReportTab(
                                         color = if (isCurrent) LightPrimaryGreen else MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "${String.format(Locale.US, "%.0f%%", pt.compositeScorePct)}",
+                                        text = "${pt.activePlanTasksCount} ሥራ",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = barColor
                                     )
                                     LinearProgressIndicator(
-                                        progress = { (pt.compositeScorePct / 100.0).toFloat().coerceIn(0f, 1f) },
+                                        progress = {
+                                            val denom = analysis.totalStrategicTasks.coerceAtLeast(1)
+                                            (pt.activePlanTasksCount.toFloat() / denom.toFloat()).coerceIn(0f, 1f)
+                                        },
                                         color = barColor,
                                         trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
                                         modifier = Modifier
@@ -1225,9 +1254,11 @@ fun QuarterlyAuditReportTab(
 
         // 3. Annual Action Plan (Strategic Tasks + 10 Dept Annual Docs)
         item {
+            val totalCompletedTasks = analysis.divisionScores.sumOf { it.completedCount }
+            val totalInProgressTasks = analysis.divisionScores.sumOf { it.inProgressCount }
             QuarterlySectionCard(
                 title = "1. ዓመታዊ የድርጊት ዕቅድ ትንተና (Annual Action Plan)",
-                subtitle = "${selectedQuarter.shortLabel} አፈጻጸም፡ ${String.format(Locale.US, "%.1f%%", analysis.annualPlanQuarterPct)} • ዓመታዊ ድምር (YTD)፡ ${String.format(Locale.US, "%.1f%%", analysis.annualPlanYtdPct)}",
+                subtitle = "በ${selectedQuarter.shortLabel} የተከናወኑ፡ ${analysis.quarterTaskDetails.size} • የተጠናቀቁ፡ $totalCompletedTasks / ${analysis.totalStrategicTasks} • በሂደት ላይ፡ $totalInProgressTasks",
                 accentColor = LightPrimaryGreen
             ) {
                 QuarterlySubPanel(
@@ -1270,22 +1301,24 @@ fun QuarterlyAuditReportTab(
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
-                                    text = "${String.format(Locale.US, "%.1f%%", div.quarterPct)}",
+                                    text = "${div.completedCount}/${div.taskCount} ተጠናቅቀዋል",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = LightPrimaryGreen
                                 )
                             }
                             QuarterlyMetricRow(
-                                label = "የ${selectedQuarter.shortLabel} ክንውን / ዒላማ (${div.taskCount} ተግባራት)",
-                                value = "${String.format(Locale.US, "%.1f", div.quarterDoneTotal)} / ${String.format(Locale.US, "%.1f", div.quarterTargetTotal)}"
+                                label = "በ${selectedQuarter.shortLabel} የተሠሩ ተግባራት",
+                                value = "${div.quarterActiveCount} / ${div.taskCount}"
                             )
                             QuarterlyMetricRow(
-                                label = "ዓመታዊ ድምር (YTD)",
-                                value = "${String.format(Locale.US, "%.1f", div.ytdDoneTotal)} / ${String.format(Locale.US, "%.1f", div.annualTargetTotal)}"
+                                label = "በሂደት ላይ ያሉ",
+                                value = "${div.inProgressCount} ተግባራት"
                             )
                             LinearProgressIndicator(
-                                progress = { (div.quarterPct / 100.0).toFloat().coerceIn(0f, 1f) },
+                                progress = {
+                                    (div.completedCount.toFloat() / div.taskCount.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                                },
                                 color = LightPrimaryGreen,
                                 trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
                                 modifier = Modifier
@@ -1363,14 +1396,14 @@ fun QuarterlyAuditReportTab(
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = String.format(Locale.US, "%.1f%%", task.quarterPct),
+                                        text = planStatusLabelAmharic(task.status),
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = LightPrimaryGreen
                                     )
                                 }
                                 Text(
-                                    text = "${task.divisionTitle} • የ${selectedQuarter.shortLabel} ክንውን፡ ${String.format(Locale.US, "%.1f", task.quarterDone)} / ${String.format(Locale.US, "%.1f", task.quarterTarget)} (${task.kpiMetric.ifBlank { "መለኪያ" }})",
+                                    text = "${task.divisionTitle} • መለኪያ፡ ${task.kpiMetric.ifBlank { "መደበኛ" }}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1399,7 +1432,7 @@ fun QuarterlyAuditReportTab(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    QuarterlyMiniKpi("አማካይ አፈጻጸም", String.format(Locale.US, "%.1f%%", analysis.monthlyAvgProgressPct), LightPrimaryGreen, Modifier.weight(1f))
+                    QuarterlyMiniKpi("የቀረቡ ዕቅዶች", "${analysis.monthlyPlansInQuarter.size}", LightPrimaryGreen, Modifier.weight(1f))
                     QuarterlyMiniKpi("የተገመገሙ/ያለቁ", "${analysis.monthlyCompletedOrReviewed}/${analysis.monthlyPlansInQuarter.size}", HeritageGoldDark, Modifier.weight(1f))
                     QuarterlyMiniKpi("የታቀደ በጀት", MediaAndExportUtils.formatBirr(analysis.monthlyPlannedBudgetTotal), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
                 }
@@ -1433,7 +1466,7 @@ fun QuarterlyAuditReportTab(
                             )
                         }
                         Text(
-                            text = if (dep.monthlyPlansInQuarter > 0) "${String.format(Locale.US, "%.0f%%", dep.avgMonthlyProgressPct)}" else "አልገባም",
+                            text = if (dep.monthlyPlansInQuarter > 0) "ቀርቧል (${dep.monthlyPlansInQuarter})" else "አልገባም",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = if (dep.monthlyPlansInQuarter > 0) LightPrimaryGreen else AlertCrimson
@@ -1608,8 +1641,8 @@ fun QuarterlyAuditReportTab(
                         value = MediaAndExportUtils.formatBirr(analysis.ytdExpense)
                     )
                     QuarterlyMetricRow(
-                        label = "የጠ/ጉ በጀት አጠቃቀም",
-                        value = "${String.format(Locale.US, "%.1f%%", analysis.gaBudgetUtilizationPct)} (ከ${MediaAndExportUtils.formatBirr(analysis.gaApprovedBudget)})"
+                        label = "የጸደቀ የጠ/ጉ በጀት",
+                        value = MediaAndExportUtils.formatBirr(analysis.gaApprovedBudget)
                     )
                 }
 

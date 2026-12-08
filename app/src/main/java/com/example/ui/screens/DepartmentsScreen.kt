@@ -134,10 +134,21 @@ fun DepartmentsScreen(
                                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                             }
+                            val secMonthlyCount = monthlyPlans.count {
+                                it.departmentId == secretariatOffice.id || it.departmentName == secretariatOffice.amharicName
+                            }
+                            val secAnnualCount = annualDocuments.count {
+                                it.departmentId == secretariatOffice.id || it.departmentName == secretariatOffice.amharicName
+                            }
+                            val secPillLabel = when {
+                                secMonthlyCount > 0 -> "ወርሐዊ ዕቅድ ($secMonthlyCount)"
+                                secAnnualCount > 0 -> "ዓመታዊ ሰነድ ($secAnnualCount)"
+                                else -> "በዝግጅት ላይ"
+                            }
                             StatusPill(
-                                text = "${secretariatOffice.executionPercent.toInt()}%",
-                                containerColor = if (secretariatOffice.executionPercent >= 70) ComplianceEmerald.copy(alpha = 0.2f) else HeritageGold.copy(alpha = 0.2f),
-                                contentColor = if (secretariatOffice.executionPercent >= 70) ComplianceEmerald else HeritageGold
+                                text = secPillLabel,
+                                containerColor = if (secMonthlyCount > 0 || secAnnualCount > 0) ComplianceEmerald.copy(alpha = 0.2f) else HeritageGold.copy(alpha = 0.2f),
+                                contentColor = if (secMonthlyCount > 0 || secAnnualCount > 0) ComplianceEmerald else HeritageGold
                             )
                         }
                         Spacer(modifier = Modifier.height(8.dp))
@@ -385,12 +396,7 @@ private fun DepartmentDetailWorkspace(
     val showBudgetInfo = !isVisitor && profile.role != UserRoles.AUDITOR
 
     val windowStatus = remember(settings) {
-        EthiopianCalendarUtils.monthlyPlanWindowStatus(
-            windowEnabled = settings.monthlyPlanWindowEnabled,
-            startDay = settings.monthlyPlanWindowStartDay.toInt(),
-            endDay = settings.monthlyPlanWindowEndDay.toInt(),
-            forceClosed = settings.monthlyPlanForceClosed
-        )
+        EthiopianCalendarUtils.monthlyPlanWindowStatus(settings)
     }
     val canFillMonthlyPlan = canManage || (isSiraAsfetsami && windowStatus.isOpen)
 
@@ -410,9 +416,9 @@ private fun DepartmentDetailWorkspace(
     if (showMonthlyPlanForm || editingMonthlyPlan != null) {
         val currentEdit = editingMonthlyPlan
         OfficialMonthlyActionPlanFormScreen(
-            profile = profile,
-            settings = settings,
             departments = allDepartments.ifEmpty { listOf(dept) },
+            settings = settings,
+            defaultReviewerName = profile.displayName.ifBlank { settings.leaderNamePlaceholder },
             existingPlan = currentEdit,
             preselectedDepartment = dept,
             preselectedMonth = currentEdit?.monthAmharic?.ifBlank { EthiopianCalendarUtils.currentMonthAmharic() }
@@ -597,17 +603,26 @@ private fun DepartmentDetailWorkspace(
                         }
                     } else {
                         items(deptTasks, key = { it.id }) { task ->
+                            val statusText = planStatusLabelAmharic(task.status)
                             PortalCard {
                                 Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                                     Text("[${task.taskCode}] ${task.titleAmharic}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                                     StatusPill(
-                                        text = "${(task.completionRatio * 100).toInt()}%",
+                                        text = statusText,
                                         containerColor = MaterialTheme.colorScheme.primaryContainer,
                                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
-                                Text("መለኪያ: ${task.kpiMetric} • ዒላማ: ${task.targetCount} • የተከናወነ: ${task.totalDone}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                val detailLine = buildString {
+                                    if (task.kpiMetric.isNotBlank()) append("መለኪያ፡ ${task.kpiMetric}")
+                                    if (task.notes.isNotBlank()) {
+                                        if (isNotEmpty()) append(" • ")
+                                        append(task.notes)
+                                    }
+                                    if (isEmpty()) append("ሁኔታ፡ $statusText")
+                                }
+                                Text(detailLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -692,7 +707,7 @@ private fun DepartmentDetailWorkspace(
                                     Spacer(modifier = Modifier.height(4.dp))
                                     parsedRows.take(3).forEachIndexed { idx, row ->
                                         Text(
-                                            text = "${idx + 1}. ${row.activity} — ${row.status.ifBlank { "በሂደት ላይ" }}",
+                                            text = "${idx + 1}. ${row.activity} — ${row.statusRemarks.ifBlank { row.timeframe.ifBlank { "በሂደት ላይ" } }}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,

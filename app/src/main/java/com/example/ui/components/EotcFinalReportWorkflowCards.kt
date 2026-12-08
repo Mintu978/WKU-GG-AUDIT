@@ -67,9 +67,9 @@ fun DepartmentAlignmentMatrixTable(
                     PlanAlignmentLevel.CRITICAL_GAP -> AlertCrimson
                 }
                 val monthlyText = if (rel.monthlyPlans.isNotEmpty()) {
-                    "${rel.monthlyPlans.size} (${String.format(Locale.US, "%.0f", rel.avgMonthlyProgressPercent)}%)"
+                    "${rel.monthlyPlans.size} ዕቅድ"
                 } else {
-                    "0 (${String.format(Locale.US, "%.0f", rel.department.executionPercent)}%)"
+                    "አልቀረበም"
                 }
                 val inspText = if (rel.inspections.isNotEmpty()) {
                     "${rel.inspections.size} (ስጋት ${rel.highRiskInspectionCount})"
@@ -160,16 +160,16 @@ fun DepartmentWorkflowDetailBlock(
                 if (relation.monthlyPlans.isNotEmpty()) {
                     HorizontalDivider(color = AuditSapphire.copy(alpha = 0.2f))
                     Text(
-                        text = "ወርሃዊ የድርጊት ዕቅዶች (${relation.monthlyPlans.size} • አማካይ ክንውን ${String.format(Locale.US, "%.0f", relation.avgMonthlyProgressPercent)}%)፡",
+                        text = "ወርሃዊ የድርጊት ዕቅዶች (${relation.monthlyPlans.size})፡",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = AuditSapphire
                     )
                     relation.monthlyPlans.forEach { mp ->
-                        val progColor = when {
-                            mp.actualProgressPercent >= 75.0 -> ComplianceEmerald
-                            mp.actualProgressPercent >= 50.0 -> HeritageGold
-                            else -> AlertCrimson
+                        val progColor = when (mp.status) {
+                            "completed" -> ComplianceEmerald
+                            "reviewed", "submitted" -> AuditSapphire
+                            else -> HeritageGold
                         }
                         Row(
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -211,7 +211,7 @@ fun DepartmentWorkflowDetailBlock(
                             }
                             Spacer(modifier = Modifier.width(6.dp))
                             StatusPill(
-                                text = "${String.format(Locale.US, "%.0f", mp.actualProgressPercent)}%",
+                                text = planStatusLabelAmharic(mp.status),
                                 containerColor = progColor.copy(alpha = 0.16f),
                                 contentColor = progColor
                             )

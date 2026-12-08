@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -62,36 +64,76 @@ fun BreadMerchantDubeSheetTab(
     onSaveMerchantSheet: (BreadMerchantSheet, (String) -> Unit) -> Unit,
     onDeleteMerchantSheet: (sheetId: String) -> Unit
 ) {
-    val context = LocalContext.current
     val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
+    val state = rememberBreadMerchantDubeState(
+        merchantLogs = merchantLogs,
+        merchantSheets = merchantSheets,
+        listState = listState
+    )
 
-    val distinctDates = remember(merchantLogs) {
-        merchantLogs.map { it.reportDate.trim() }.filter { it.isNotBlank() }.distinct().sorted()
+    LazyColumn(
+        state = listState,
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        breadMerchantDubeItems(
+            state = state,
+            settings = settings,
+            currentUserName = currentUserName,
+            canFillAndEdit = canFillAndEdit,
+            isOwner = isOwner,
+            merchantLogs = merchantLogs,
+            merchantSheets = merchantSheets,
+            onSettleMerchantDube = onSettleMerchantDube,
+            onSaveMerchantSheet = onSaveMerchantSheet
+        )
     }
 
-    // Active multi-day working sheet state (persisted to Firestore via `bread_merchant_sheets`)
-    var initializedFromCloud by remember { mutableStateOf(false) }
-    val defaultDayTwo = remember { com.example.utils.EthiopianCalendarUtils.todayFormatted() }
-    val defaultDayOne = remember {
-        com.example.utils.EthiopianCalendarUtils.fromMillis(
-            System.currentTimeMillis() - 86_400_000L
-        ).formatted()
-    }
-    var activeSheetId by remember { mutableStateOf("") }
-    var sheetTitle by remember { mutableStateOf("") }
-    var dateOne by remember { mutableStateOf(defaultDayOne) }
-    var dateTwo by remember { mutableStateOf(defaultDayTwo) }
-    var sheetNotes by remember { mutableStateOf("") }
+    BreadMerchantDubeDialogs(
+        state = state,
+        isOwner = isOwner,
+        dailyReports = dailyReports,
+        onAddMerchantLog = onAddMerchantLog,
+        onUpdateMerchantLog = onUpdateMerchantLog,
+        onDeleteMerchantLog = onDeleteMerchantLog,
+        onSettleMerchantDube = onSettleMerchantDube,
+        onDeleteMerchantSheet = onDeleteMerchantSheet
+    )
+}
 
-    var d1SoldBreadOverride by remember { mutableStateOf<String?>(null) }
-    var d2SoldBreadOverride by remember { mutableStateOf<String?>(null) }
-    var d1SoldBirrOverride by remember { mutableStateOf<String?>(null) }
-    var d2SoldBirrOverride by remember { mutableStateOf<String?>(null) }
-    var d1RemainingOverride by remember { mutableStateOf<String?>(null) }
-    var d2RemainingOverride by remember { mutableStateOf<String?>(null) }
-    var d1NetIncomeOverride by remember { mutableStateOf<String?>(null) }
-    var d2NetIncomeOverride by remember { mutableStateOf<String?>(null) }
+@Stable
+class BreadMerchantDubeState(
+    val context: android.content.Context,
+    val scope: kotlinx.coroutines.CoroutineScope,
+    val listState: LazyListState,
+    val defaultDayOne: String,
+    val defaultDayTwo: String
+) {
+    var activeSheetId by mutableStateOf("")
+    var sheetTitle by mutableStateOf("")
+    var dateOne by mutableStateOf(defaultDayOne)
+    var dateTwo by mutableStateOf(defaultDayTwo)
+    var sheetNotes by mutableStateOf("")
+
+    var d1SoldBreadOverride by mutableStateOf<String?>(null)
+    var d2SoldBreadOverride by mutableStateOf<String?>(null)
+    var d1SoldBirrOverride by mutableStateOf<String?>(null)
+    var d2SoldBirrOverride by mutableStateOf<String?>(null)
+    var d1RemainingOverride by mutableStateOf<String?>(null)
+    var d2RemainingOverride by mutableStateOf<String?>(null)
+    var d1NetIncomeOverride by mutableStateOf<String?>(null)
+    var d2NetIncomeOverride by mutableStateOf<String?>(null)
+
+    var showAll36Rows by mutableStateOf(false)
+    var showAddDialog by mutableStateOf(false)
+    var editingMerchantLog by mutableStateOf<BreadMerchantLog?>(null)
+    var deletingMerchantLog by mutableStateOf<BreadMerchantLog?>(null)
+    var deletingSheet by mutableStateOf<BreadMerchantSheet?>(null)
+    var dialogPresetDate by mutableStateOf("")
+    var dialogPresetMerchant by mutableStateOf("")
+    var dialogPresetGrade by mutableStateOf("ደረጃ 1")
+    var settleTarget by mutableStateOf<BreadMerchantLog?>(null)
 
     fun loadSavedSheet(sheet: BreadMerchantSheet, scrollToEditor: Boolean = false) {
         activeSheetId = sheet.id
@@ -110,67 +152,95 @@ fun BreadMerchantDubeSheetTab(
         if (scrollToEditor) {
             Toast.makeText(
                 context,
-                "\"${sheet.sheetTitle.ifBlank { "${sheet.dateOne} – ${sheet.dateTwo}" }}\" ከላይ ለማስተካከል ተከፍቷል",
+                "\"${sheet.sheetTitle.ifBlank { "${sheet.dateOne} – ${sheet.dateTwo}" }}\" ለማስተካከል ተከፍቷል",
                 Toast.LENGTH_SHORT
             ).show()
             scope.launch { listState.animateScrollToItem(0) }
         }
     }
+}
 
-    // Load the most recently saved multi-day sheet once when cloud data arrives so work resumes seamlessly
+@Composable
+fun rememberBreadMerchantDubeState(
+    merchantLogs: List<BreadMerchantLog>,
+    merchantSheets: List<BreadMerchantSheet>,
+    listState: LazyListState
+): BreadMerchantDubeState {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val defaultDayTwo = remember { com.example.utils.EthiopianCalendarUtils.todayFormatted() }
+    val defaultDayOne = remember {
+        com.example.utils.EthiopianCalendarUtils.fromMillis(
+            System.currentTimeMillis() - 86_400_000L
+        ).formatted()
+    }
+    val state = remember(listState) {
+        BreadMerchantDubeState(
+            context = context,
+            scope = scope,
+            listState = listState,
+            defaultDayOne = defaultDayOne,
+            defaultDayTwo = defaultDayTwo
+        )
+    }
+
+    val distinctDates = remember(merchantLogs) {
+        merchantLogs.map { it.reportDate.trim() }.filter { it.isNotBlank() }.distinct().sorted()
+    }
+    var initializedFromCloud by remember { mutableStateOf(false) }
     LaunchedEffect(merchantSheets, distinctDates) {
         if (!initializedFromCloud) {
             val latestSheet = merchantSheets.firstOrNull()
             if (latestSheet != null) {
-                loadSavedSheet(latestSheet)
+                state.loadSavedSheet(latestSheet)
                 initializedFromCloud = true
             } else if (distinctDates.isNotEmpty()) {
                 val recentTwo = distinctDates.takeLast(2)
-                dateOne = recentTwo.getOrNull(0) ?: defaultDayOne
-                dateTwo = recentTwo.getOrNull(1) ?: dateOne
+                state.dateOne = recentTwo.getOrNull(0) ?: defaultDayOne
+                state.dateTwo = recentTwo.getOrNull(1) ?: state.dateOne
                 initializedFromCloud = true
             }
         }
     }
+    return state
+}
 
-    var showAll36Rows by remember { mutableStateOf(false) }
-    var showAddDialog by remember { mutableStateOf(false) }
-    var editingMerchantLog by remember { mutableStateOf<BreadMerchantLog?>(null) }
-    var deletingMerchantLog by remember { mutableStateOf<BreadMerchantLog?>(null) }
-    var deletingSheet by remember { mutableStateOf<BreadMerchantSheet?>(null) }
-    var dialogPresetDate by remember { mutableStateOf("") }
-    var dialogPresetMerchant by remember { mutableStateOf("") }
-    var dialogPresetGrade by remember { mutableStateOf("ደረጃ 1") }
-    var settleTarget by remember { mutableStateOf<BreadMerchantLog?>(null) }
+fun LazyListScope.breadMerchantDubeItems(
+    state: BreadMerchantDubeState,
+    settings: SystemSettings,
+    currentUserName: String,
+    canFillAndEdit: Boolean,
+    isOwner: Boolean,
+    merchantLogs: List<BreadMerchantLog>,
+    merchantSheets: List<BreadMerchantSheet>,
+    onSettleMerchantDube: (logId: String, collected: Double) -> Unit,
+    onSaveMerchantSheet: (BreadMerchantSheet, (String) -> Unit) -> Unit,
+    syncDateButtonLabel: String? = null,
+    onSyncWithDailyDate: (() -> String)? = null
+) {
+    val context = state.context
+    val distinctDates = merchantLogs.map { it.reportDate.trim() }.filter { it.isNotBlank() }.distinct().sorted()
+    val dateOne = state.dateOne
+    val dateTwo = state.dateTwo
+    val day1Logs = merchantLogs.filter { it.reportDate.trim() == dateOne.trim() }
+    val day2Logs = merchantLogs.filter { it.reportDate.trim() == dateTwo.trim() && dateTwo.trim() != dateOne.trim() }
 
-    // Group merchants cleanly across Day 1 and Day 2
-    val day1Logs = remember(merchantLogs, dateOne) {
-        merchantLogs.filter { it.reportDate.trim() == dateOne.trim() }
-    }
-    val day2Logs = remember(merchantLogs, dateTwo, dateOne) {
-        merchantLogs.filter { it.reportDate.trim() == dateTwo.trim() && dateTwo.trim() != dateOne.trim() }
-    }
+    val merchantRows = (day1Logs + day2Logs)
+        .groupBy { it.merchantName.trim() to it.grade.trim() }
+        .entries
+        .map { (key, logs) ->
+            val d1 = logs.firstOrNull { it.reportDate.trim() == dateOne.trim() }
+            val d2 = logs.firstOrNull { it.reportDate.trim() == dateTwo.trim() && dateTwo.trim() != dateOne.trim() }
+            MerchantDualRow(
+                merchantName = key.first,
+                grade = key.second,
+                day1 = d1,
+                day2 = d2
+            )
+        }
 
-    // Build ordered merchant roster combining Day 1 & Day 2 entries
-    val merchantRows = remember(day1Logs, day2Logs, dateOne, dateTwo) {
-        (day1Logs + day2Logs)
-            .groupBy { it.merchantName.trim() to it.grade.trim() }
-            .entries
-            .map { (key, logs) ->
-                val d1 = logs.firstOrNull { it.reportDate.trim() == dateOne.trim() }
-                val d2 = logs.firstOrNull { it.reportDate.trim() == dateTwo.trim() && dateTwo.trim() != dateOne.trim() }
-                MerchantDualRow(
-                    merchantName = key.first,
-                    grade = key.second,
-                    day1 = d1,
-                    day2 = d2
-                )
-            }
-    }
+    val totalDisplayRows = if (state.showAll36Rows) maxOf(36, merchantRows.size) else maxOf(10, merchantRows.size)
 
-    val totalDisplayRows = if (showAll36Rows) maxOf(36, merchantRows.size) else maxOf(10, merchantRows.size)
-
-    // Summary Rows 37–40 live auto-calculations + persistent editable overrides
     val autoD1SoldBread = day1Logs.sumOf { it.breadCount }
     val autoD1SoldBirr = day1Logs.sumOf { it.breadBirr }
     val autoD1RemainingBirr = day1Logs.sumOf { if (it.settled) 0.0 else it.unpaidCreditToday }
@@ -181,345 +251,343 @@ fun BreadMerchantDubeSheetTab(
     val autoD2RemainingBirr = day2Logs.sumOf { if (it.settled) 0.0 else it.unpaidCreditToday }
     val autoD2NetIncomeBirr = (autoD2SoldBirr - autoD2RemainingBirr).coerceAtLeast(0.0) + day2Logs.sumOf { it.yesterdayCreditCollected }
 
-    val d1SoldBread = d1SoldBreadOverride?.toLongOrNull() ?: autoD1SoldBread
-    val d1SoldBirr = d1SoldBirrOverride?.toDoubleOrNull() ?: autoD1SoldBirr
-    val d1RemainingBirr = d1RemainingOverride?.toDoubleOrNull() ?: autoD1RemainingBirr
-    val d1NetIncomeBirr = d1NetIncomeOverride?.toDoubleOrNull() ?: autoD1NetIncomeBirr
+    val d1SoldBread = state.d1SoldBreadOverride?.toLongOrNull() ?: autoD1SoldBread
+    val d1SoldBirr = state.d1SoldBirrOverride?.toDoubleOrNull() ?: autoD1SoldBirr
+    val d1RemainingBirr = state.d1RemainingOverride?.toDoubleOrNull() ?: autoD1RemainingBirr
+    val d1NetIncomeBirr = state.d1NetIncomeOverride?.toDoubleOrNull() ?: autoD1NetIncomeBirr
 
-    val d2SoldBread = d2SoldBreadOverride?.toLongOrNull() ?: autoD2SoldBread
-    val d2SoldBirr = d2SoldBirrOverride?.toDoubleOrNull() ?: autoD2SoldBirr
-    val d2RemainingBirr = d2RemainingOverride?.toDoubleOrNull() ?: autoD2RemainingBirr
-    val d2NetIncomeBirr = d2NetIncomeOverride?.toDoubleOrNull() ?: autoD2NetIncomeBirr
+    val d2SoldBread = state.d2SoldBreadOverride?.toLongOrNull() ?: autoD2SoldBread
+    val d2SoldBirr = state.d2SoldBirrOverride?.toDoubleOrNull() ?: autoD2SoldBirr
+    val d2RemainingBirr = state.d2RemainingOverride?.toDoubleOrNull() ?: autoD2RemainingBirr
+    val d2NetIncomeBirr = state.d2NetIncomeOverride?.toDoubleOrNull() ?: autoD2NetIncomeBirr
 
-    val d1SoldBreadText = d1SoldBreadOverride ?: if (autoD1SoldBread > 0L) autoD1SoldBread.toString() else ""
-    val d2SoldBreadText = d2SoldBreadOverride ?: if (autoD2SoldBread > 0L) autoD2SoldBread.toString() else ""
-    val d1SoldBirrText = d1SoldBirrOverride ?: if (autoD1SoldBirr > 0.0) formatPriceNumber(autoD1SoldBirr) else ""
-    val d2SoldBirrText = d2SoldBirrOverride ?: if (autoD2SoldBirr > 0.0) formatPriceNumber(autoD2SoldBirr) else ""
-    val d1RemainingText = d1RemainingOverride ?: if (autoD1RemainingBirr > 0.0) formatPriceNumber(autoD1RemainingBirr) else ""
-    val d2RemainingText = d2RemainingOverride ?: if (autoD2RemainingBirr > 0.0) formatPriceNumber(autoD2RemainingBirr) else ""
-    val d1NetIncomeText = d1NetIncomeOverride ?: if (autoD1NetIncomeBirr > 0.0) formatPriceNumber(autoD1NetIncomeBirr) else ""
-    val d2NetIncomeText = d2NetIncomeOverride ?: if (autoD2NetIncomeBirr > 0.0) formatPriceNumber(autoD2NetIncomeBirr) else ""
+    val d1SoldBreadText = state.d1SoldBreadOverride ?: if (autoD1SoldBread > 0L) autoD1SoldBread.toString() else ""
+    val d2SoldBreadText = state.d2SoldBreadOverride ?: if (autoD2SoldBread > 0L) autoD2SoldBread.toString() else ""
+    val d1SoldBirrText = state.d1SoldBirrOverride ?: if (autoD1SoldBirr > 0.0) formatPriceNumber(autoD1SoldBirr) else ""
+    val d2SoldBirrText = state.d2SoldBirrOverride ?: if (autoD2SoldBirr > 0.0) formatPriceNumber(autoD2SoldBirr) else ""
+    val d1RemainingText = state.d1RemainingOverride ?: if (autoD1RemainingBirr > 0.0) formatPriceNumber(autoD1RemainingBirr) else ""
+    val d2RemainingText = state.d2RemainingOverride ?: if (autoD2RemainingBirr > 0.0) formatPriceNumber(autoD2RemainingBirr) else ""
+    val d1NetIncomeText = state.d1NetIncomeOverride ?: if (autoD1NetIncomeBirr > 0.0) formatPriceNumber(autoD1NetIncomeBirr) else ""
+    val d2NetIncomeText = state.d2NetIncomeOverride ?: if (autoD2NetIncomeBirr > 0.0) formatPriceNumber(autoD2NetIncomeBirr) else ""
 
-    val activeCloudSheet = remember(merchantSheets, activeSheetId) {
-        merchantSheets.firstOrNull { it.id == activeSheetId }
-    }
-    val hasUnsavedSheetChanges = remember(
-        activeCloudSheet, sheetTitle, dateOne, dateTwo, sheetNotes,
-        d1SoldBreadOverride, d2SoldBreadOverride, d1SoldBirrOverride, d2SoldBirrOverride,
-        d1RemainingOverride, d2RemainingOverride, d1NetIncomeOverride, d2NetIncomeOverride
-    ) {
-        if (activeCloudSheet == null) {
-            true
-        } else {
-            val effectiveTitle = sheetTitle.trim().ifBlank { "${dateOne.trim()} – ${dateTwo.trim()}" }
-            activeCloudSheet.sheetTitle != effectiveTitle ||
-                activeCloudSheet.dateOne != dateOne.trim() ||
-                activeCloudSheet.dateTwo != dateTwo.trim() ||
-                activeCloudSheet.notes != sheetNotes.trim() ||
-                activeCloudSheet.d1SoldBread != d1SoldBreadOverride.orEmpty().trim() ||
-                activeCloudSheet.d2SoldBread != d2SoldBreadOverride.orEmpty().trim() ||
-                activeCloudSheet.d1SoldBirr != d1SoldBirrOverride.orEmpty().trim() ||
-                activeCloudSheet.d2SoldBirr != d2SoldBirrOverride.orEmpty().trim() ||
-                activeCloudSheet.d1RemainingBirr != d1RemainingOverride.orEmpty().trim() ||
-                activeCloudSheet.d2RemainingBirr != d2RemainingOverride.orEmpty().trim() ||
-                activeCloudSheet.d1NetIncomeBirr != d1NetIncomeOverride.orEmpty().trim() ||
-                activeCloudSheet.d2NetIncomeBirr != d2NetIncomeOverride.orEmpty().trim()
-        }
+    val activeCloudSheet = merchantSheets.firstOrNull { it.id == state.activeSheetId }
+    val hasUnsavedSheetChanges = if (activeCloudSheet == null) {
+        true
+    } else {
+        val effectiveTitle = state.sheetTitle.trim().ifBlank { "${dateOne.trim()} – ${dateTwo.trim()}" }
+        activeCloudSheet.sheetTitle != effectiveTitle ||
+            activeCloudSheet.dateOne != dateOne.trim() ||
+            activeCloudSheet.dateTwo != dateTwo.trim() ||
+            activeCloudSheet.notes != state.sheetNotes.trim() ||
+            activeCloudSheet.d1SoldBread != state.d1SoldBreadOverride.orEmpty().trim() ||
+            activeCloudSheet.d2SoldBread != state.d2SoldBreadOverride.orEmpty().trim() ||
+            activeCloudSheet.d1SoldBirr != state.d1SoldBirrOverride.orEmpty().trim() ||
+            activeCloudSheet.d2SoldBirr != state.d2SoldBirrOverride.orEmpty().trim() ||
+            activeCloudSheet.d1RemainingBirr != state.d1RemainingOverride.orEmpty().trim() ||
+            activeCloudSheet.d2RemainingBirr != state.d2RemainingOverride.orEmpty().trim() ||
+            activeCloudSheet.d1NetIncomeBirr != state.d1NetIncomeOverride.orEmpty().trim() ||
+            activeCloudSheet.d2NetIncomeBirr != state.d2NetIncomeOverride.orEmpty().trim()
     }
 
     val unpaidAll = merchantLogs.filter { !it.settled && it.unpaidCreditToday > 0.0 }
-    val activeSheetLogs = remember(day1Logs, day2Logs) { (day1Logs + day2Logs) }
+    val activeSheetLogs = day1Logs + day2Logs
 
-    LazyColumn(
-        state = listState,
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxSize()
-    ) {
-        item {
-            OfficialBreadPaperCard(
-                fiscalYear = settings.fiscalYear,
-                documentTitle = "የነጋዴዎች ዳቦ እና ዱቤ መከታተያ ሠንጠረዥ (ባለ 2 ቀን ቅጽ)"
+    item {
+        OfficialBreadPaperCard(
+            fiscalYear = settings.fiscalYear,
+            documentTitle = "ክፍል 2፡ የነጋዴዎች ዳቦ እና ዱቤ መከታተያ ሠንጠረዥ"
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                // Multi-day Persistent Sheet Status Banner
-                Row(
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                Text(
+                    text = if (activeCloudSheet != null) {
+                        "የተቀመጠ ቅጽ: ${activeCloudSheet.sheetTitle}"
+                    } else {
+                        "የነጋዴ ዱቤ ክትትል (ቀን 1 እና ቀን 2)"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                StatusPill(
+                    text = if (activeCloudSheet != null && !hasUnsavedSheetChanges) "ተቀምጧል ✓" else "ለውጥ አስቀምጥ",
+                    containerColor = if (activeCloudSheet != null && !hasUnsavedSheetChanges) {
+                        ComplianceEmerald.copy(alpha = 0.2f)
+                    } else {
+                        HeritageGold.copy(alpha = 0.2f)
+                    },
+                    contentColor = if (activeCloudSheet != null && !hasUnsavedSheetChanges) {
+                        ComplianceEmerald
+                    } else {
+                        HeritageGold
+                    }
+                )
+            }
+
+            if (syncDateButtonLabel != null && onSyncWithDailyDate != null && canFillAndEdit) {
+                OutlinedButton(
+                    onClick = {
+                        val dailyDate = onSyncWithDailyDate().trim()
+                        if (dailyDate.isNotBlank()) {
+                            state.dateOne = dailyDate
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = if (activeCloudSheet != null) {
-                            "የተቀመጠ ቅጽ: ${activeCloudSheet.sheetTitle}"
-                        } else {
-                            "አዲስ ባለ 2 ቀን የነጋዴ ዱቤ ቅጽ"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    StatusPill(
-                        text = if (activeCloudSheet != null && !hasUnsavedSheetChanges) "ተቀምጧል ✓" else "ለውጥ አስቀምጥ",
-                        containerColor = if (activeCloudSheet != null && !hasUnsavedSheetChanges) {
-                            ComplianceEmerald.copy(alpha = 0.2f)
-                        } else {
-                            HeritageGold.copy(alpha = 0.2f)
-                        },
-                        contentColor = if (activeCloudSheet != null && !hasUnsavedSheetChanges) {
-                            ComplianceEmerald
-                        } else {
-                            HeritageGold
-                        }
-                    )
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(syncDateButtonLabel)
                 }
+            }
 
+            OutlinedTextField(
+                value = state.sheetTitle,
+                onValueChange = { state.sheetTitle = it },
+                enabled = canFillAndEdit,
+                label = { Text("የቅጹ መለያ ስም (ለምሳሌ 1ኛ ሳምንት ቀን 1–2)", fontSize = 11.sp) },
+                placeholder = { Text("${dateOne.trim()} – ${dateTwo.trim()}") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("form1_sheet_title_input")
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 OutlinedTextField(
-                    value = sheetTitle,
-                    onValueChange = { sheetTitle = it },
+                    value = dateOne,
+                    onValueChange = { state.dateOne = it },
                     enabled = canFillAndEdit,
-                    label = { Text("የቅጹ መለያ ስም (ለምሳሌ 1ኛ ሳምንት ቀን 1–2)", fontSize = 11.sp) },
-                    placeholder = { Text("${dateOne.trim()} – ${dateTwo.trim()}") },
+                    label = { Text("ቀን 1", fontSize = 11.sp) },
                     singleLine = true,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("form1_sheet_title_input")
+                        .weight(1f)
+                        .testTag("form1_date1_input")
+                )
+                OutlinedTextField(
+                    value = dateTwo,
+                    onValueChange = { state.dateTwo = it },
+                    enabled = canFillAndEdit,
+                    label = { Text("ቀን 2", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("form1_date2_input")
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            ) {
+                if (canFillAndEdit) {
+                    Button(
+                        onClick = {
+                            val effectiveTitle = state.sheetTitle.trim().ifBlank { "${dateOne.trim()} – ${dateTwo.trim()}" }
+                            val payload = BreadMerchantSheet(
+                                id = state.activeSheetId,
+                                sheetTitle = effectiveTitle,
+                                dateOne = dateOne.trim().ifBlank { "2019-06-01" },
+                                dateTwo = dateTwo.trim().ifBlank { "2019-06-02" },
+                                d1SoldBread = state.d1SoldBreadOverride.orEmpty().trim(),
+                                d2SoldBread = state.d2SoldBreadOverride.orEmpty().trim(),
+                                d1SoldBirr = state.d1SoldBirrOverride.orEmpty().trim(),
+                                d2SoldBirr = state.d2SoldBirrOverride.orEmpty().trim(),
+                                d1RemainingBirr = state.d1RemainingOverride.orEmpty().trim(),
+                                d2RemainingBirr = state.d2RemainingOverride.orEmpty().trim(),
+                                d1NetIncomeBirr = state.d1NetIncomeOverride.orEmpty().trim(),
+                                d2NetIncomeBirr = state.d2NetIncomeOverride.orEmpty().trim(),
+                                notes = state.sheetNotes.trim(),
+                                savedByName = currentUserName.ifBlank { "ኦዲተር" }
+                            )
+                            onSaveMerchantSheet(payload) { savedId ->
+                                state.activeSheetId = savedId
+                                state.sheetTitle = effectiveTitle
+                            }
+                        },
+                        enabled = dateOne.isNotBlank() && dateTwo.isNotBlank(),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("form1_save_sheet_btn")
+                    ) {
+                        Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (state.activeSheetId.isBlank()) "ቅጹን አስቀምጥ" else "ለውጥ አስቀምጥ")
+                    }
+
+                    FilledTonalButton(
+                        onClick = {
+                            state.editingMerchantLog = null
+                            state.dialogPresetDate = dateOne
+                            state.dialogPresetMerchant = ""
+                            state.dialogPresetGrade = "ደረጃ 1"
+                            state.showAddDialog = true
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("form1_add_merchant_btn")
+                    ) {
+                        Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("+ ነጋዴ መዝግብ")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            state.activeSheetId = ""
+                            state.sheetTitle = ""
+                            state.sheetNotes = ""
+                            state.d1SoldBreadOverride = null
+                            state.d2SoldBreadOverride = null
+                            state.d1SoldBirrOverride = null
+                            state.d2SoldBirrOverride = null
+                            state.d1RemainingOverride = null
+                            state.d2RemainingOverride = null
+                            state.d1NetIncomeOverride = null
+                            state.d2NetIncomeOverride = null
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("form1_new_sheet_btn")
+                    ) {
+                        Icon(Icons.Filled.AddCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("አዲስ ቅጽ")
+                    }
+
+                    if (isOwner && activeCloudSheet != null) {
+                        OutlinedButton(
+                            onClick = { state.deletingSheet = activeCloudSheet },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertCrimson),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("form1_delete_active_sheet_btn")
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = "ቅጹን ሰርዝ", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("ቅጹን ሰርዝ")
+                        }
+                    }
+                }
+
+                FilterChip(
+                    selected = state.showAll36Rows,
+                    onClick = { state.showAll36Rows = !state.showAll36Rows },
+                    label = { Text(if (state.showAll36Rows) "36 ረድፎች ✓" else "ሙሉ 36 ረድፍ") },
+                    modifier = Modifier.testTag("form1_toggle_36_rows")
                 )
 
-                // Editable Day 1 & Day 2 Date selectors matching the two `ቀን _____` headers
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    OutlinedTextField(
-                        value = dateOne,
-                        onValueChange = { dateOne = it },
-                        enabled = canFillAndEdit,
-                        label = { Text("ቀን 1", fontSize = 11.sp) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("form1_date1_input")
-                    )
-                    OutlinedTextField(
-                        value = dateTwo,
-                        onValueChange = { dateTwo = it },
-                        enabled = canFillAndEdit,
-                        label = { Text("ቀን 2", fontSize = 11.sp) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("form1_date2_input")
+                val buildMerchantSections = {
+                    listOf(
+                        "የነጋዴዎች ዳቦና ዱቤ ዝርዝር (ቀን 1፡ $dateOne | ቀን 2፡ $dateTwo)" to (
+                            listOf("ተ.ቁ | የነጋዴ ስም | ደረጃ | ቀን 1 ብዛት | ቀን 1 ብር | ቀን 1 ዱቤ | ቀን 2 ብዛት | ቀን 2 ብር | ቀን 2 ዱቤ") +
+                                merchantRows.mapIndexed { i, r ->
+                                    "${i + 1} | ${r.merchantName} | ${r.grade.ifBlank { "—" }} | ${r.day1?.breadCount ?: 0} | ${r.day1?.breadBirr ?: 0.0} | ${r.day1?.unpaidCreditToday ?: 0.0} | ${r.day2?.breadCount ?: 0} | ${r.day2?.breadBirr ?: 0.0} | ${r.day2?.unpaidCreditToday ?: 0.0}"
+                                }
+                            ),
+                        "ማጠቃለያ ረድፎች" to listOf(
+                            "የተሸጠ ዳቦ — ቀን 1፡ $d1SoldBread | ቀን 2፡ $d2SoldBread",
+                            "ጠቅላላ የተሸጠ ዳቦ በብር — ቀን 1፡ ${MediaAndExportUtils.formatBirr(d1SoldBirr)} | ቀን 2፡ ${MediaAndExportUtils.formatBirr(d2SoldBirr)}",
+                            "ጠቅላላ ቀሪ በብር — ቀን 1፡ ${MediaAndExportUtils.formatBirr(d1RemainingBirr)} | ቀን 2፡ ${MediaAndExportUtils.formatBirr(d2RemainingBirr)}",
+                            "ጠቅላላ ገቢ ብር — ቀን 1፡ ${MediaAndExportUtils.formatBirr(d1NetIncomeBirr)} | ቀን 2፡ ${MediaAndExportUtils.formatBirr(d2NetIncomeBirr)}"
+                        )
                     )
                 }
 
-                // Action Row: Save Sheet (Auditor/Admin/Owner), Add Merchant, New Sheet, Toggle 36 rows, Export PDF/CSV
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
+                OutlinedButton(
+                    onClick = {
+                        MediaAndExportUtils.exportTextSectionsAsPdf(
+                            context = context,
+                            fileName = "WKU_Bread_Merchants_${dateOne.replace("/", "-")}",
+                            reportTitle = "$OFFICIAL_BREAD_HEADER_PREFIX | ${settings.fiscalYear}",
+                            fiscalYear = settings.fiscalYear,
+                            leaderTitle = settings.leaderTitle,
+                            leaderName = settings.leaderNamePlaceholder,
+                            sections = buildMerchantSections()
+                        )
+                    },
+                    modifier = Modifier.testTag("form1_export_pdf_btn")
                 ) {
-                    if (canFillAndEdit) {
-                        Button(
-                            onClick = {
-                                val effectiveTitle = sheetTitle.trim().ifBlank { "${dateOne.trim()} – ${dateTwo.trim()}" }
-                                val payload = BreadMerchantSheet(
-                                    id = activeSheetId,
-                                    sheetTitle = effectiveTitle,
-                                    dateOne = dateOne.trim().ifBlank { "2019-06-01" },
-                                    dateTwo = dateTwo.trim().ifBlank { "2019-06-02" },
-                                    d1SoldBread = d1SoldBreadOverride.orEmpty().trim(),
-                                    d2SoldBread = d2SoldBreadOverride.orEmpty().trim(),
-                                    d1SoldBirr = d1SoldBirrOverride.orEmpty().trim(),
-                                    d2SoldBirr = d2SoldBirrOverride.orEmpty().trim(),
-                                    d1RemainingBirr = d1RemainingOverride.orEmpty().trim(),
-                                    d2RemainingBirr = d2RemainingOverride.orEmpty().trim(),
-                                    d1NetIncomeBirr = d1NetIncomeOverride.orEmpty().trim(),
-                                    d2NetIncomeBirr = d2NetIncomeOverride.orEmpty().trim(),
-                                    notes = sheetNotes.trim(),
-                                    savedByName = currentUserName.ifBlank { "ኦዲተር" }
+                    Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("ፒዲኤፍ")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        MediaAndExportUtils.exportTextSectionsAsDocx(
+                            context = context,
+                            fileName = "WKU_Bread_Merchants_${dateOne.replace("/", "-")}",
+                            reportTitle = "$OFFICIAL_BREAD_HEADER_PREFIX | ${settings.fiscalYear}",
+                            fiscalYear = settings.fiscalYear,
+                            leaderTitle = settings.leaderTitle,
+                            leaderName = settings.leaderNamePlaceholder,
+                            sections = buildMerchantSections()
+                        )
+                    },
+                    modifier = Modifier.testTag("form1_export_docx_btn")
+                ) {
+                    Icon(Icons.Filled.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("ወርድ")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        MediaAndExportUtils.exportCsvAndShare(
+                            context = context,
+                            fileName = "WKU_Bread_Merchants_Dube",
+                            headers = listOf("ተ.ቁ", "የነጋዴ ስም", "ደረጃ", "ቀን", "የዳቦ ብዛት", "የዳቦ ብር", "የዛሬ ዱቤ", "የትላንት ዱቤ ገቢ", "ተከፍሏል"),
+                            rows = merchantLogs.mapIndexed { idx, m ->
+                                listOf(
+                                    (idx + 1).toString(),
+                                    m.merchantName,
+                                    m.grade,
+                                    m.reportDate,
+                                    m.breadCount.toString(),
+                                    m.breadBirr.toString(),
+                                    m.unpaidCreditToday.toString(),
+                                    m.yesterdayCreditCollected.toString(),
+                                    if (m.settled) "አዎ" else "አይ"
                                 )
-                                onSaveMerchantSheet(payload) { savedId ->
-                                    activeSheetId = savedId
-                                    sheetTitle = effectiveTitle
-                                }
                             },
-                            enabled = dateOne.isNotBlank() && dateTwo.isNotBlank(),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("form1_save_sheet_btn")
-                        ) {
-                            Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (activeSheetId.isBlank()) "ቅጹን አስቀምጥ" else "ለውጥ አስቀምጥ")
-                        }
-
-                        FilledTonalButton(
-                            onClick = {
-                                editingMerchantLog = null
-                                dialogPresetDate = dateOne
-                                dialogPresetMerchant = ""
-                                dialogPresetGrade = "ደረጃ 1"
-                                showAddDialog = true
-                            },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("form1_add_merchant_btn")
-                        ) {
-                            Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("+ ነጋዴ መዝግብ")
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                activeSheetId = ""
-                                sheetTitle = ""
-                                sheetNotes = ""
-                                d1SoldBreadOverride = null
-                                d2SoldBreadOverride = null
-                                d1SoldBirrOverride = null
-                                d2SoldBirrOverride = null
-                                d1RemainingOverride = null
-                                d2RemainingOverride = null
-                                d1NetIncomeOverride = null
-                                d2NetIncomeOverride = null
-                            },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("form1_new_sheet_btn")
-                        ) {
-                            Icon(Icons.Filled.AddCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("አዲስ ቅጽ")
-                        }
-
-                        if (isOwner && activeCloudSheet != null) {
-                            OutlinedButton(
-                                onClick = { deletingSheet = activeCloudSheet },
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertCrimson),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("form1_delete_active_sheet_btn")
-                            ) {
-                                Icon(Icons.Filled.Delete, contentDescription = "ቅጹን ሰርዝ", modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("ቅጹን ሰርዝ")
-                            }
-                        }
-                    }
-
-                    FilterChip(
-                        selected = showAll36Rows,
-                        onClick = { showAll36Rows = !showAll36Rows },
-                        label = { Text(if (showAll36Rows) "36 ረድፎች ✓" else "ሙሉ 36 ረድፍ") },
-                        modifier = Modifier.testTag("form1_toggle_36_rows")
-                    )
-
-                    val buildMerchantSections = {
-                        listOf(
-                            "የነጋዴዎች ዳቦና ዱቤ ዝርዝር (ቀን 1፡ $dateOne | ቀን 2፡ $dateTwo)" to (
-                                listOf("ተ.ቁ | የነጋዴ ስም | ደረጃ | ቀን 1 ብዛት | ቀን 1 ብር | ቀን 1 ዱቤ | ቀን 2 ብዛት | ቀን 2 ብር | ቀን 2 ዱቤ") +
-                                    merchantRows.mapIndexed { i, r ->
-                                        "${i + 1} | ${r.merchantName} | ${r.grade.ifBlank { "—" }} | ${r.day1?.breadCount ?: 0} | ${r.day1?.breadBirr ?: 0.0} | ${r.day1?.unpaidCreditToday ?: 0.0} | ${r.day2?.breadCount ?: 0} | ${r.day2?.breadBirr ?: 0.0} | ${r.day2?.unpaidCreditToday ?: 0.0}"
-                                    }
-                                ),
-                            "ማጠቃለያ ረድፎች (37–40)" to listOf(
-                                "37. የተሸጠ ዳቦ — ቀን 1፡ $d1SoldBread | ቀን 2፡ $d2SoldBread",
-                                "38. ጠቅላላ የተሸጠ ዳቦ በብር — ቀን 1፡ ${MediaAndExportUtils.formatBirr(d1SoldBirr)} | ቀን 2፡ ${MediaAndExportUtils.formatBirr(d2SoldBirr)}",
-                                "39. ጠቅላላ ቀሪ በብር — ቀን 1፡ ${MediaAndExportUtils.formatBirr(d1RemainingBirr)} | ቀን 2፡ ${MediaAndExportUtils.formatBirr(d2RemainingBirr)}",
-                                "40. ጠቅላላ ገቢ ብር — ቀን 1፡ ${MediaAndExportUtils.formatBirr(d1NetIncomeBirr)} | ቀን 2፡ ${MediaAndExportUtils.formatBirr(d2NetIncomeBirr)}"
-                            )
+                            shareTitle = "የነጋዴ ዱቤ ቅጽ",
+                            reportTitle = "የነጋዴ ዱቤ ቅጽ ($dateOne - $dateTwo)",
+                            fiscalYear = settings.fiscalYear
                         )
                     }
+                ) { Text("ኤክሴል") }
+            }
 
-                    OutlinedButton(
-                        onClick = {
-                            MediaAndExportUtils.exportTextSectionsAsPdf(
-                                context = context,
-                                fileName = "WKU_Bread_Merchants_${dateOne.replace("/", "-")}",
-                                reportTitle = "$OFFICIAL_BREAD_HEADER_PREFIX | ${settings.fiscalYear}",
-                                fiscalYear = settings.fiscalYear,
-                                leaderTitle = settings.leaderTitle,
-                                leaderName = settings.leaderNamePlaceholder,
-                                sections = buildMerchantSections()
-                            )
-                        },
-                        modifier = Modifier.testTag("form1_export_pdf_btn")
-                    ) {
-                        Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("ፒዲኤፍ")
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            MediaAndExportUtils.exportTextSectionsAsDocx(
-                                context = context,
-                                fileName = "WKU_Bread_Merchants_${dateOne.replace("/", "-")}",
-                                reportTitle = "$OFFICIAL_BREAD_HEADER_PREFIX | ${settings.fiscalYear}",
-                                fiscalYear = settings.fiscalYear,
-                                leaderTitle = settings.leaderTitle,
-                                leaderName = settings.leaderNamePlaceholder,
-                                sections = buildMerchantSections()
-                            )
-                        },
-                        modifier = Modifier.testTag("form1_export_docx_btn")
-                    ) {
-                        Icon(Icons.Filled.Description, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("ወርድ")
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            MediaAndExportUtils.exportCsvAndShare(
-                                context = context,
-                                fileName = "WKU_Bread_Merchants_Dube",
-                                headers = listOf("ተ.ቁ", "የነጋዴ ስም", "ደረጃ", "ቀን", "የዳቦ ብዛት", "የዳቦ ብር", "የዛሬ ዱቤ", "የትላንት ዱቤ ገቢ", "ተከፍሏል"),
-                                rows = merchantLogs.mapIndexed { idx, m ->
-                                    listOf(
-                                        (idx + 1).toString(),
-                                        m.merchantName,
-                                        m.grade,
-                                        m.reportDate,
-                                        m.breadCount.toString(),
-                                        m.breadBirr.toString(),
-                                        m.unpaidCreditToday.toString(),
-                                        m.yesterdayCreditCollected.toString(),
-                                        if (m.settled) "አዎ" else "አይ"
-                                    )
-                                },
-                                shareTitle = "የነጋዴ ዱቤ ቅጽ",
-                                reportTitle = "የነጋዴ ዱቤ ቅጽ ($dateOne - $dateTwo)",
-                                fiscalYear = settings.fiscalYear
-                            )
-                        }
-                    ) { Text("ኤክሴል") }
-                }
-
-                // Quick multi-day recorded date chips for effortless jumping between days
-                if (distinctDates.isNotEmpty()) {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        items(distinctDates) { recordedDate ->
-                            val isSelectedDate = recordedDate == dateOne.trim() || recordedDate == dateTwo.trim()
-                            FilterChip(
-                                selected = isSelectedDate,
-                                onClick = {
-                                    if (recordedDate != dateOne.trim() && recordedDate != dateTwo.trim()) {
-                                        dateOne = dateTwo
-                                        dateTwo = recordedDate
-                                    }
-                                },
-                                label = { Text(recordedDate, fontSize = 11.sp) }
-                            )
-                        }
+            if (distinctDates.isNotEmpty()) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(distinctDates) { recordedDate ->
+                        val isSelectedDate = recordedDate == dateOne.trim() || recordedDate == dateTwo.trim()
+                        FilterChip(
+                            selected = isSelectedDate,
+                            onClick = {
+                                if (recordedDate != dateOne.trim() && recordedDate != dateTwo.trim()) {
+                                    state.dateOne = dateTwo
+                                    state.dateTwo = recordedDate
+                                }
+                            },
+                            label = { Text(recordedDate, fontSize = 11.sp) }
+                        )
                     }
                 }
+            }
 
                 // EXACT 11-COLUMN DUAL-DATE OFFICIAL TABLE (+ Owner delete column for each added merchant)
                 val colNo = 42.dp
@@ -603,17 +671,17 @@ fun BreadMerchantDubeSheetTab(
                             val targetDate = if (targetDay == 2) dateTwo else dateOne
                             if (entry != null) {
                                 val existingLog = if (targetDay == 2) entry.day2 else entry.day1
-                                editingMerchantLog = existingLog
-                                dialogPresetMerchant = existingLog?.merchantName ?: entry.merchantName
-                                dialogPresetGrade = (existingLog?.grade ?: entry.grade).ifBlank { "ደረጃ 1" }
-                                dialogPresetDate = existingLog?.reportDate ?: targetDate
-                                showAddDialog = true
+                                state.editingMerchantLog = existingLog
+                                state.dialogPresetMerchant = existingLog?.merchantName ?: entry.merchantName
+                                state.dialogPresetGrade = (existingLog?.grade ?: entry.grade).ifBlank { "ደረጃ 1" }
+                                state.dialogPresetDate = existingLog?.reportDate ?: targetDate
+                                state.showAddDialog = true
                             } else {
-                                editingMerchantLog = null
-                                dialogPresetMerchant = ""
-                                dialogPresetGrade = "ደረጃ 1"
-                                dialogPresetDate = targetDate
-                                showAddDialog = true
+                                state.editingMerchantLog = null
+                                state.dialogPresetMerchant = ""
+                                state.dialogPresetGrade = "ደረጃ 1"
+                                state.dialogPresetDate = targetDate
+                                state.showAddDialog = true
                             }
                         }
 
@@ -678,7 +746,7 @@ fun BreadMerchantDubeSheetTab(
                                 ) {
                                     if (targetToDelete != null) {
                                         IconButton(
-                                            onClick = { deletingMerchantLog = targetToDelete },
+                                            onClick = { state.deletingMerchantLog = targetToDelete },
                                             modifier = Modifier
                                                 .size(36.dp)
                                                 .testTag("table_delete_merchant_${targetToDelete.id}")
@@ -707,7 +775,7 @@ fun BreadMerchantDubeSheetTab(
                         PaperTableDataCell("የተሸጠ ዳቦ", summaryLabelWidth, height = summaryRowHeight, bold = true, textAlign = TextAlign.Start, backgroundColor = summaryBg)
                         EditableTableNumericCell(
                             value = d1SoldBreadText,
-                            onValueChange = { d1SoldBreadOverride = it.ifEmpty { null } },
+                            onValueChange = { state.d1SoldBreadOverride = it.ifEmpty { null } },
                             width = dayGroupWidth,
                             height = summaryRowHeight,
                             decimal = false,
@@ -718,7 +786,7 @@ fun BreadMerchantDubeSheetTab(
                         )
                         EditableTableNumericCell(
                             value = d2SoldBreadText,
-                            onValueChange = { d2SoldBreadOverride = it.ifEmpty { null } },
+                            onValueChange = { state.d2SoldBreadOverride = it.ifEmpty { null } },
                             width = dayGroupWidth,
                             height = summaryRowHeight,
                             decimal = false,
@@ -734,7 +802,7 @@ fun BreadMerchantDubeSheetTab(
                         PaperTableDataCell("ጠቅላላ የተሸጠ ዳቦ በብር", summaryLabelWidth, height = summaryRowHeight, bold = true, textAlign = TextAlign.Start, backgroundColor = summaryBg)
                         EditableTableNumericCell(
                             value = d1SoldBirrText,
-                            onValueChange = { d1SoldBirrOverride = it.ifEmpty { null } },
+                            onValueChange = { state.d1SoldBirrOverride = it.ifEmpty { null } },
                             width = dayGroupWidth,
                             height = summaryRowHeight,
                             decimal = true,
@@ -745,7 +813,7 @@ fun BreadMerchantDubeSheetTab(
                         )
                         EditableTableNumericCell(
                             value = d2SoldBirrText,
-                            onValueChange = { d2SoldBirrOverride = it.ifEmpty { null } },
+                            onValueChange = { state.d2SoldBirrOverride = it.ifEmpty { null } },
                             width = dayGroupWidth,
                             height = summaryRowHeight,
                             decimal = true,
@@ -761,7 +829,7 @@ fun BreadMerchantDubeSheetTab(
                         PaperTableDataCell("ጠቅላላ ቀሪ በብር", summaryLabelWidth, height = summaryRowHeight, bold = true, textAlign = TextAlign.Start, backgroundColor = summaryBg)
                         EditableTableNumericCell(
                             value = d1RemainingText,
-                            onValueChange = { d1RemainingOverride = it.ifEmpty { null } },
+                            onValueChange = { state.d1RemainingOverride = it.ifEmpty { null } },
                             width = dayGroupWidth,
                             height = summaryRowHeight,
                             decimal = true,
@@ -773,7 +841,7 @@ fun BreadMerchantDubeSheetTab(
                         )
                         EditableTableNumericCell(
                             value = d2RemainingText,
-                            onValueChange = { d2RemainingOverride = it.ifEmpty { null } },
+                            onValueChange = { state.d2RemainingOverride = it.ifEmpty { null } },
                             width = dayGroupWidth,
                             height = summaryRowHeight,
                             decimal = true,
@@ -790,7 +858,7 @@ fun BreadMerchantDubeSheetTab(
                         PaperTableDataCell("ጠቅላላ ገቢ ብር", summaryLabelWidth, height = summaryRowHeight, bold = true, textAlign = TextAlign.Start, backgroundColor = summaryBg)
                         EditableTableNumericCell(
                             value = d1NetIncomeText,
-                            onValueChange = { d1NetIncomeOverride = it.ifEmpty { null } },
+                            onValueChange = { state.d1NetIncomeOverride = it.ifEmpty { null } },
                             width = dayGroupWidth,
                             height = summaryRowHeight,
                             decimal = true,
@@ -802,7 +870,7 @@ fun BreadMerchantDubeSheetTab(
                         )
                         EditableTableNumericCell(
                             value = d2NetIncomeText,
-                            onValueChange = { d2NetIncomeOverride = it.ifEmpty { null } },
+                            onValueChange = { state.d2NetIncomeOverride = it.ifEmpty { null } },
                             width = dayGroupWidth,
                             height = summaryRowHeight,
                             decimal = true,
@@ -817,8 +885,8 @@ fun BreadMerchantDubeSheetTab(
 
                 // Multi-day handover/continuation notes saved alongside the sheet
                 OutlinedTextField(
-                    value = sheetNotes,
-                    onValueChange = { sheetNotes = it },
+                    value = state.sheetNotes,
+                    onValueChange = { state.sheetNotes = it },
                     enabled = canFillAndEdit,
                     label = { Text("የቀጣይ ቀን ማስታወሻ") },
                     minLines = 2,
@@ -884,11 +952,11 @@ fun BreadMerchantDubeSheetTab(
                             if (canFillAndEdit) {
                                 IconButton(
                                     onClick = {
-                                        editingMerchantLog = log
-                                        dialogPresetMerchant = log.merchantName
-                                        dialogPresetGrade = log.grade.ifBlank { "ደረጃ 1" }
-                                        dialogPresetDate = log.reportDate
-                                        showAddDialog = true
+                                        state.editingMerchantLog = log
+                                        state.dialogPresetMerchant = log.merchantName
+                                        state.dialogPresetGrade = log.grade.ifBlank { "ደረጃ 1" }
+                                        state.dialogPresetDate = log.reportDate
+                                        state.showAddDialog = true
                                     },
                                     modifier = Modifier
                                         .size(48.dp)
@@ -903,7 +971,7 @@ fun BreadMerchantDubeSheetTab(
                             }
                             if (isOwner) {
                                 IconButton(
-                                    onClick = { deletingMerchantLog = log },
+                                    onClick = { state.deletingMerchantLog = log },
                                     modifier = Modifier
                                         .size(48.dp)
                                         .testTag("delete_added_merchant_${log.id}")
@@ -938,11 +1006,11 @@ fun BreadMerchantDubeSheetTab(
             }
         } else {
             items(merchantSheets, key = { it.id }) { sheet ->
-                val isLoaded = sheet.id == activeSheetId
+                val isLoaded = sheet.id == state.activeSheetId
                 val sheetD1Count = merchantLogs.count { it.reportDate.trim() == sheet.dateOne.trim() }
                 val sheetD2Count = merchantLogs.count { it.reportDate.trim() == sheet.dateTwo.trim() && sheet.dateTwo.trim() != sheet.dateOne.trim() }
                 Surface(
-                    onClick = { loadSavedSheet(sheet, scrollToEditor = true) },
+                    onClick = { state.loadSavedSheet(sheet, scrollToEditor = true) },
                     shape = RoundedCornerShape(14.dp),
                     color = if (isLoaded) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface,
                     border = BorderStroke(
@@ -992,7 +1060,7 @@ fun BreadMerchantDubeSheetTab(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             FilledTonalButton(
-                                onClick = { loadSavedSheet(sheet, scrollToEditor = true) },
+                                onClick = { state.loadSavedSheet(sheet, scrollToEditor = true) },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier.testTag("open_merchant_sheet_${sheet.id}")
                             ) {
@@ -1006,7 +1074,7 @@ fun BreadMerchantDubeSheetTab(
                             }
                             if (isOwner) {
                                 IconButton(
-                                    onClick = { deletingSheet = sheet },
+                                    onClick = { state.deletingSheet = sheet },
                                     modifier = Modifier
                                         .size(48.dp)
                                         .testTag("delete_merchant_sheet_${sheet.id}")
@@ -1059,7 +1127,7 @@ fun BreadMerchantDubeSheetTab(
                                 }
                                 if (isOwner) {
                                     IconButton(
-                                        onClick = { deletingMerchantLog = log },
+                                        onClick = { state.deletingMerchantLog = log },
                                         modifier = Modifier.testTag("delete_merchant_${log.id}")
                                     ) {
                                         Icon(
@@ -1075,13 +1143,27 @@ fun BreadMerchantDubeSheetTab(
                 }
             }
         }
-    }
+}
 
-    if (showAddDialog) {
-        val currentEditing = editingMerchantLog
-        var merchant by remember(currentEditing, dialogPresetMerchant) { mutableStateOf(currentEditing?.merchantName ?: dialogPresetMerchant) }
-        var grade by remember(currentEditing, dialogPresetGrade) { mutableStateOf(currentEditing?.grade ?: dialogPresetGrade) }
-        var date by remember(currentEditing, dialogPresetDate) { mutableStateOf(currentEditing?.reportDate ?: dialogPresetDate.ifBlank { dateOne }) }
+@Composable
+fun BreadMerchantDubeDialogs(
+    state: BreadMerchantDubeState,
+    isOwner: Boolean,
+    dailyReports: List<BreadDailyReport>,
+    onAddMerchantLog: (BreadMerchantLog) -> Unit,
+    onUpdateMerchantLog: (logId: String, log: BreadMerchantLog) -> Unit,
+    onDeleteMerchantLog: (logId: String) -> Unit,
+    onSettleMerchantDube: (logId: String, collected: Double) -> Unit,
+    onDeleteMerchantSheet: (sheetId: String) -> Unit
+) {
+    val dateOne = state.dateOne
+    val dateTwo = state.dateTwo
+
+    if (state.showAddDialog) {
+        val currentEditing = state.editingMerchantLog
+        var merchant by remember(currentEditing, state.dialogPresetMerchant) { mutableStateOf(currentEditing?.merchantName ?: state.dialogPresetMerchant) }
+        var grade by remember(currentEditing, state.dialogPresetGrade) { mutableStateOf(currentEditing?.grade ?: state.dialogPresetGrade) }
+        var date by remember(currentEditing, state.dialogPresetDate) { mutableStateOf(currentEditing?.reportDate ?: state.dialogPresetDate.ifBlank { dateOne }) }
         var count by remember(currentEditing) { mutableStateOf(currentEditing?.breadCount?.takeIf { it > 0L }?.toString() ?: "") }
         var birr by remember(currentEditing) { mutableStateOf(currentEditing?.breadBirr?.takeIf { it > 0.0 }?.let { formatPriceNumber(it) } ?: "") }
         var unpaidToday by remember(currentEditing) { mutableStateOf(currentEditing?.unpaidCreditToday?.takeIf { it > 0.0 }?.let { formatPriceNumber(it) } ?: "") }
@@ -1089,8 +1171,8 @@ fun BreadMerchantDubeSheetTab(
 
         AlertDialog(
             onDismissRequest = {
-                showAddDialog = false
-                editingMerchantLog = null
+                state.showAddDialog = false
+                state.editingMerchantLog = null
             },
             title = {
                 Text(if (currentEditing != null) "የነጋዴ መዝገብ አስተካክል" else "የነጋዴ ዳቦ እና ዱቤ መዝገብ")
@@ -1100,7 +1182,6 @@ fun BreadMerchantDubeSheetTab(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.verticalScroll(rememberScrollState())
                 ) {
-                    // Quick Day 1 / Day 2 date chips
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
                             selected = date.trim() == dateOne.trim(),
@@ -1170,9 +1251,9 @@ fun BreadMerchantDubeSheetTab(
                     if (currentEditing != null && isOwner) {
                         OutlinedButton(
                             onClick = {
-                                showAddDialog = false
-                                editingMerchantLog = null
-                                deletingMerchantLog = currentEditing
+                                state.showAddDialog = false
+                                state.editingMerchantLog = null
+                                state.deletingMerchantLog = currentEditing
                             },
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertCrimson),
                             modifier = Modifier
@@ -1207,8 +1288,8 @@ fun BreadMerchantDubeSheetTab(
                         } else {
                             onAddMerchantLog(payload)
                         }
-                        showAddDialog = false
-                        editingMerchantLog = null
+                        state.showAddDialog = false
+                        state.editingMerchantLog = null
                     },
                     enabled = merchant.isNotBlank() && date.isNotBlank()
                 ) { Text(if (currentEditing != null) "ለውጥ አስቀምጥ" else "መዝግብ") }
@@ -1216,17 +1297,17 @@ fun BreadMerchantDubeSheetTab(
             dismissButton = {
                 TextButton(
                     onClick = {
-                        showAddDialog = false
-                        editingMerchantLog = null
+                        state.showAddDialog = false
+                        state.editingMerchantLog = null
                     }
                 ) { Text("ይቅር") }
             }
         )
     }
 
-    settleTarget?.let { target ->
+    state.settleTarget?.let { target ->
         AlertDialog(
-            onDismissRequest = { settleTarget = null },
+            onDismissRequest = { state.settleTarget = null },
             title = { Text("ዱቤ ማወራረጃ") },
             text = {
                 Text(
@@ -1236,17 +1317,17 @@ fun BreadMerchantDubeSheetTab(
             confirmButton = {
                 Button(onClick = {
                     onSettleMerchantDube(target.id, target.unpaidCreditToday)
-                    settleTarget = null
+                    state.settleTarget = null
                 }) { Text("ተከፍሏል አረጋግጥ") }
             },
-            dismissButton = { TextButton(onClick = { settleTarget = null }) { Text("ይቅር") } }
+            dismissButton = { TextButton(onClick = { state.settleTarget = null }) { Text("ይቅር") } }
         )
     }
 
     if (isOwner) {
-        deletingMerchantLog?.let { target ->
+        state.deletingMerchantLog?.let { target ->
             AlertDialog(
-                onDismissRequest = { deletingMerchantLog = null },
+                onDismissRequest = { state.deletingMerchantLog = null },
                 title = { Text("የነጋዴ መዝገብ ይሰረዝ?") },
                 text = {
                     Text("የ${target.merchantName} (${target.reportDate}) መዝገብ በቋሚነት ይሰረዛል።")
@@ -1255,21 +1336,21 @@ fun BreadMerchantDubeSheetTab(
                     Button(
                         onClick = {
                             onDeleteMerchantLog(target.id)
-                            deletingMerchantLog = null
+                            state.deletingMerchantLog = null
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson),
                         modifier = Modifier.testTag("confirm_delete_merchant_log_btn")
                     ) { Text("ሰርዝ") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { deletingMerchantLog = null }) { Text("ይቅር") }
+                    TextButton(onClick = { state.deletingMerchantLog = null }) { Text("ይቅር") }
                 }
             )
         }
 
-        deletingSheet?.let { target ->
+        state.deletingSheet?.let { target ->
             AlertDialog(
-                onDismissRequest = { deletingSheet = null },
+                onDismissRequest = { state.deletingSheet = null },
                 title = { Text("የተቀመጠው ቅጽ ይሰረዝ?") },
                 text = {
                     Text("\"${target.sheetTitle}\" (${target.dateOne} – ${target.dateTwo}) በቋሚነት ይሰረዛል።")
@@ -1277,16 +1358,16 @@ fun BreadMerchantDubeSheetTab(
                 confirmButton = {
                     Button(
                         onClick = {
-                            if (activeSheetId == target.id) activeSheetId = ""
+                            if (state.activeSheetId == target.id) state.activeSheetId = ""
                             onDeleteMerchantSheet(target.id)
-                            deletingSheet = null
+                            state.deletingSheet = null
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson),
                         modifier = Modifier.testTag("confirm_delete_merchant_sheet_btn")
                     ) { Text("ሰርዝ") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { deletingSheet = null }) { Text("ይቅር") }
+                    TextButton(onClick = { state.deletingSheet = null }) { Text("ይቅር") }
                 }
             )
         }

@@ -170,7 +170,7 @@ class ReportAndDashboardTest {
     }
 
     @Test
-    fun `consolidated audit plan summary excludes dept goals and computes analytics accurately`() {
+    fun `consolidated audit analytics and quarterly analysis track real tasks without work plan percentages`() {
         val tasks = listOf(
             com.example.data.model.StrategicPlanTask(
                 id = "t_main",
@@ -182,8 +182,8 @@ class ReportAndDashboardTest {
                 q2Done = 1.0,
                 q3Done = 1.0,
                 q4Done = 1.0,
-                weightPoints = 20.0,
-                status = "completed"
+                status = "completed",
+                notes = "ሁሉም ተግባር ተጠናቋል"
             ),
             com.example.data.model.StrategicPlanTask(
                 id = "t_op",
@@ -193,7 +193,6 @@ class ReportAndDashboardTest {
                 targetCount = 4.0,
                 q1Done = 1.0,
                 q2Done = 1.0,
-                weightPoints = 40.0,
                 status = "in_progress"
             ),
             com.example.data.model.StrategicPlanTask(
@@ -203,27 +202,15 @@ class ReportAndDashboardTest {
                 titleAmharic = "ፋይናንስ 3.1",
                 targetCount = 4.0,
                 q1Done = 1.0,
-                weightPoints = 40.0,
                 status = "in_progress"
             ),
             com.example.data.model.StrategicPlanTask(
                 id = "t_dept",
                 taskCode = "DEPT-1",
                 divisionCode = "DEPT_GOAL",
-                titleAmharic = "ክፍል ግብ",
-                weightPoints = 50.0
+                titleAmharic = "ክፍል ግብ"
             )
         )
-
-        val summary = computeAuditPlanSummary(tasks, 100.0)
-        assertEquals(3, summary.totalTasks)
-        assertEquals(1, summary.completedTasks)
-        assertEquals(1, summary.mainCount)
-        assertEquals(1, summary.operationalCount)
-        assertEquals(1, summary.financeCount)
-        assertEquals(100.0, summary.totalWeightPoints, 0.01)
-        assertEquals(50.0, summary.totalEarnedPoints, 0.01)
-        assertEquals(2, filterAuditPlanTasks(tasks, "DIV2_OPERATIONAL").size + filterAuditPlanTasks(tasks, "DIV3_FINANCE").size)
 
         val dept = GibiGubaeDepartment(
             id = "d1",
@@ -239,10 +226,39 @@ class ReportAndDashboardTest {
             inspectionReports = listOf(InspectionReport(id = "r1", riskRating = "low", status = "resolved")),
             financeLedger = emptyList()
         )
+        assertEquals(3, analytics.totalPlanTasks)
+        assertEquals(1, analytics.completedPlanTasks)
         assertEquals(3, analytics.divisions.size)
         assertEquals(4, analytics.quarterlyExecution.size)
+        assertEquals(3, analytics.quarterlyExecution[0].activeTasksCount)
+        assertEquals(2, analytics.quarterlyExecution[1].activeTasksCount)
         assertEquals(1, analytics.resolvedInspections)
         assertEquals(25.0, analytics.departmentBudgets.first().utilizationPercent, 0.01)
+
+        val quarterly = analyzeQuarterlyAudit(
+            quarter = AuditQuarter.Q1,
+            settings = SystemSettings(fiscalYear = "2019 ዓ.ም", gaApprovedBudget = 2000.0),
+            departments = listOf(dept),
+            strategicTasks = tasks,
+            monthlyPlans = emptyList(),
+            annualDocuments = emptyList(),
+            budgetRequests = emptyList(),
+            inspectionReports = listOf(InspectionReport(id = "r1", meetingDate = "መስከረም 10, 2019", riskRating = "low", status = "resolved")),
+            monthlyAuditSummaries = emptyList(),
+            courseInspectionReports = emptyList(),
+            financeLedger = emptyList(),
+            fixedAssets = emptyList(),
+            developmentAssets = emptyList(),
+            breadDailyReports = emptyList(),
+            breadMerchantLogs = emptyList(),
+            teamRosters = emptyList(),
+            broadcasts = emptyList(),
+            spiritualTeachings = emptyList()
+        )
+        val pdfSections = buildQuarterlyAuditPdfSections(quarterly)
+        val planSection = pdfSections.first { it.first.startsWith("2.") }.second.joinToString("\n")
+        assertFalse(planSection.contains("%"))
+        assertTrue(planSection.contains("ተጠናቋል"))
     }
 
     @Test
@@ -255,24 +271,9 @@ class ReportAndDashboardTest {
     }
 
     @Test
-    fun `distributeProgressToQuarters maps 0 50 and 100 percent cleanly`() {
-        assertEquals(
-            listOf(0.0, 0.0, 0.0, 0.0),
-            distributeProgressToQuarters(percent = 0, targetCount = 4.0, activeQuarterIndex = 1)
-        )
-        assertEquals(
-            listOf(0.0, 2.0, 0.0, 0.0),
-            distributeProgressToQuarters(percent = 50, targetCount = 4.0, activeQuarterIndex = 1)
-        )
-        assertEquals(
-            listOf(1.0, 3.0, 0.0, 0.0),
-            distributeProgressToQuarters(
-                percent = 100,
-                targetCount = 4.0,
-                existingQuarters = listOf(1.0, 0.0, 0.0, 0.0),
-                activeQuarterIndex = 1
-            )
-        )
+    fun `unified daily bread and monthly weekly bread form titles are configured`() {
+        assertTrue(OFFICIAL_BREAD_DAILY_UNIFIED_TITLE.contains("ነጋዴ ዱቤ"))
+        assertTrue(OFFICIAL_BREAD_WEEKLY_TITLE.contains("ወርሃዊ"))
     }
 
     @Test

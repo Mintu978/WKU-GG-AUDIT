@@ -80,7 +80,8 @@ fun AdminGovernanceScreen(
     fiscalYearArchives: List<FiscalYearArchive> = emptyList(),
     onBuildLiveArchiveBundle: () -> OrganizedArchiveBundle,
     onSaveArchiveSnapshotOnly: (title: String, notes: String, onSaved: () -> Unit) -> Unit = { _, _, _ -> },
-    onPerformFreshStart: (options: FreshStartResetOptions, onCompleted: () -> Unit) -> Unit = { _, _ -> }
+    onPerformFreshStart: (options: FreshStartResetOptions, onCompleted: () -> Unit) -> Unit = { _, _ -> },
+    onDeleteUser: (targetUid: String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val isOwner = profile.role == UserRoles.OWNER
@@ -95,6 +96,7 @@ fun AdminGovernanceScreen(
     var assignRoleTarget by remember { mutableStateOf<UserProfile?>(null) }
     var editProfileTarget by remember { mutableStateOf<UserProfile?>(null) }
     var resetPasswordTarget by remember { mutableStateOf<UserProfile?>(null) }
+    var deleteUserTarget by remember { mutableStateOf<UserProfile?>(null) }
 
     // Owner-only Admin Candidates state
     var candidateStatusFilter by remember { mutableStateOf("all") }
@@ -265,6 +267,15 @@ fun AdminGovernanceScreen(
                                                 .heightIn(min = 48.dp)
                                                 .testTag("reject_user_${user.uid}")
                                         ) { Text("ውድቅ") }
+                                        OutlinedButton(
+                                            onClick = { deleteUserTarget = user },
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertCrimson),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("remove_pending_user_${user.uid}")
+                                        ) {
+                                            Icon(Icons.Filled.Delete, contentDescription = "ተጠቃሚ አስወግድ", modifier = Modifier.size(18.dp))
+                                        }
                                     }
                                 }
                             }
@@ -310,16 +321,32 @@ fun AdminGovernanceScreen(
                                 }
                                 if (user.uid != profile.uid) {
                                     Spacer(modifier = Modifier.height(8.dp))
-                                    OutlinedButton(
-                                        onClick = { assignRoleTarget = user },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .testTag("change_role_${user.uid}")
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("ሚና / ቡድን ቀይር (ኦዲተር / ሥራ አስፈጻሚ / ማዕከል / አስተዳዳሪ)")
+                                        OutlinedButton(
+                                            onClick = { assignRoleTarget = user },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("change_role_${user.uid}")
+                                        ) {
+                                            Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("ሚና / ቡድን ቀይር")
+                                        }
+                                        OutlinedButton(
+                                            onClick = { deleteUserTarget = user },
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertCrimson),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("remove_staff_user_${user.uid}")
+                                        ) {
+                                            Icon(Icons.Filled.Delete, contentDescription = "ተጠቃሚ አስወግድ", modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("አስወግድ")
+                                        }
                                     }
                                 }
                             }
@@ -394,6 +421,7 @@ fun AdminGovernanceScreen(
                             onOpenAssignRole = { target -> assignRoleTarget = target },
                             onOpenEditProfile = { target -> editProfileTarget = target },
                             onOpenResetPassword = { target -> resetPasswordTarget = target },
+                            onDeleteUserRequest = { target -> deleteUserTarget = target },
                             onResolveTicket = onResolveAccessRequest,
                             onExportUsersXlsx = {
                                 XlsxExportUtils.exportUsersAsXlsxAndShare(context, allUsers)
@@ -704,6 +732,29 @@ fun AdminGovernanceScreen(
                 }
             )
         }
+
+        deleteUserTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { deleteUserTarget = null },
+                title = { Text("ተጠቃሚ ከስርዓቱ ይወገድ?") },
+                text = {
+                    Text("${target.displayName.ifBlank { target.email }} (${target.email}) ከስርዓቱ መዝገብ ላይ ይወገዳል።")
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onDeleteUser(target.uid)
+                            deleteUserTarget = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson),
+                        modifier = Modifier.testTag("confirm_delete_user_button")
+                    ) { Text("አስወግድ") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteUserTarget = null }) { Text("ይቅር") }
+                }
+            )
+        }
     }
 
     overrideTarget?.let { rep ->
@@ -835,8 +886,6 @@ private fun OwnerSettingsPanel(
             OutlinedTextField(value = gaBudget, onValueChange = { gaBudget = it }, label = { Text("በጠቅላላ ጉባኤ የጸደቀ በጀት (ብር)") }, modifier = Modifier.fillMaxWidth())
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(value = gaMinutes, onValueChange = { gaMinutes = it }, label = { Text("የጠቅላላ ጉባኤ ቃለ ጉባኤ ቁጥር") }, modifier = Modifier.fillMaxWidth())
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(value = pointsTarget, onValueChange = { pointsTarget = it }, label = { Text("አጠቃላይ የዕቅድ ነጥብ ዒላማ") }, modifier = Modifier.fillMaxWidth())
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(value = breadTiers, onValueChange = { breadTiers = it }, label = { Text("የጾም ዳቦ ዋጋ ደረጃዎች (ለምሳሌ 9,10,11,12,15)") }, modifier = Modifier.fillMaxWidth())
             Spacer(modifier = Modifier.height(12.dp))

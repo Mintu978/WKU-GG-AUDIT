@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -91,14 +93,31 @@ fun BreadWeeklySummaryFormTab(
 ) {
     val context = LocalContext.current
 
+    val availableMonths = remember(dailyReports) {
+        dailyReports.map { it.monthLabel.trim() }.filter { it.isNotBlank() }.distinct()
+    }
+    var selectedMonth by remember { mutableStateOf("ሁሉም") }
+
+    val filteredDailyReports = remember(dailyReports, selectedMonth) {
+        if (selectedMonth == "ሁሉም") dailyReports
+        else dailyReports.filter { it.monthLabel.trim() == selectedMonth }
+    }
+    val filteredDatesSet = remember(filteredDailyReports) {
+        filteredDailyReports.map { it.reportDate.trim() }.filter { it.isNotBlank() }.toSet()
+    }
+    val filteredMerchantLogs = remember(merchantLogs, selectedMonth, filteredDatesSet) {
+        if (selectedMonth == "ሁሉም") merchantLogs
+        else merchantLogs.filter { it.reportDate.trim() in filteredDatesSet }
+    }
+
     // Merge BOTH dailyReports AND merchantLogs into unified weekly rows so no transaction is missed
-    val mergedRows = remember(dailyReports, merchantLogs, merchantSheets) {
+    val mergedRows = remember(filteredDailyReports, filteredMerchantLogs, merchantSheets) {
         val rows = mutableListOf<WeeklyMergedDayRow>()
         val consumedMerchantIds = mutableSetOf<String>()
 
-        dailyReports.sortedWith(compareBy({ it.weekNumber }, { it.reportDate })).forEach { report ->
+        filteredDailyReports.sortedWith(compareBy({ it.weekNumber }, { it.reportDate })).forEach { report ->
             val dateKey = report.reportDate.trim()
-            val matched = merchantLogs.filter { log ->
+            val matched = filteredMerchantLogs.filter { log ->
                 (log.dailyReportId.isNotBlank() && log.dailyReportId == report.id) ||
                     (dateKey.isNotBlank() && log.reportDate.trim() == dateKey)
             }
@@ -118,7 +137,7 @@ fun BreadWeeklySummaryFormTab(
         }
 
         // Also include dates recorded ONLY in የነጋዴ ዱቤ ቅጽ (without a daily report yet!)
-        val orphanMerchantByDate = merchantLogs
+        val orphanMerchantByDate = filteredMerchantLogs
             .filter { it.id !in consumedMerchantIds && it.reportDate.isNotBlank() }
             .groupBy { it.reportDate.trim() }
             .toSortedMap()
@@ -148,22 +167,22 @@ fun BreadWeeklySummaryFormTab(
     val maxWeek = maxOf(4L, byWeek.keys.maxOrNull() ?: 4L)
     val weeksToDisplay = (1L..maxWeek).toList()
 
-    val autoTotalIssued = dailyReports.sumOf { it.totalIssued }
-    val autoTotalSold = dailyReports.sumOf { it.soldCount }
-    val autoTotalNeedy = dailyReports.sumOf { it.givenToNeedy }
-    val autoTotalBirr = dailyReports.sumOf { it.totalRevenueBirr }
-    val autoTotalMerchantQty = merchantLogs.sumOf { it.breadCount }
-    val autoTotalMerchantBirr = merchantLogs.sumOf { it.breadBirr }
-    val totalBank = dailyReports.sumOf { it.bankDepositedBirr }
-    val totalUnpaidDube = merchantLogs.filter { !it.settled && it.unpaidCreditToday > 0.0 }.sumOf { it.unpaidCreditToday }
+    val autoTotalIssued = filteredDailyReports.sumOf { it.totalIssued }
+    val autoTotalSold = filteredDailyReports.sumOf { it.soldCount }
+    val autoTotalNeedy = filteredDailyReports.sumOf { it.givenToNeedy }
+    val autoTotalBirr = filteredDailyReports.sumOf { it.totalRevenueBirr }
+    val autoTotalMerchantQty = filteredMerchantLogs.sumOf { it.breadCount }
+    val autoTotalMerchantBirr = filteredMerchantLogs.sumOf { it.breadBirr }
+    val totalBank = filteredDailyReports.sumOf { it.bankDepositedBirr }
+    val totalUnpaidDube = filteredMerchantLogs.filter { !it.settled && it.unpaidCreditToday > 0.0 }.sumOf { it.unpaidCreditToday }
 
     // Direct editable overrides for the bottom summary analysis rows
-    var issuedSummaryOverride by remember(dailyReports.size, autoTotalIssued) { mutableStateOf<String?>(null) }
-    var soldSummaryOverride by remember(dailyReports.size, autoTotalSold) { mutableStateOf<String?>(null) }
-    var needySummaryOverride by remember(dailyReports.size, autoTotalNeedy) { mutableStateOf<String?>(null) }
-    var birrSummaryOverride by remember(dailyReports.size, autoTotalBirr) { mutableStateOf<String?>(null) }
-    var merchantQtySummaryOverride by remember(merchantLogs.size, autoTotalMerchantQty) { mutableStateOf<String?>(null) }
-    var merchantBirrSummaryOverride by remember(merchantLogs.size, autoTotalMerchantBirr) { mutableStateOf<String?>(null) }
+    var issuedSummaryOverride by remember(filteredDailyReports.size, autoTotalIssued, selectedMonth) { mutableStateOf<String?>(null) }
+    var soldSummaryOverride by remember(filteredDailyReports.size, autoTotalSold, selectedMonth) { mutableStateOf<String?>(null) }
+    var needySummaryOverride by remember(filteredDailyReports.size, autoTotalNeedy, selectedMonth) { mutableStateOf<String?>(null) }
+    var birrSummaryOverride by remember(filteredDailyReports.size, autoTotalBirr, selectedMonth) { mutableStateOf<String?>(null) }
+    var merchantQtySummaryOverride by remember(filteredMerchantLogs.size, autoTotalMerchantQty, selectedMonth) { mutableStateOf<String?>(null) }
+    var merchantBirrSummaryOverride by remember(filteredMerchantLogs.size, autoTotalMerchantBirr, selectedMonth) { mutableStateOf<String?>(null) }
 
     val totalIssued = issuedSummaryOverride?.toLongOrNull() ?: autoTotalIssued
     val totalSold = soldSummaryOverride?.toLongOrNull() ?: autoTotalSold
@@ -207,10 +226,34 @@ fun BreadWeeklySummaryFormTab(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "ከዕለታዊ ቅጽ (${dailyReports.size}) እና ከነጋዴ ዱቤ ቅጽ (${merchantLogs.size}) በራስ-ሰር የተጠቃለለ — ማንኛውንም ረድፍ ነክተው ማስተካከል ይችላሉ",
+                            text = "ከዕለታዊ እና ከነጋዴ ዱቤ ቅጽ (${filteredDailyReports.size} ቀናት) በራስ-ሰር የተጠቃለለ — ማንኛውንም ረድፍ ነክተው ማስተካከል ይችላሉ",
                             style = MaterialTheme.typography.labelSmall,
                             color = AuditSapphire
                         )
+                    }
+                }
+
+                if (availableMonths.isNotEmpty()) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        item {
+                            FilterChip(
+                                selected = selectedMonth == "ሁሉም",
+                                onClick = { selectedMonth = "ሁሉም" },
+                                label = { Text("ሁሉም ወራት") },
+                                modifier = Modifier.testTag("weekly_month_all")
+                            )
+                        }
+                        items(availableMonths) { month ->
+                            FilterChip(
+                                selected = selectedMonth == month,
+                                onClick = { selectedMonth = month },
+                                label = { Text(month) },
+                                modifier = Modifier.testTag("weekly_month_$month")
+                            )
+                        }
                     }
                 }
 
@@ -348,9 +391,13 @@ fun BreadWeeklySummaryFormTab(
 
                 Spacer(modifier = Modifier.height(6.dp))
 
-                // EXACT BOTTOM SUMMARY TABLE: የጠቅላላ ድምር ትንታኔ ማስቀመጫ ሰንጠረዥ
+                // EXACT BOTTOM SUMMARY TABLE: የወሩ ጠቅላላ ድምር ትንታኔ ማስቀመጫ ሰንጠረዥ
                 Text(
-                    text = "የጠቅላላ ድምር ትንታኔ ማስቀመጫ ሰንጠረዥ",
+                    text = if (selectedMonth == "ሁሉም") {
+                        "የወሩ ጠቅላላ ድምር ትንታኔ ማስቀመጫ ሰንጠረዥ"
+                    } else {
+                        "የ$selectedMonth ወር ጠቅላላ ድምር ትንታኔ ማስቀመጫ ሰንጠረዥ"
+                    },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,

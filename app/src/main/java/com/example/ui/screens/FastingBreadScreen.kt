@@ -16,14 +16,12 @@ import com.example.data.model.BreadMerchantSheet
 import com.example.data.model.SystemSettings
 import com.example.data.model.UserRoles
 import com.example.ui.components.BreadDailyPriceSheetTab
-import com.example.ui.components.BreadMerchantDubeSheetTab
 import com.example.ui.components.BreadWeeklySummaryFormTab
 import com.example.ui.components.VisitorBreadPurposeTab
 
 private enum class BreadSubTab(val label: String) {
-    DAILY("ዕለታዊ ቅጽ (ባለ 9–15 ብር)"),
-    MERCHANT("የነጋዴ ዱቤ ቅጽ (2 ቀን)"),
-    WEEKLY("ሳምንታዊ ሪፖርት ቅጽ"),
+    DAILY("ዕለታዊ የዳቦ ሪፖርት"),
+    WEEKLY("ወርሃዊ / ሳምንታዊ ሪፖርት"),
     PURPOSE("የጾም ዳቦ ዓላማዎች")
 }
 
@@ -31,9 +29,9 @@ private enum class BreadSubTab(val label: String) {
  * Module 4: Official WKU Fasting Bread Forms (የጾም ዳቦ ይፋዊ ቅጾች)
  * Role-scoped views:
  * - Visitor: Purpose showcase & slogan ("ቁርሳችን ለቤተክርስቲያናችን") ONLY.
- * - ስራ አስፈጻሚ: Weekly Report (ሳምንታዊ ሪፖርት) ONLY (read-only).
- * - ማዕከል: All 3 forms (read-only) + Purposes view.
- * - Owner / Admin: All 3 forms (editable; price tiers & deletes Owner-only) + Purposes (Owner uploads photos).
+ * - ስራ አስፈጻሚ: Monthly/Weekly Report (ወርሃዊ / ሳምንታዊ ሪፖርት) ONLY (read-only).
+ * - ማዕከል: All 3 tabs (read-only) + Purposes view.
+ * - Owner / Admin: All 3 tabs (editable; price tiers & deletes Owner-only) + Purposes (Owner uploads photos).
  */
 @Composable
 fun FastingBreadScreen(
@@ -68,7 +66,7 @@ fun FastingBreadScreen(
         return
     }
 
-    // ስራ አስፈጻሚ: Weekly Summary Report ONLY (strictly read-only)
+    // ስራ አስፈጻሚ: Monthly/Weekly Summary Report ONLY (strictly read-only)
     if (userRole == UserRoles.SIRA_ASFETSAMI) {
         BreadWeeklySummaryFormTab(
             settings = settings,
@@ -89,7 +87,7 @@ fun FastingBreadScreen(
     val effectiveCanHandover = canConfirmHandover && (userRole == UserRoles.OWNER || userRole == UserRoles.ADMIN)
 
     val visibleTabs = remember(userRole) {
-        listOf(BreadSubTab.DAILY, BreadSubTab.MERCHANT, BreadSubTab.WEEKLY, BreadSubTab.PURPOSE)
+        listOf(BreadSubTab.DAILY, BreadSubTab.WEEKLY, BreadSubTab.PURPOSE)
     }
     var activeFormTab by remember(userRole) { mutableIntStateOf(0) }
     val safeIndex = activeFormTab.coerceIn(0, visibleTabs.lastIndex)
@@ -113,23 +111,17 @@ fun FastingBreadScreen(
         when (visibleTabs[safeIndex]) {
             BreadSubTab.DAILY -> BreadDailyPriceSheetTab(
                 settings = settings,
+                currentUserName = currentUserName,
                 canFillAndEdit = effectiveCanEdit,
                 canConfirmHandover = effectiveCanHandover,
                 isOwner = isOwner,
                 dailyReports = dailyReports,
+                merchantLogs = merchantLogs,
+                merchantSheets = merchantSheets,
                 onAddDailyReport = onAddDailyReport,
                 onUpdateDailyReport = onUpdateDailyReport,
                 onDeleteDailyReport = onDeleteDailyReport,
-                onConfirmHandover = onConfirmHandover
-            )
-            BreadSubTab.MERCHANT -> BreadMerchantDubeSheetTab(
-                settings = settings,
-                currentUserName = currentUserName,
-                canFillAndEdit = effectiveCanEdit,
-                isOwner = isOwner,
-                dailyReports = dailyReports,
-                merchantLogs = merchantLogs,
-                merchantSheets = merchantSheets,
+                onConfirmHandover = onConfirmHandover,
                 onAddMerchantLog = onAddMerchantLog,
                 onUpdateMerchantLog = onUpdateMerchantLog,
                 onDeleteMerchantLog = onDeleteMerchantLog,

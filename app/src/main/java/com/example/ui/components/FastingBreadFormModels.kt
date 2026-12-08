@@ -35,7 +35,8 @@ val OFFICIAL_BREAD_PRICE_TIERS: List<Int> = listOf(9, 10, 11, 12, 15)
 
 const val OFFICIAL_BREAD_HEADER_PREFIX = "በወ/ዩ/ግ/ጉ/ ኦዲትና ኢንሰፔክሽ ክፍል የተዘጋጀ"
 const val OFFICIAL_BREAD_INVOCATION = "በስመአብ ወወልድ ወመንፈስ ቅዱስ አሐዱ አምላክ አሜን"
-const val OFFICIAL_BREAD_WEEKLY_TITLE = "በጾም ወቅት የሚወጡ ዳቦዎች መከታተያና ሪፖርት ማቅረቢያ ቅጽ።"
+const val OFFICIAL_BREAD_DAILY_UNIFIED_TITLE = "ዕለታዊ የዳቦ ዋጋ እና የነጋዴ ዱቤ ሪፖርት ቅጽ"
+const val OFFICIAL_BREAD_WEEKLY_TITLE = "በወር ውስጥ በጾም ወቅት የሚወጡ ዳቦዎች መከታተያና ወርሃዊ/ሳምንታዊ ሪፖርት ማቅረቢያ ቅጽ"
 const val OFFICIAL_BREAD_HANDOVER_NOTICE =
     "ማሳሰቢያ፡ ይህን ረፖርት ለቀጣይ አገልጋይ ይስጡ ፡ ተረካቢውም ያልተከፈለ ዱቤ መከፈሉን ያረጋግጥ፡፡"
 

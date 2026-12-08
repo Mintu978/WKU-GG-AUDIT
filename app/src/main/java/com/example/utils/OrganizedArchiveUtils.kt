@@ -107,19 +107,24 @@ object OrganizedArchiveUtils {
                     key = "departments",
                     titleAmharic = "10ሩ ክፍላት እና ጽሕፈት ቤት",
                     sheetName = "10_ክፍላትና_ጽሕፈት_ቤት",
-                    headers = listOf("ኮድ", "ስም", "ዓይነት", "የተመደበ በጀት", "የወጣ በጀት", "አፈጻጸም %", "ኃላፊ", "ጸሐፊ", "የበጀት ሰነድ", "ዓላማ"),
+                    headers = listOf("ኮድ", "ስም", "ዓይነት", "የተመደበ በጀት", "የወጣ በጀት", "የበጀት ሁኔታ", "ኃላፊ", "ጸሐፊ", "የበጀት ሰነድ", "ዓላማ"),
                     rows = orderedUnits.map { d ->
                         val kind = if (ExecutiveOfficeIds.isExecutiveOffice(d)) "የበላይ አስተዳዳሪ (ጽሕፈት ቤት)" else "ክፍል"
+                        val budgetHealth = when {
+                            d.allocatedBudget > 0.0 && d.spentBudget > d.allocatedBudget -> "ከበጀት አልፏል"
+                            d.spentBudget > 0.0 -> "በበጀት ውስጥ"
+                            else -> "ወጪ የለም"
+                        }
                         OrganizedRecordRow(
                             title = d.amharicName,
-                            subtitle = "$kind • በጀት ${MediaAndExportUtils.formatBirr(d.allocatedBudget)} • ወጪ ${MediaAndExportUtils.formatBirr(d.spentBudget)} • ${String.format(Locale.US, "%.1f%%", d.executionPercent)}",
+                            subtitle = "$kind • በጀት ${MediaAndExportUtils.formatBirr(d.allocatedBudget)} • ወጪ ${MediaAndExportUtils.formatBirr(d.spentBudget)} • $budgetHealth",
                             columns = listOf(
                                 d.code,
                                 d.amharicName,
                                 kind,
                                 String.format(Locale.US, "%.2f", d.allocatedBudget),
                                 String.format(Locale.US, "%.2f", d.spentBudget),
-                                String.format(Locale.US, "%.1f%%", d.executionPercent),
+                                budgetHealth,
                                 d.leaderNamePlaceholder,
                                 d.secretaryNamePlaceholder,
                                 d.budgetFileName,
@@ -136,24 +141,23 @@ object OrganizedArchiveUtils {
                     key = "strategic_tasks",
                     titleAmharic = "ዓመታዊ የድርጊት ዕቅድ (Strategic Tasks)",
                     sheetName = "ዓመታዊ_ዕቅድ",
-                    headers = listOf("ኮድ", "ንዑስ ክፍል", "ተግባር", "መለኪያ", "ክብደት", "ዒላማ", "Q1", "Q2", "Q3", "Q4", "ድምር", "ሁኔታ"),
+                    headers = listOf("ኮድ", "ንዑስ ክፍል", "የታቀደው ሥራ", "መለኪያ / KPI", "ሁኔታ", "የተከናወነው ሥራ / ማብራሪያ"),
                     rows = strategicTasks.sortedBy { it.taskCode }.map { t ->
+                        val statusAm = when (t.status) {
+                            "completed" -> "ተጠናቋል"
+                            "in_progress" -> "በሂደት ላይ"
+                            else -> "ገና አልተጀመረም"
+                        }
                         OrganizedRecordRow(
                             title = "${t.taskCode} — ${t.titleAmharic}",
-                            subtitle = "Q1:${t.q1Done} Q2:${t.q2Done} Q3:${t.q3Done} Q4:${t.q4Done} / ዒላማ ${t.targetCount} • ${t.status}",
+                            subtitle = "$statusAm • ${t.kpiMetric.ifBlank { t.notes.take(80) }}",
                             columns = listOf(
                                 t.taskCode,
                                 t.divisionCode,
                                 t.titleAmharic,
-                                t.kpiMetric,
-                                String.format(Locale.US, "%.1f", t.weightPoints),
-                                String.format(Locale.US, "%.1f", t.targetCount),
-                                String.format(Locale.US, "%.1f", t.q1Done),
-                                String.format(Locale.US, "%.1f", t.q2Done),
-                                String.format(Locale.US, "%.1f", t.q3Done),
-                                String.format(Locale.US, "%.1f", t.q4Done),
-                                String.format(Locale.US, "%.1f", t.totalDone),
-                                t.status
+                                t.kpiMetric.ifBlank { "መደበኛ" },
+                                statusAm,
+                                t.notes.ifBlank { t.titleAmharic.take(300) }
                             )
                         )
                     }
@@ -166,19 +170,24 @@ object OrganizedArchiveUtils {
                     key = "monthly_plans",
                     titleAmharic = "ወርሐዊ የድርጊት ዕቅዶች",
                     sheetName = "ወርሐዊ_ዕቅዶች",
-                    headers = listOf("ክፍል", "ወር", "ዓመት", "ተግባር", "የታቀደ በጀት", "አፈጻጸም %", "ሁኔታ", "ተግዳሮት", "የኦዲት አስተያየት"),
+                    headers = listOf("ክፍል", "ወር", "ዓመት", "ተግባር", "የታቀደ በጀት", "ሁኔታ", "ተግዳሮት", "የኦዲት አስተያየት"),
                     rows = monthlyPlans.map { p ->
+                        val planStatusAm = when (p.status) {
+                            "completed" -> "ተጠናቋል"
+                            "reviewed" -> "በኦዲት ተገምግሟል"
+                            "submitted" -> "ቀርቧል"
+                            else -> "ረቂቅ"
+                        }
                         OrganizedRecordRow(
-                            title = "${p.departmentName} — ${p.monthAmharic} (${p.activityTitle})",
-                            subtitle = "አፈጻጸም ${String.format(Locale.US, "%.0f%%", p.actualProgressPercent)} • በጀት ${MediaAndExportUtils.formatBirr(p.plannedBudget)} • ${p.status}",
+                            title = "${p.departmentName} — ${p.monthAmharic} (${p.monthlyObjective.ifBlank { p.activityTitle }})",
+                            subtitle = "$planStatusAm • በጀት ${MediaAndExportUtils.formatBirr(p.plannedBudget)}",
                             columns = listOf(
                                 p.departmentName,
                                 p.monthAmharic,
                                 p.fiscalYear,
-                                p.activityTitle,
+                                p.monthlyObjective.ifBlank { p.activityTitle },
                                 String.format(Locale.US, "%.2f", p.plannedBudget),
-                                String.format(Locale.US, "%.1f%%", p.actualProgressPercent),
-                                p.status,
+                                planStatusAm,
                                 p.deptChallenges.take(300),
                                 p.auditFindingsComments.take(300)
                             )

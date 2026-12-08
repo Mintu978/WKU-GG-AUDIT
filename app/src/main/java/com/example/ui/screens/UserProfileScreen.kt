@@ -81,12 +81,14 @@ fun UserProfileScreen(
         serviceDepartment: String,
         responsibility: String
     ) -> Unit,
+    onDeleteUser: (targetUid: String) -> Unit = {},
     onSignOut: () -> Unit
 ) {
     val isOwner = profile.role == UserRoles.OWNER
     var activeTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var editingMember by remember { mutableStateOf<UserProfile?>(null) }
+    var deletingMember by remember { mutableStateOf<UserProfile?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (isOwner) {
@@ -132,6 +134,7 @@ fun UserProfileScreen(
                 searchQuery = searchQuery,
                 onSearchQueryChange = { searchQuery = it },
                 onEditUser = { editingMember = it },
+                onDeleteUser = { deletingMember = it },
                 onSignOut = onSignOut
             )
         }
@@ -146,6 +149,28 @@ fun UserProfileScreen(
                 onSave = { uid, name, phone, sex, idNum, abat, dept, batch, servDept, resp ->
                     onOwnerUpdateUserProfile(uid, name, phone, sex, idNum, abat, dept, batch, servDept, resp)
                     editingMember = null
+                }
+            )
+        }
+        deletingMember?.let { member ->
+            AlertDialog(
+                onDismissRequest = { deletingMember = null },
+                title = { Text("ተጠቃሚ ከስርዓቱ ይወገድ?") },
+                text = {
+                    Text("${member.displayName.ifBlank { member.email }} (${member.email}) ከስርዓቱ ይወገዳል።")
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onDeleteUser(member.uid)
+                            deletingMember = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson),
+                        modifier = Modifier.testTag("profile_confirm_delete_user_button")
+                    ) { Text("አስወግድ") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deletingMember = null }) { Text("ይቅር") }
                 }
             )
         }
@@ -716,6 +741,7 @@ private fun OwnerMemberProfilesTab(
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     onEditUser: (UserProfile) -> Unit,
+    onDeleteUser: (UserProfile) -> Unit = {},
     onSignOut: () -> Unit
 ) {
     val filteredUsers = remember(allUsers, searchQuery) {
@@ -829,16 +855,32 @@ private fun OwnerMemberProfilesTab(
                         placeholder = "አልተሞላም"
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    Button(
-                        onClick = { onEditUser(member) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("owner_edit_member_profile_${member.uid}")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("መገለጫ አስተካክል")
+                        Button(
+                            onClick = { onEditUser(member) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("owner_edit_member_profile_${member.uid}")
+                        ) {
+                            Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("መገለጫ አስተካክል")
+                        }
+                        if (member.uid != ownerUid && member.role != UserRoles.OWNER) {
+                            OutlinedButton(
+                                onClick = { onDeleteUser(member) },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertCrimson),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("owner_profile_delete_user_${member.uid}")
+                            ) {
+                                Icon(Icons.Filled.Delete, contentDescription = "ተጠቃሚ አስወግድ", modifier = Modifier.size(18.dp))
+                            }
+                        }
                     }
                 }
             }

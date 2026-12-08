@@ -199,9 +199,9 @@ fun buildAutoAggregatedMonthlySummary(
 
         val otherActivitySummary = buildList {
             if (deptPlans.isNotEmpty()) {
-                val avgProg = deptPlans.map { it.actualProgressPercent }.average()
                 val totalBud = deptPlans.sumOf { it.plannedBudget }
-                add("ወርሐዊ ዕቅድ፡ ${deptPlans.size} (አፈጻጸም ${String.format(Locale.US, "%.0f", avgProg)}%, በጀት ${MediaAndExportUtils.formatBirr(totalBud)})")
+                val reviewedOrDone = deptPlans.count { it.status == "completed" || it.status == "reviewed" }
+                add("ወርሐዊ ዕቅድ፡ ${deptPlans.size} (የተገመገሙ/ያለቁ $reviewedOrDone, በጀት ${MediaAndExportUtils.formatBirr(totalBud)})")
             }
             if (deptCourses.isNotEmpty()) {
                 val highCourseRisks = deptCourses.count { it.riskRating.equals("high", ignoreCase = true) }

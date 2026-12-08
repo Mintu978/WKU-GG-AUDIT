@@ -72,6 +72,7 @@ fun LazyListScope.ownerDatabaseItems(
     onOpenAssignRole: (UserProfile) -> Unit,
     onOpenEditProfile: (UserProfile) -> Unit,
     onOpenResetPassword: (UserProfile) -> Unit,
+    onDeleteUserRequest: (UserProfile) -> Unit = {},
     onResolveTicket: (requestId: String, status: String) -> Unit,
     onExportUsersXlsx: () -> Unit,
     onExportUsersDocx: () -> Unit,
@@ -376,6 +377,15 @@ fun LazyListScope.ownerDatabaseItems(
                                 .testTag("owner_change_password_${user.uid}")
                         ) {
                             Icon(Icons.Filled.LockReset, contentDescription = "የይለፍ ቃል ቀይር", modifier = Modifier.size(18.dp))
+                        }
+                        OutlinedButton(
+                            onClick = { onDeleteUserRequest(user) },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertCrimson),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("owner_delete_user_${user.uid}")
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = "ተጠቃሚ አስወግድ", modifier = Modifier.size(18.dp))
                         }
                     }
                 }

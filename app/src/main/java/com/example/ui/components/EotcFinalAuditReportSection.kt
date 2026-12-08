@@ -127,7 +127,9 @@ fun EotcFinalAuditReportTab(
     val divMainTasks = strategicTasks.filter { it.divisionCode == "DIV1_MAIN" }
     val divInspTasks = strategicTasks.filter { it.divisionCode == "DIV2_OPERATIONAL" }
     val divFinTasks = strategicTasks.filter { it.divisionCode == "DIV3_FINANCE" }
-    val avgDeptExec = realTenRelations.map { it.effectiveExecutionPercent }.average().takeIf { !it.isNaN() } ?: 0.0
+    val auditTasksOnly = strategicTasks.filter { it.divisionCode != "DEPT_GOAL" }
+    val completedAuditTasks = auditTasksOnly.count { it.status == "completed" }
+    val inProgressAuditTasks = auditTasksOnly.count { it.status == "in_progress" }
     val unsettledExpenses = financeLedger.count { it.entryType == "expense" && !it.settledFlag }
     val combinedHighRisks = fourFormsAnalysis.totalCombinedHighRisks
 
@@ -636,20 +638,20 @@ fun EotcFinalAuditReportTab(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "አማካይ የክፍሉ ዕቅድ አፈጻጸም",
+                                text = "የክፍሉ ዕቅድ እና ተግባራት አፈጻጸም",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = ComplianceEmerald
                             )
                             Text(
-                                text = "ዋና: ${divMainTasks.size} • ኢንስፔክሽን: ${divInspTasks.size} • ፋይናንስ: ${divFinTasks.size} ተግባራት",
+                                text = "ዋና: ${divMainTasks.size} • ኢንስፔክሽን: ${divInspTasks.size} • ፋይናንስ: ${divFinTasks.size} (በሂደት ላይ: $inProgressAuditTasks)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Text(
-                            text = "${String.format(Locale.US, "%.1f", metrics.planExecutionPercent)}%",
-                            style = MaterialTheme.typography.titleLarge,
+                            text = "$completedAuditTasks / ${auditTasksOnly.size} ተጠናቅቀዋል",
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = ComplianceEmerald
                         )
@@ -674,36 +676,41 @@ fun EotcFinalAuditReportTab(
                 ) {
                     Row {
                         PaperTableHeaderCell("ተ.ቁ", 42.dp)
-                        PaperTableHeaderCell("ዕቅድ / ዓቢይ ተግባር", 180.dp)
-                        PaperTableHeaderCell("መለኪያ", 84.dp)
-                        PaperTableHeaderCell("የዓመቱ ዕቅድ", 72.dp)
-                        PaperTableHeaderCell("ክንውን", 66.dp)
-                        PaperTableHeaderCell("ክንውን %", 68.dp)
-                        PaperTableHeaderCell("ማብራሪያ", 140.dp)
+                        PaperTableHeaderCell("የታቀደው ሥራ", 190.dp)
+                        PaperTableHeaderCell("መለኪያ / ዓላማ", 110.dp)
+                        PaperTableHeaderCell("የክንውን ሁኔታ", 104.dp)
+                        PaperTableHeaderCell("የተከናወነው ሥራ / ማብራሪያ", 196.dp)
                     }
                     if (strategicTasks.isEmpty()) {
                         Row {
                             PaperTableDataCell("—", 42.dp)
-                            PaperTableDataCell("በ3.1 የዕቅድ ተግባራት ሲመዘገቡ እዚህ ይታያሉ", 610.dp, textAlign = TextAlign.Start)
+                            PaperTableDataCell("በ3.1 የዕቅድ ተግባራት ሲመዘገቡ እዚህ ይታያሉ", 600.dp, textAlign = TextAlign.Start)
                         }
                     } else {
                         strategicTasks.forEachIndexed { idx, task ->
-                            val pct = task.completionRatio * 100.0
+                            val statusColor = when (task.status) {
+                                "completed" -> ComplianceEmerald
+                                "in_progress" -> HeritageGold
+                                else -> AlertCrimson
+                            }
                             val rowBg = if (idx % 2 == 1) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f) else Color.Transparent
                             Row {
                                 PaperTableDataCell("${idx + 1}", 42.dp, backgroundColor = rowBg)
-                                PaperTableDataCell(task.titleAmharic, 180.dp, textAlign = TextAlign.Start, backgroundColor = rowBg)
-                                PaperTableDataCell(task.kpiMetric.ifBlank { "በቁጥር" }, 84.dp, backgroundColor = rowBg)
-                                PaperTableDataCell(formatPlanNum(task.targetCount), 72.dp, backgroundColor = rowBg)
-                                PaperTableDataCell(formatPlanNum(task.totalDone), 66.dp, backgroundColor = rowBg)
+                                PaperTableDataCell(task.titleAmharic, 190.dp, textAlign = TextAlign.Start, backgroundColor = rowBg)
+                                PaperTableDataCell(task.kpiMetric.ifBlank { "መደበኛ" }, 110.dp, backgroundColor = rowBg)
                                 PaperTableDataCell(
-                                    text = "${String.format(Locale.US, "%.0f", pct)}%",
-                                    width = 68.dp,
+                                    text = planStatusLabelAmharic(task.status),
+                                    width = 104.dp,
                                     bold = true,
                                     backgroundColor = rowBg,
-                                    textColor = if (pct >= 75.0) ComplianceEmerald else if (pct >= 50.0) HeritageGold else AlertCrimson
+                                    textColor = statusColor
                                 )
-                                PaperTableDataCell(task.notes.ifBlank { task.status }, 140.dp, textAlign = TextAlign.Start, backgroundColor = rowBg)
+                                PaperTableDataCell(
+                                    text = task.notes.ifBlank { task.kpiMetric.ifBlank { "—" } },
+                                    width = 196.dp,
+                                    textAlign = TextAlign.Start,
+                                    backgroundColor = rowBg
+                                )
                             }
                         }
                     }
@@ -792,7 +799,7 @@ fun EotcFinalAuditReportTab(
                         )
                         FinalReportMetricRow(
                             label = "ምልዓተ ጉባኤ የተሟላ",
-                            value = "$quorumMetCount / $totalInspections (${String.format(Locale.US, "%.0f", fourFormsAnalysis.inspectionQuorumRatePct)}%)"
+                            value = "$quorumMetCount / $totalInspections ስብሰባ"
                         )
                         FinalReportMetricRow(
                             label = "ድምር ከፍተኛ ስጋት",
@@ -800,8 +807,8 @@ fun EotcFinalAuditReportTab(
                             valueColor = if (combinedHighRisks > 0) AlertCrimson else ComplianceEmerald
                         )
                         FinalReportMetricRow(
-                            label = "የ10ሩ ክፍላት አማካይ አፈጻጸም",
-                            value = "${String.format(Locale.US, "%.0f", avgDeptExec)}%",
+                            label = "ከዕቅድ ጋር የተጣጣሙ ክፍላት",
+                            value = "${verification.alignedCount} / ${allUnitRelations.size} ክፍላት",
                             valueColor = AuditSapphire
                         )
                     }
@@ -884,7 +891,7 @@ fun EotcFinalAuditReportTab(
                                         )
                                     }
                                     Text(
-                                        text = "አፈጻጸም: ${String.format(Locale.US, "%.0f", rel.effectiveExecutionPercent)}%  |  ወርሃዊ ዕቅድ: ${rel.monthlyPlans.size}  |  ኢንስፔክሽን: ${rel.inspections.size}",
+                                        text = "ዓመታዊ ሰነድ: ${rel.annualDocuments.size}  |  ወርሃዊ ዕቅድ: ${rel.monthlyPlans.size}  |  ኢንስፔክሽን: ${rel.inspections.size}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1187,10 +1194,9 @@ private fun FourOperationalFormsAnalysisCard(
             accent = AuditSapphire,
             metrics = listOf(
                 "ዓይነት" to "መደበኛ ${analysis.inspectionRegular}  |  አስቸኳይ ${analysis.inspectionEmergency}",
-                "ምልዓተ ጉባኤ" to "${analysis.inspectionQuorumMet}/${analysis.inspectionTotal} (${String.format(Locale.US, "%.1f", analysis.inspectionQuorumRatePct)}%)",
-                "አማካይ ተሳትፎ" to "${String.format(Locale.US, "%.1f", analysis.inspectionAvgAttendancePct)}%",
+                "ምልዓተ ጉባኤ የተሟላ" to "${analysis.inspectionQuorumMet} / ${analysis.inspectionTotal}",
                 "ስጋት (ከፍ / መካ / ዝቅ)" to "${analysis.inspectionHighRisk} / ${analysis.inspectionMediumRisk} / ${analysis.inspectionLowRisk}",
-                "የተፈቱ ቅጾች" to "${analysis.inspectionResolved}/${analysis.inspectionTotal} (${String.format(Locale.US, "%.0f", analysis.inspectionResolutionRatePct)}%)",
+                "የተፈቱ ቅጾች" to "${analysis.inspectionResolved} / ${analysis.inspectionTotal}",
                 "ምዘና (ጥሩ / ማሻሻያ / አጥጋቢ ያልሆነ)" to "${analysis.inspectionSatisfactory} / ${analysis.inspectionNeedsImprovement} / ${analysis.inspectionUnsatisfactory}"
             )
         )
@@ -1201,7 +1207,7 @@ private fun FourOperationalFormsAnalysisCard(
             accent = HeritageGold,
             metrics = listOf(
                 "የተሸፈኑ ወራት" to analysis.monthlySummaryMonths.joinToString("፣ ").ifBlank { "ገና አልተመዘገበም" },
-                "በአማካይ የታዩ ክፍላት" to String.format(Locale.US, "%.1f", analysis.monthlySummaryAvgDeptsAudited),
+                "የታዩ ክፍላት (አማካይ)" to String.format(Locale.US, "%.1f ክፍላት", analysis.monthlySummaryAvgDeptsAudited),
                 "ድምር ስጋት (ከፍ / መካ / ዝቅ)" to "${analysis.monthlySummaryHighRiskTotal} / ${analysis.monthlySummaryMediumRiskTotal} / ${analysis.monthlySummaryLowRiskTotal}",
                 "የማዕከል ምዘና" to "በጣም ጥሩ ${analysis.monthlySummarySatisfactory}  |  ማሻሻያ ${analysis.monthlySummaryNeedsImprovement}  |  አጥጋቢ ያልሆነ ${analysis.monthlySummaryUnsatisfactory}"
             ),
@@ -1214,7 +1220,6 @@ private fun FourOperationalFormsAnalysisCard(
             accent = ComplianceEmerald,
             metrics = listOf(
                 "ጠቅላላ ተማሪዎች" to "${analysis.courseTotalStudents} (ወንድ ${analysis.courseMaleStudents} / ሴት ${analysis.courseFemaleStudents})",
-                "የሴቶች ድርሻ" to "${String.format(Locale.US, "%.1f", analysis.courseFemaleRatioPct)}%",
                 "የተፈተሹ ኮርሶች እና ባቾች" to "${analysis.courseUniqueTitles.size} ኮርስ (${analysis.courseUniqueBatches.joinToString("፣ ").ifBlank { "—" }})",
                 "ስጋት (ከፍ / መካ / ዝቅ)" to "${analysis.courseHighRisk} / ${analysis.courseMediumRisk} / ${analysis.courseLowRisk}"
             ),
@@ -1231,7 +1236,6 @@ private fun FourOperationalFormsAnalysisCard(
             metrics = listOf(
                 "የተሸፈኑ ክፍላት" to "${analysis.monthlyPlanDeptsCovered} / $departmentsCount",
                 "ወራት" to analysis.monthlyPlanMonths.joinToString("፣ ").ifBlank { "—" },
-                "አማካይ የክንውን መጠን" to "${String.format(Locale.US, "%.1f", analysis.monthlyPlanAvgProgressPct)}%",
                 "ጠቅላላ የታቀደ በጀት" to MediaAndExportUtils.formatBirr(analysis.monthlyPlanTotalBudget),
                 "ሁኔታ" to "ያለቀ ${analysis.monthlyPlanCompleted}  |  የተገመገመ ${analysis.monthlyPlanReviewed}  |  የቀረበ ${analysis.monthlyPlanSubmitted}  |  ረቂቅ ${analysis.monthlyPlanDraft}"
             ),
@@ -1428,7 +1432,7 @@ private fun PlanVerificationSummaryCard(
                             )
                             FinalReportMetricRow(
                                 label = "ወርሃዊ ዕቅድ",
-                                value = "${item.monthlyPlansCount} (${String.format(Locale.US, "%.0f", item.executionPercent)}%)"
+                                value = if (item.monthlyPlansCount > 0) "${item.monthlyPlansCount} ዕቅድ" else "አልቀረበም"
                             )
                             FinalReportMetricRow(
                                 label = "ኢንስፔክሽን",
