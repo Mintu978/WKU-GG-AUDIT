@@ -27,16 +27,43 @@ import com.example.utils.AppUpdateUiState
 import java.io.File
 import java.util.Locale
 
+/**
+ * Lightweight post-startup & foreground update coordinator:
+ * - Waits briefly after initial screen render so Frame 1 SurfaceSyncGroup stays smooth.
+ * - Automatically checks GitHub Releases on launch and whenever the app returns to the foreground.
+ * - Prompts the user with a clean Material 3 dialog offering 1-tap download & in-place install
+ *   when a newer versionCode is published.
+ */
 @Composable
-fun AppUpdateStatusBanner(settings: SystemSettings) {
+fun AutoAppUpdatePromptHost(settings: SystemSettings = SystemSettings()) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by AppUpdateManager.uiState.collectAsStateWithLifecycle()
-    val dismissedCode by AppUpdateManager.bannerDismissedForCode.collectAsStateWithLifecycle()
+    val dismissedDialogCode by AppUpdateManager.dialogDismissedForCode.collectAsStateWithLifecycle()
 
-    DisposableEffect(lifecycleOwner, context, settings.githubUpdateRepo, settings.latestApkDownloadUrl, settings.latestAppVersionCode) {
+    LaunchedEffect(
+        settings.githubUpdateRepo,
+        settings.latestApkDownloadUrl,
+        settings.latestAppVersionCode
+    ) {
+        kotlinx.coroutines.delay(1_600L)
+        AppUpdateManager.checkForUpdatesIfDue(context, settings)
+    }
+
+    DisposableEffect(
+        lifecycleOwner,
+        context,
+        settings.githubUpdateRepo,
+        settings.latestApkDownloadUrl,
+        settings.latestAppVersionCode
+    ) {
+        var skippedInitialAttach = false
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                if (!skippedInitialAttach) {
+                    skippedInitialAttach = true
+                    return@LifecycleEventObserver
+                }
                 AppUpdateManager.resumeIfPermissionGranted(context)
                 AppUpdateManager.checkForUpdatesIfDue(context, settings)
             }
@@ -44,6 +71,133 @@ fun AppUpdateStatusBanner(settings: SystemSettings) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+
+    when (val state = uiState) {
+        is AppUpdateUiState.UpdateAvailable -> {
+            if (dismissedDialogCode != state.info.versionCode) {
+                AlertDialog(
+                    onDismissRequest = { AppUpdateManager.dismissDialogFor(state.info.versionCode) },
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Filled.Download,
+                            contentDescription = null,
+                            tint = AuditSapphire
+                        )
+                    },
+                    title = {
+                        Text(
+                            text = "አዲስ ማዘመኛ ዝግጁ ነው (v${state.info.versionName})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "አሁን ያለው ስሪት፡ v${AppUpdateManager.installedVersionName()} (build ${AppUpdateManager.installedVersionCode()}) → አዲስ ስሪት፡ v${state.info.versionName} (build ${state.info.versionCode})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val sizeLabel = formatBytesLabel(state.info.apkSizeBytes)
+                            if (sizeLabel.isNotBlank()) {
+                                Text(
+                                    text = "የፋይል መጠን፡ $sizeLabel",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AuditSapphire
+                                )
+                            }
+                            if (state.info.releaseNotes.isNotBlank()) {
+                                Text(
+                                    text = state.info.releaseNotes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = { AppUpdateManager.startDownloadAndInstall(context, state.info) },
+                            modifier = Modifier.testTag("auto_update_dialog_install_button")
+                        ) {
+                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("አዘምን / Update")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = { AppUpdateManager.dismissDialogFor(state.info.versionCode) },
+                            modifier = Modifier.testTag("auto_update_dialog_later_button")
+                        ) {
+                            Text("በኋላ / Later")
+                        }
+                    }
+                )
+            }
+        }
+
+        is AppUpdateUiState.PermissionRequired -> {
+            AlertDialog(
+                onDismissRequest = { AppUpdateManager.resetState() },
+                icon = { Icon(Icons.Filled.Shield, contentDescription = null, tint = HeritageGold) },
+                title = { Text("ማዘመኛ ለመጫን ፍቃድ ያስፈልጋል") },
+                text = {
+                    Text(
+                        text = "\"Allow from this source\" ፍቃድ አንድ ጊዜ ከከፈቱ በኋላ ሲመለሱ ማዘመኛው በራስ-ሰር ይወርዳል እና ይጫናል።",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = { AppUpdateManager.openUnknownSourcesSettings(context) }) {
+                        Text("ፍቃድ ክፈት")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { AppUpdateManager.resetState() }) {
+                        Text("ዝጋ")
+                    }
+                }
+            )
+        }
+
+        is AppUpdateUiState.ReadyToInstall -> {
+            AlertDialog(
+                onDismissRequest = { AppUpdateManager.resetState() },
+                icon = { Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = ComplianceEmerald) },
+                title = { Text("v${state.info.versionName} ለመጫን ዝግጁ ነው") },
+                text = {
+                    Text(
+                        text = "አዲሱን የመተግበሪያ ስሪት ሳይሰረዝ ለማዘመን ከታች \"ጫን / Install\" የሚለውን ይጫኑ።",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { AppUpdateManager.launchApkInstaller(context, File(state.apkPath)) },
+                        colors = ButtonDefaults.buttonColors(containerColor = ComplianceEmerald)
+                    ) {
+                        Text("ጫን / Install")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { AppUpdateManager.resetState() }) {
+                        Text("ዝጋ")
+                    }
+                }
+            )
+        }
+
+        else -> Unit
+    }
+}
+
+@Composable
+fun AppUpdateStatusBanner(settings: SystemSettings) {
+    val context = LocalContext.current
+    val uiState by AppUpdateManager.uiState.collectAsStateWithLifecycle()
+    val dismissedCode by AppUpdateManager.bannerDismissedForCode.collectAsStateWithLifecycle()
 
     when (val state = uiState) {
         is AppUpdateUiState.UpdateAvailable -> {

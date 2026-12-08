@@ -19,12 +19,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -37,12 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.auth.AuthManager
-import com.example.data.firestore.FirestoreProvider
 import com.example.data.model.AccessRequest
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import com.example.data.model.BOOTSTRAPPED_OWNER_EMAIL
 import com.example.data.model.SexOptions
 import com.example.data.model.UserProfile
@@ -64,10 +57,12 @@ import com.example.ui.theme.LoginIndigoGlow
 import com.example.ui.theme.LoginIndigoGlowSoft
 import com.example.ui.theme.LoginTextMuted
 import com.example.ui.theme.LoginTextPrimary
+import kotlinx.coroutines.Job
 
 /**
- * Clean 1-tap Google Sign-In screen backed exclusively by Firebase Auth + Jetpack Credential Manager
- * (`GetSignInWithGoogleOption`). Works immediately for both new and existing users with zero manual setup.
+ * Effortless 1-tap Google Sign-In screen backed exclusively by Firebase Auth + Jetpack Credential Manager
+ * (`GetSignInWithGoogleOption`). Works immediately for both new and existing users — no password or
+ * manual registration form required to enter the app.
  */
 @Composable
 fun SignInScreen(
@@ -75,57 +70,26 @@ fun SignInScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var credentialManager by remember(context) { mutableStateOf<androidx.credentials.CredentialManager?>(null) }
+    val credentialManager = remember(context) { AuthManager.getCredentialManagerOrNull(context) }
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var mismatchedApkSha1 by remember { mutableStateOf<String?>(null) }
     var sha1Copied by remember { mutableStateOf(false) }
-    var autoSignInJob by remember { mutableStateOf<Job?>(null) }
     var activeAuthJob by remember { mutableStateOf<Job?>(null) }
-
-    LaunchedEffect(Unit) {
-        // Let the first rendered frame commit its SurfaceSyncGroup cleanly before
-        // initializing CredentialManager Binder connections or Firestore SQLite cache.
-        delay(1_200L)
-        val cm = credentialManager ?: AuthManager.getCredentialManagerOrNull(context).also {
-            credentialManager = it
-        }
-        scope.launch(Dispatchers.IO) {
-            runCatching { FirestoreProvider.getInstance(context.applicationContext) }
-        }
-        // Fast silent auto sign-in for returning authorized users (skipped after manual sign-out)
-        if (!AuthManager.skipNextAutoSignIn && !isLoading) {
-            autoSignInJob = AuthManager.attemptAutoSignIn(
-                context = context,
-                credentialManager = cm,
-                scope = scope,
-                onAuthSuccess = {
-                    isLoading = false
-                    onAuthCompleted()
-                },
-                onUnauthenticated = { /* Stay quietly on the 1-tap Google button */ }
-            )
-        }
-    }
 
     val handleGoogleAuth: () -> Unit = {
         if (!isLoading) {
-            autoSignInJob?.cancel()
-            autoSignInJob = null
             activeAuthJob?.cancel()
             isLoading = true
             errorMessage = null
             infoMessage = null
             mismatchedApkSha1 = null
             sha1Copied = false
-            val cm = credentialManager ?: AuthManager.getCredentialManagerOrNull(context).also {
-                credentialManager = it
-            }
             activeAuthJob = AuthManager.signInInteractive(
                 context = context,
-                credentialManager = cm,
+                credentialManager = credentialManager,
                 scope = scope,
                 onAuthSuccess = {
                     isLoading = false
@@ -240,11 +204,11 @@ fun SignInScreen(
                                 enabled = !isLoading,
                                 shape = CircleShape,
                                 color = LoginCardSurface,
-                                border = BorderStroke(1.5.dp, LoginBrandIndigo.copy(alpha = 0.35f)),
+                                border = BorderStroke(1.5.dp, LoginBrandIndigo.copy(alpha = 0.45f)),
                                 shadowElevation = 0.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(54.dp)
+                                    .height(56.dp)
                                     .testTag("google_circle_sign_in_button")
                             ) {
                                 Row(
@@ -296,7 +260,7 @@ fun SignInScreen(
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Text(
-                                        text = "የይለፍ ቃል አያስፈልግም — አዲስ ተጠቃሚዎች በራስ-ሰር በጎብኚነት ይመዘገባሉ፤ ኃላፊው ሚና ይመድባል።",
+                                        text = "በአንድ ንክኪ በቀጥታ ይግቡ — የይለፍ ቃልም ሆነ ረጅም ቅጽ መሙላት አያስፈልግም።",
                                         fontSize = 12.sp,
                                         color = LoginTextMuted
                                     )
@@ -394,8 +358,9 @@ fun SignInScreen(
 }
 
 /**
- * First-time Profile Completion Screen for newly signed-in Google users without a Firestore profile yet.
- * Collects Full Name, Phone Number, Sex, and ID Number.
+ * Fallback profile completion screen shown ONLY if automatic 1-tap registration could not complete
+ * (e.g., offline network). Only Full Name (pre-filled from Google) is required; Phone, Sex, and ID
+ * are optional so users can enter the app effortlessly and update details later on their Profile page.
  */
 @Composable
 fun CompleteProfileScreen(
@@ -406,33 +371,18 @@ fun CompleteProfileScreen(
     onSubmitProfile: (fullName: String, phone: String, sex: String, idNumber: String) -> Unit,
     onSignOut: () -> Unit
 ) {
-    val pending = remember(email) {
-        AuthManager.pendingSignUpProfile?.takeIf {
-            it.email.equals(email, ignoreCase = true) &&
-                it.fullName.isNotBlank() &&
-                it.phone.isNotBlank() &&
-                it.idNumber.isNotBlank()
+    val fallbackName = remember(defaultName, email) {
+        defaultName.trim().ifBlank {
+            email.substringBefore("@").trim().ifBlank { "WKU Member" }
         }
     }
-    var autoSubmitted by remember { mutableStateOf(false) }
-
-    LaunchedEffect(pending) {
-        if (pending != null && !autoSubmitted) {
-            autoSubmitted = true
-            onSubmitProfile(pending.fullName, pending.phone, pending.sex, pending.idNumber)
-            AuthManager.pendingSignUpProfile = null
-        }
-    }
-
     val isBootstrapOwner = remember(email) {
         email.equals(BOOTSTRAPPED_OWNER_EMAIL, ignoreCase = true)
     }
-    var fullName by remember(defaultName, pending) {
-        mutableStateOf(pending?.fullName ?: defaultName)
-    }
-    var phone by remember(pending) { mutableStateOf(pending?.phone.orEmpty()) }
-    var sex by remember(pending) { mutableStateOf(pending?.sex?.ifBlank { SexOptions.MALE } ?: SexOptions.MALE) }
-    var idNumber by remember(pending) { mutableStateOf(pending?.idNumber.orEmpty()) }
+    var fullName by remember(fallbackName) { mutableStateOf(fallbackName) }
+    var phone by remember { mutableStateOf("") }
+    var sex by remember { mutableStateOf("") }
+    var idNumber by remember { mutableStateOf("") }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -456,7 +406,7 @@ fun CompleteProfileScreen(
                 FellowshipLogoImage(customLogoBase64 = "", size = 72.dp)
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = "መረጃዎን ያጠናቅቁ",
+                    text = "መግቢያዎን ያረጋግጡ",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.primary,
                     textAlign = TextAlign.Center
@@ -497,7 +447,7 @@ fun CompleteProfileScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "አዲስ መለያዎች በጎብኚነት ይመዘገባሉ። ከምዝገባ በኋላ የክፍሉ ኃላፊ ሚናዎን ሊመድብልዎ ይችላል።",
+                                text = "ስምዎን ብቻ አረጋግጠው በቀጥታ ይግቡ። ሌሎች መረጃዎች አማራጭ ናቸው፤ በኋላ በመገለጫ ገጽዎ ማስተካከል ይችላሉ።",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(12.dp)
@@ -520,7 +470,7 @@ fun CompleteProfileScreen(
                     OutlinedTextField(
                         value = phone,
                         onValueChange = { phone = it },
-                        label = { Text("ስልክ ቁጥር *") },
+                        label = { Text("ስልክ ቁጥር (አማራጭ)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         modifier = Modifier
@@ -529,7 +479,7 @@ fun CompleteProfileScreen(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    Text("ጾታ *", style = MaterialTheme.typography.labelLarge)
+                    Text("ጾታ (አማራጭ)", style = MaterialTheme.typography.labelLarge)
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -538,7 +488,7 @@ fun CompleteProfileScreen(
                         SexOptions.ALL.forEach { option ->
                             FilterChip(
                                 selected = sex == option,
-                                onClick = { sex = option },
+                                onClick = { sex = if (sex == option) "" else option },
                                 label = { Text(if (option == SexOptions.MALE) "ወንድ" else "ሴት") },
                                 modifier = Modifier
                                     .weight(1f)
@@ -552,7 +502,7 @@ fun CompleteProfileScreen(
                     OutlinedTextField(
                         value = idNumber,
                         onValueChange = { idNumber = it },
-                        label = { Text("መታወቂያ ቁጥር *") },
+                        label = { Text("መታወቂያ ቁጥር (አማራጭ)") },
                         placeholder = { Text("ለምሳሌ፡ WKU/1234/16") },
                         singleLine = true,
                         modifier = Modifier
@@ -565,7 +515,7 @@ fun CompleteProfileScreen(
                         onClick = {
                             onSubmitProfile(fullName.trim(), phone.trim(), sex, idNumber.trim())
                         },
-                        enabled = !isBusy && fullName.isNotBlank() && phone.isNotBlank() && idNumber.isNotBlank(),
+                        enabled = !isBusy && fullName.isNotBlank(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
@@ -578,7 +528,7 @@ fun CompleteProfileScreen(
                                 strokeWidth = 2.dp
                             )
                         } else {
-                            Text("መዝግብና ቀጥል")
+                            Text("ግባ / ቀጥል")
                         }
                     }
                     Spacer(modifier = Modifier.height(8.dp))

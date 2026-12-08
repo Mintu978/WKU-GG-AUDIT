@@ -42,8 +42,8 @@
     <string name="auth_title">የዲጂታል ኦዲት ፖርታል</string>
     <string name="auth_subtitle">የወልቂጤ ዩኒቨርሲቲ ግቢ ጉባኤ ኦዲትና ኢንስፔክሽን ክፍል</string>
     <string name="auth_welcome_back">እንኳን ደህና መጡ</string>
-    <string name="auth_welcome_subtitle">በጎግል መለያዎ በአንድ ንክኪ ይግቡ — ለአዲስም ሆነ ለነባር አባላት ይሠራል</string>
-    <string name="auth_google_sign_in">በጎግል ይግቡ</string>
+    <string name="auth_welcome_subtitle">በጎግል መለያዎ በአንድ ንክኪ በቀጥታ ይግቡ</string>
+    <string name="auth_google_sign_in">በጎግል ይግቡ • Sign in with Google</string>
     <string name="auth_signing_in">በመግባት ላይ…</string>
     <string name="auth_pending_title">የፍቃድ ማረጋገጫ በመጠባበቅ ላይ</string>
     <string name="auth_pending_body">መለያዎ ተመዝግቧል። የኦዲት ክፍል ኃላፊው እስኪያጸድቁትና ሚናዎን እስኪሰጡ ድረስ ይጠብቁ።</string>

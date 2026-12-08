@@ -4,6 +4,8 @@ on:
   push:
     branches-ignore:
       - gh-pages
+    tags-ignore:
+      - '**'
   workflow_dispatch:
 
 concurrency:
@@ -15,7 +17,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build WKU Audit APK
+    name: Build, Verify & Release WKU Audit APK
     runs-on: ubuntu-latest
 
     steps:
@@ -47,13 +49,17 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Prepare debug keystore, environment, and Firebase config
+      - name: Prepare signing keystore, environment, and Firebase config
         shell: bash
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+          RELEASE_REPO: ${{ secrets.RELEASE_REPO }}
         run: |
+          TARGET_REPO="${RELEASE_REPO:-${{ github.repository }}}"
+          echo "TARGET_RELEASE_REPO=${TARGET_REPO}" >> "$GITHUB_ENV"
+
           if [ ! -f debug.keystore ]; then
             if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
               printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > debug.keystore || rm -f debug.keystore
@@ -63,21 +69,12 @@ jobs:
               echo "Restored debug.keystore from repository debug.keystore.base64."
             fi
             if ! keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
-              echo "::warning::DEBUG_KEYSTORE_BASE64 secret not set and debug.keystore.base64 not found — generating a temporary random keystore (Google Sign-In will fail until you add DEBUG_KEYSTORE_BASE64 in GitHub Actions secrets)."
-              rm -f debug.keystore
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
+              echo "::error::Valid debug.keystore not found. Commit debug.keystore.base64 or set DEBUG_KEYSTORE_BASE64 so every release keeps the same signing key."
+              exit 1
             fi
           fi
           SHA1_HEX=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 "SHA1:" | sed 's/.*SHA1:[[:space:]]*//; s/://g' | tr '[:upper:]' '[:lower:]')
-          echo "Active debug.keystore SHA-1: $SHA1_HEX"
+          echo "Active signing keystore SHA-1: $SHA1_HEX"
           if [ ! -f .env ]; then
             if [ -f .env.example ]; then
               cp .env.example .env
@@ -111,53 +108,124 @@ jobs:
             echo "::error::app/google-services.json still contains placeholder remixed-project-id. Update your GOOGLE_SERVICES_JSON secret with the provisioned app/google-services.json from AI Studio."
             exit 1
           fi
-          if [ -f app/google-services.json ] && [ -n "$SHA1_HEX" ]; then
-            if grep -qi "$SHA1_HEX" app/google-services.json; then
-              echo "Verified: debug.keystore SHA-1 matches app/google-services.json."
-            else
-              echo "::warning::debug.keystore SHA-1 ($SHA1_HEX) does not match app/google-services.json! Add the DEBUG_KEYSTORE_BASE64 secret (copied from debug.keystore.base64 in AI Studio) so Google Sign-In works."
-            fi
+          if ! grep -qi "$SHA1_HEX" app/google-services.json; then
+            echo "::error::Signing keystore SHA-1 ($SHA1_HEX) does not match app/google-services.json! Aborting so a broken APK is never published."
+            exit 1
+          fi
+          echo "Verified: signing keystore SHA-1 matches app/google-services.json."
+
+      - name: Compute strictly monotonic versionCode and versionName
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          RUN_NUM="${{ github.run_number }}"
+          CANDIDATE_CODE=$(( 100000 + RUN_NUM ))
+
+          # Inspect the latest published GitHub Release (if any) to guarantee strict monotonic bumping
+          PREV_CODE=0
+          PREV_JSON=$(gh release download --repo "$TARGET_RELEASE_REPO" --pattern "version.json" --output - 2>/dev/null || true)
+          if [ -z "$PREV_JSON" ]; then
+            PREV_JSON=$(gh release download latest-apk --repo "$TARGET_RELEASE_REPO" --pattern "version.json" --output - 2>/dev/null || true)
+          fi
+          if [ -n "$PREV_JSON" ]; then
+            PREV_CODE=$(printf '%s' "$PREV_JSON" | python3 -c 'import json,sys; print(int(json.load(sys.stdin).get("versionCode", 0)))' 2>/dev/null || echo 0)
           fi
 
-      - name: Build Debug APK with automatic monotonic version
+          if [ "$CANDIDATE_CODE" -le "$PREV_CODE" ]; then
+            VERSION_CODE=$(( PREV_CODE + 1 ))
+          else
+            VERSION_CODE="$CANDIDATE_CODE"
+          fi
+          PATCH_NUM=$(( VERSION_CODE - 100000 ))
+          if [ "$PATCH_NUM" -lt 1 ]; then
+            PATCH_NUM="$RUN_NUM"
+          fi
+          VERSION_NAME="1.0.${PATCH_NUM}"
+          RELEASE_TAG="v${VERSION_NAME}"
+          APK_ASSET_NAME="WKU-Audit-${RELEASE_TAG}.apk"
+
+          echo "Target release repository: ${TARGET_RELEASE_REPO}"
+          echo "Previous published versionCode: ${PREV_CODE}"
+          echo "Bumped versionCode: ${VERSION_CODE} (versionName=${VERSION_NAME}, tag=${RELEASE_TAG})"
+          {
+            echo "APK_VERSION_CODE=${VERSION_CODE}"
+            echo "APK_VERSION_NAME=${VERSION_NAME}"
+            echo "RELEASE_TAG=${RELEASE_TAG}"
+            echo "APK_ASSET_NAME=${APK_ASSET_NAME}"
+          } >> "$GITHUB_ENV"
+
+      - name: Build, Test & Verify Signed APK (failed pushes stop here and are ignored)
+        id: build_and_verify
         shell: bash
         env:
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
         run: |
           set -o pipefail
-          RUN_NUM="${{ github.run_number }}"
-          VERSION_CODE=$(( 100000 + RUN_NUM ))
-          VERSION_NAME="1.0.${RUN_NUM}"
-          echo "APK_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
-          echo "APK_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
-
-          gradle :app:assembleDebug \
+          gradle :app:testDebugUnitTest :app:assembleDebug \
             --no-daemon \
             --no-configuration-cache \
             --max-workers=2 \
-            -PVERSION_CODE="$VERSION_CODE" \
-            -PVERSION_NAME="$VERSION_NAME" \
-            -PUPDATE_REPO="${{ github.repository }}" \
+            -PVERSION_CODE="$APK_VERSION_CODE" \
+            -PVERSION_NAME="$APK_VERSION_NAME" \
+            -PUPDATE_REPO="$TARGET_RELEASE_REPO" \
             -PBUILD_COMMIT_SHA="${{ github.sha }}" \
             --stacktrace 2>&1 | tee build-apk.log
 
+          APK_SRC=$(find app/build/outputs/apk/debug -maxdepth 1 -name "*.apk" | head -n 1)
+          if [ -z "$APK_SRC" ] || [ ! -s "$APK_SRC" ]; then
+            echo "::error::APK output missing or empty. Ignoring this push without publishing."
+            exit 1
+          fi
+
           mkdir -p dist
-          cp app/build/outputs/apk/debug/*.apk dist/WKU-Audit.apk
+          cp "$APK_SRC" "dist/${APK_ASSET_NAME}"
+          cp "dist/${APK_ASSET_NAME}" dist/WKU-Audit.apk
+
+          APK_SIZE=$(wc -c < "dist/${APK_ASSET_NAME}" | tr -d ' ')
+          if [ "$APK_SIZE" -lt 1000000 ]; then
+            echo "::error::Packaged APK is unexpectedly small (${APK_SIZE} bytes). Ignoring this push without publishing."
+            exit 1
+          fi
+
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          AAPT2_BIN=$(find "$SDK_DIR/build-tools" -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$AAPT2_BIN" ]; then
+            BADGING=$("$AAPT2_BIN" dump badging "dist/${APK_ASSET_NAME}" | head -n 2)
+            echo "Verified packaged APK metadata:"
+            echo "$BADGING"
+            if ! printf '%s' "$BADGING" | grep -q "name='com.aistudio.wkuaudit.ggklhd'"; then
+              echo "::error::Packaged APK applicationId mismatch! Ignoring this push."
+              exit 1
+            fi
+            if ! printf '%s' "$BADGING" | grep -q "versionCode='${APK_VERSION_CODE}'"; then
+              echo "::error::Packaged APK versionCode did not match expected ${APK_VERSION_CODE}! Ignoring this push."
+              exit 1
+            fi
+          fi
+
+          APKSIGNER_BIN=$(find "$SDK_DIR/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER_BIN" ]; then
+            "$APKSIGNER_BIN" verify "dist/${APK_ASSET_NAME}"
+            echo "Verified APK signature integrity with apksigner."
+          fi
 
           SHA1_COLON=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 "SHA1:" | sed 's/.*SHA1:[[:space:]]*//')
-          APK_SIZE=$(wc -c < dist/WKU-Audit.apk | tr -d ' ')
           COMMIT_MSG=$(git log -1 --pretty=%s 2>/dev/null || echo "Latest WKU Audit update")
-          export VERSION_CODE VERSION_NAME SHA1_COLON APK_SIZE COMMIT_MSG
+          export APK_VERSION_CODE APK_VERSION_NAME RELEASE_TAG APK_ASSET_NAME TARGET_RELEASE_REPO SHA1_COLON APK_SIZE COMMIT_MSG
           python3 -c '
           import json, os
           from datetime import datetime, timezone
 
-          repo = os.environ["GITHUB_REPOSITORY"]
+          repo = os.environ["TARGET_RELEASE_REPO"]
+          tag = os.environ["RELEASE_TAG"]
+          asset_name = os.environ["APK_ASSET_NAME"]
           payload = {
-              "versionCode": int(os.environ["VERSION_CODE"]),
-              "versionName": os.environ["VERSION_NAME"],
+              "versionCode": int(os.environ["APK_VERSION_CODE"]),
+              "versionName": os.environ["APK_VERSION_NAME"],
+              "tagName": tag,
               "commitSha": os.environ.get("GITHUB_SHA", ""),
-              "apkUrl": f"https://github.com/{repo}/releases/download/latest-apk/WKU-Audit.apk",
+              "apkUrl": f"https://github.com/{repo}/releases/download/{tag}/{asset_name}",
               "sha1": os.environ["SHA1_COLON"],
               "apkSizeBytes": int(os.environ["APK_SIZE"]),
               "releaseNotes": os.environ["COMMIT_MSG"],
@@ -166,78 +234,110 @@ jobs:
           with open("dist/version.json", "w", encoding="utf-8") as f:
               json.dump(payload, f, indent=2, ensure_ascii=False)
           '
+          echo "Generated dist/version.json:"
+          cat dist/version.json
 
-      - name: Publish direct 1-tap APK and update manifest to GitHub Releases
-        if: success()
+      - name: Atomically publish versioned GitHub Release (only when build & tests pass)
+        if: success() && steps.build_and_verify.outcome == 'success'
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
-          TAG="latest-apk"
-          if [ -f app/google-services.json ]; then
-            NOTES="Version **v${APK_VERSION_NAME}** (build \`${APK_VERSION_CODE}\`) — Tap **WKU-Audit.apk** below to update over your installed app without uninstalling (Firebase config included)."
-          else
-            NOTES="Version **v${APK_VERSION_NAME}** (build \`${APK_VERSION_CODE}\`) — Tap **WKU-Audit.apk** below to update over your installed app without uninstalling. Note: add the \`GOOGLE_SERVICES_JSON\` repository secret and re-run **Build Android APK** to enable Firebase Google Sign-In & cloud sync."
+          set -euo pipefail
+          COMMIT_MSG=$(git log -1 --pretty=%s 2>/dev/null || echo "Latest WKU Audit update")
+          NOTES=$(cat <<EOF
+          ## WKU Audit ${RELEASE_TAG} (build \`${APK_VERSION_CODE}\`)
+
+          - **Changes:** ${COMMIT_MSG}
+          - **Commit:** \`${GITHUB_SHA:0:7}\`
+          - **In-Place Update:** Tap **${APK_ASSET_NAME}** below or accept the automatic update prompt inside the app to update without uninstalling.
+          EOF
+          )
+
+          TARGET_ARG=()
+          if [ "$TARGET_RELEASE_REPO" = "${{ github.repository }}" ]; then
+            TARGET_ARG=(--target "${{ github.sha }}")
           fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/WKU-Audit.apk dist/version.json --clobber
-            gh release edit "$TAG" --title "WKU Audit (Latest APK v${APK_VERSION_NAME})" --notes "$NOTES"
+
+          # 1. Atomic publish: create/upload as DRAFT first so a partial upload is NEVER visible to devices
+          if gh release view "$RELEASE_TAG" --repo "$TARGET_RELEASE_REPO" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" --repo "$TARGET_RELEASE_REPO" "dist/${APK_ASSET_NAME}" dist/version.json --clobber
+            gh release edit "$RELEASE_TAG" --repo "$TARGET_RELEASE_REPO" \
+              --title "WKU Audit ${RELEASE_TAG} (Build ${APK_VERSION_CODE})" \
+              --notes "$NOTES" \
+              --draft=false \
+              --latest
           else
-            gh release create "$TAG" dist/WKU-Audit.apk dist/version.json \
-              --title "WKU Audit (Latest APK v${APK_VERSION_NAME})" \
-              --notes "$NOTES"
+            if ! gh release create "$RELEASE_TAG" --repo "$TARGET_RELEASE_REPO" "dist/${APK_ASSET_NAME}" dist/version.json \
+              "${TARGET_ARG[@]}" \
+              --title "WKU Audit ${RELEASE_TAG} (Build ${APK_VERSION_CODE})" \
+              --notes "$NOTES" \
+              --draft; then
+              gh release delete "$RELEASE_TAG" --repo "$TARGET_RELEASE_REPO" --yes 2>/dev/null || true
+              exit 1
+            fi
+            gh release edit "$RELEASE_TAG" --repo "$TARGET_RELEASE_REPO" --draft=false --latest
+          fi
+
+          # 2. Keep rolling latest-apk tag in sync (non-latest) ONLY after the versioned release succeeded
+          ROLLING_TAG="latest-apk"
+          if gh release view "$ROLLING_TAG" --repo "$TARGET_RELEASE_REPO" >/dev/null 2>&1; then
+            gh release upload "$ROLLING_TAG" --repo "$TARGET_RELEASE_REPO" dist/WKU-Audit.apk dist/version.json --clobber
+            gh release edit "$ROLLING_TAG" --repo "$TARGET_RELEASE_REPO" \
+              --title "WKU Audit (Rolling Latest Mirror — ${RELEASE_TAG})" \
+              --notes "$NOTES" \
+              --latest=false
+          else
+            gh release create "$ROLLING_TAG" --repo "$TARGET_RELEASE_REPO" dist/WKU-Audit.apk dist/version.json \
+              "${TARGET_ARG[@]}" \
+              --title "WKU Audit (Rolling Latest Mirror — ${RELEASE_TAG})" \
+              --notes "$NOTES" \
+              --latest=false
           fi
 
       - name: Upload APK artifact
-        if: success()
+        if: success() && steps.build_and_verify.outcome == 'success'
         uses: actions/upload-artifact@v5
         with:
-          name: WKU-Audit-APK
+          name: WKU-Audit-APK-${{ env.RELEASE_TAG }}
           path: |
-            dist/WKU-Audit.apk
+            dist/${{ env.APK_ASSET_NAME }}
             dist/version.json
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish APK download summary
-        if: success()
+      - name: Publish APK release summary
+        if: success() && steps.build_and_verify.outcome == 'success'
         shell: bash
         run: |
-          SIZE=$(du -h dist/WKU-Audit.apk | cut -f1)
+          SIZE=$(du -h "dist/${APK_ASSET_NAME}" | cut -f1)
           SHA1_COLON=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 "SHA1:" | sed 's/.*SHA1:[[:space:]]*//')
-          SHA1_HEX=$(printf '%s' "$SHA1_COLON" | tr -d ':' | tr '[:upper:]' '[:lower:]')
           {
-            echo "## WKU Audit APK Build Succeeded (v${APK_VERSION_NAME} / code ${APK_VERSION_CODE})"
+            echo "## WKU Audit Release Published (${RELEASE_TAG} / versionCode ${APK_VERSION_CODE})"
             echo ""
-            echo "### Seamless In-Place Update"
-            echo "Open your repository's **Releases** page -> **WKU Audit (Latest APK)** -> tap **\`WKU-Audit.apk\`** ($SIZE) directly on your Android phone, or use **Check for Updates** inside the app to update without uninstalling."
+            echo "- **Release Repository:** \`${TARGET_RELEASE_REPO}\`"
+            echo "- **Release Tag:** [\`${RELEASE_TAG}\`](https://github.com/${TARGET_RELEASE_REPO}/releases/tag/${RELEASE_TAG})"
+            echo "- **APK Asset:** \`${APK_ASSET_NAME}\` ($SIZE)"
+            echo "- **Version Code:** \`${APK_VERSION_CODE}\`"
+            echo "- **APK Signing SHA-1:** \`${SHA1_COLON}\`"
+            echo "- **Verification:** Unit tests, \`aapt2\` metadata, \`apksigner\`, and Firebase SHA-1 all passed."
             echo ""
-            echo "**APK Signing SHA-1:** \`$SHA1_COLON\`"
-            if [ -f app/google-services.json ] && grep -qi "$SHA1_HEX" app/google-services.json; then
-              echo "**Firebase SHA-1 Match:** Verified (matches \`app/google-services.json\`)"
-            else
-              echo ""
-              echo "> **Action Needed for Google Sign-In:** This APK's SHA-1 (\`$SHA1_COLON\`) does **not** match \`app/google-services.json\`. Make sure \`debug.keystore.base64\` is committed to your repo or add this SHA-1 in Firebase Console → Project Settings → Android App → Add fingerprint."
-            fi
-            echo ""
-            echo "You can also download **WKU-Audit-APK** from the **Artifacts** section below."
-            if [ ! -f app/google-services.json ]; then
-              echo ""
-              echo "> **Action Needed for Sign-In:** \`app/google-services.json\` was not present in this build. Add a repository secret named \`GOOGLE_SERVICES_JSON\` under **Settings → Secrets and variables → Actions** and re-run this workflow."
-            fi
+            echo "Devices running an older version will detect \`${RELEASE_TAG}\` automatically the next time the app opens or returns to the foreground."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Publish failure diagnostics summary
+      - name: Publish failure diagnostics summary (release skipped & previous release preserved)
         if: failure()
         shell: bash
         run: |
           {
-            echo "## WKU Audit APK Build Failed"
+            echo "## WKU Audit Build Failed — Push Ignored (No Release Published)"
+            echo ""
+            echo "Existing devices will safely stay on the previous working release. No GitHub Release or \`version.json\` was modified."
             echo ""
             if [ -f build-apk.log ]; then
               echo "### Key Error Lines"
               echo '```text'
-              grep -nE "FAILURE:|What went wrong:|> Task .* FAILED|Caused by:|^e: |Could not resolve|Failed to find|Execution failed" build-apk.log | tail -n 60 || tail -n 80 build-apk.log
+              grep -nE "FAILURE:|What went wrong:|> Task .* FAILED|Caused by:|^e: |Could not resolve|Failed to find|Execution failed|FAILED$" build-apk.log | tail -n 60 || tail -n 80 build-apk.log
               echo '```'
               echo ""
               echo "### Last 40 Lines of Build Log"
@@ -245,7 +345,7 @@ jobs:
               tail -n 40 build-apk.log
               echo '```'
             else
-              echo "The failure occurred before Gradle started. Check the red-X step above for details."
+              echo "The failure occurred before Gradle started. Check the failed step above for details."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 

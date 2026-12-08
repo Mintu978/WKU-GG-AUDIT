@@ -73,9 +73,7 @@ fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
  */
 object AuthManager {
 
-    private const val AUTO_SIGN_IN_TIMEOUT_MS = 2_200L
-    private const val INTERACTIVE_PICKER_TIMEOUT_MS = 90_000L
-    private const val FALLBACK_PICKER_TIMEOUT_MS = 20_000L
+    private const val AUTO_SIGN_IN_TIMEOUT_MS = 4_500L
 
     @Volatile
     var pendingSignUpProfile: PendingSignUpProfile? = null
@@ -203,7 +201,8 @@ object AuthManager {
     }
 
     /**
-     * Silent auto sign-in using GetGoogleIdOption (1 option per GetCredentialRequest).
+     * Silent auto sign-in for returning authorized users using GetGoogleIdOption
+     * (1 option per GetCredentialRequest).
      */
     fun attemptAutoSignIn(
         context: Context,
@@ -229,11 +228,10 @@ object AuthManager {
             return null
         }
         val activity = context.findActivity()
-        if (activity != null && (activity.isFinishing || activity.isDestroyed)) {
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
             onUnauthenticated()
             return null
         }
-        val credentialContext = activity ?: context
         val googleIdOption = GetGoogleIdOption.Builder()
             .setFilterByAuthorizedAccounts(true)
             .setServerClientId(clientId)
@@ -244,9 +242,10 @@ object AuthManager {
             .build()
         return scope.launch {
             try {
-                val cred = withTimeout(AUTO_SIGN_IN_TIMEOUT_MS) {
-                    credentialManager.getCredential(credentialContext, request).credential
+                val result = withTimeout(AUTO_SIGN_IN_TIMEOUT_MS) {
+                    credentialManager.getCredential(activity, request)
                 }
+                val cred = result.credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                     if (token.isBlank()) {
@@ -277,8 +276,8 @@ object AuthManager {
     }
 
     /**
-     * Interactive native Google Sign-In using Jetpack Credential Manager (`GetSignInWithGoogleOption`).
-     * Uses one credential option per GetCredentialRequest for Android API 36 safety.
+     * Interactive 1-tap Google Sign-In using Jetpack Credential Manager (`GetSignInWithGoogleOption`).
+     * Strictly uses one credential option per GetCredentialRequest for Android API 36 safety.
      */
     fun signInInteractive(
         context: Context,
@@ -305,49 +304,15 @@ object AuthManager {
         }
 
         skipNextAutoSignIn = false
+        val googleIdOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(googleIdOption)
+            .build()
+
         return scope.launch {
             try {
-                if (runCatching { auth.currentUser }.getOrNull() != null) {
-                    runCatching { auth.signOut() }
-                }
-
-                val cred = try {
-                    val primaryOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-                    val primaryRequest = GetCredentialRequest.Builder()
-                        .addCredentialOption(primaryOption)
-                        .build()
-                    withTimeout(INTERACTIVE_PICKER_TIMEOUT_MS) {
-                        credentialManager.getCredential(activity, primaryRequest).credential
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: GetCredentialCancellationException) {
-                    throw e
-                } catch (primaryErr: Exception) {
-                    Log.w(
-                        TAG,
-                        "Primary GetSignInWithGoogleOption failed (${primaryErr.javaClass.simpleName}: ${primaryErr.message})"
-                    )
-                    if (primaryErr is NoCredentialException ||
-                        primaryErr is GetCredentialProviderConfigurationException ||
-                        primaryErr is GetCredentialUnsupportedException ||
-                        primaryErr is SecurityException
-                    ) {
-                        throw primaryErr
-                    }
-                    val fallbackOption = GetGoogleIdOption.Builder()
-                        .setFilterByAuthorizedAccounts(false)
-                        .setServerClientId(clientId)
-                        .setAutoSelectEnabled(false)
-                        .build()
-                    val fallbackRequest = GetCredentialRequest.Builder()
-                        .addCredentialOption(fallbackOption)
-                        .build()
-                    withTimeout(FALLBACK_PICKER_TIMEOUT_MS) {
-                        credentialManager.getCredential(activity, fallbackRequest).credential
-                    }
-                }
-
+                val result = credentialManager.getCredential(activity, request)
+                val cred = result.credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                     if (token.isBlank()) {
@@ -387,8 +352,8 @@ object AuthManager {
     }
 
     /**
-     * Instant sign-out: clears Firebase session immediately and clears Credential Manager state
-     * asynchronously off the main thread so switching accounts feels instantaneous.
+     * Clean sign-out: clears Credential Manager state BEFORE signing out of Firebase Auth
+     * inside NonCancellable so switching accounts works cleanly on the very next tap.
      */
     fun signOut(
         credentialManager: CredentialManager?,
@@ -398,16 +363,18 @@ object AuthManager {
     ) {
         pendingSignUpProfile = null
         skipNextAutoSignIn = true
-        runCatching { getFirebaseAuthOrNull(context)?.signOut() }
-        onComplete()
-        if (credentialManager != null) {
-            scope.launch(Dispatchers.IO + NonCancellable) {
-                try {
-                    credentialManager.clearCredentialState(ClearCredentialStateRequest())
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to clear credential state: ${e.message}")
+        scope.launch {
+            withContext(NonCancellable) {
+                if (credentialManager != null) {
+                    try {
+                        credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to clear credential state: ${e.message}")
+                    }
                 }
+                runCatching { getFirebaseAuthOrNull(context)?.signOut() }
             }
+            onComplete()
         }
     }
 }

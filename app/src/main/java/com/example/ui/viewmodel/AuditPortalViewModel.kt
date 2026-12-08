@@ -454,7 +454,8 @@ class AuditPortalViewModel(
         idNumber: String,
         department: String = "",
         portalPassword: String = "",
-        onRegistered: () -> Unit = {}
+        onRegistered: () -> Unit = {},
+        onFailed: (String) -> Unit = {}
     ) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -473,7 +474,9 @@ class AuditPortalViewModel(
                     onRegistered()
                 },
                 onFailure = { err ->
-                    _snackbarMessage.tryEmit(err.localizedMessage ?: "ምዝገባው አልተሳካም")
+                    val message = err.localizedMessage ?: "ምዝገባው አልተሳካም"
+                    _snackbarMessage.tryEmit(message)
+                    onFailed(message)
                 }
             )
         }

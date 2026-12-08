@@ -31,6 +31,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class AppUpdateInfo(
     val versionCode: Int,
@@ -81,18 +82,21 @@ sealed interface AppUpdateUiState {
 }
 
 /**
- * Handles automatic in-place Android APK updates directly from the project's GitHub repository:
- * - Uses the CI-embedded GitHub repository by default (with Firestore fallback for older installs).
- * - Automatically checks for new GitHub pushes via monotonic versionCode and commit SHA.
- * - Downloads and launches PackageInstaller seamlessly without asking for repo URLs or versions.
+ * Handles automatic in-place Android APK updates directly from GitHub Releases:
+ * - Resolves the GitHub repository automatically from BuildConfig.DEFAULT_UPDATE_REPO (with Firestore/local fallback).
+ * - Checks versioned GitHub Releases (`/releases/latest/download/version.json`, `/releases/download/latest-apk/version.json`,
+ *   and GitHub Releases API) in the background on every app launch and foreground resume.
+ * - Compares installed versionCode & commit SHA against the published release and displays an automatic update prompt
+ *   that downloads and launches Android PackageInstaller seamlessly without uninstalling.
  */
 object AppUpdateManager {
     private const val PREFS_NAME = "wku_audit_app_update_prefs"
     private const val KEY_SAVED_REPO = "saved_github_repo"
     private const val KEY_LAST_AUTO_CHECK_MS = "last_auto_check_ms"
-    private const val AUTO_CHECK_INTERVAL_MS = 45_000L
+    private const val AUTO_CHECK_INTERVAL_MS = 30_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val hasCheckedThisProcess = AtomicBoolean(false)
     private var activeJob: Job? = null
     @Volatile
     private var autoTriggeredKey: String = ""
@@ -102,6 +106,9 @@ object AppUpdateManager {
 
     private val _bannerDismissedForCode = MutableStateFlow(0)
     val bannerDismissedForCode: StateFlow<Int> = _bannerDismissedForCode.asStateFlow()
+
+    private val _dialogDismissedForCode = MutableStateFlow(0)
+    val dialogDismissedForCode: StateFlow<Int> = _dialogDismissedForCode.asStateFlow()
 
     fun installedVersionCode(): Int = BuildConfig.VERSION_CODE
 
@@ -221,6 +228,11 @@ object AppUpdateManager {
 
     fun dismissBannerFor(versionCode: Int) {
         _bannerDismissedForCode.value = versionCode
+        _dialogDismissedForCode.value = versionCode
+    }
+
+    fun dismissDialogFor(versionCode: Int) {
+        _dialogDismissedForCode.value = versionCode
     }
 
     fun resetState() {
@@ -228,18 +240,33 @@ object AppUpdateManager {
         _uiState.value = AppUpdateUiState.Idle
     }
 
+    /**
+     * Runs an automatic background check when the app launches or returns to the foreground.
+     * Always checks once per app process launch (even if reopened immediately after a release publishes),
+     * then gently throttles repeated foreground checks within the same session.
+     */
     fun checkForUpdatesIfDue(context: Context, settings: SystemSettings) {
         val appContext = context.applicationContext
+        val currentState = _uiState.value
+        if (currentState is AppUpdateUiState.Downloading ||
+            currentState is AppUpdateUiState.ReadyToInstall ||
+            currentState is AppUpdateUiState.PermissionRequired
+        ) {
+            return
+        }
         scope.launch {
             val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val now = System.currentTimeMillis()
-            val lastCheck = prefs.getLong(KEY_LAST_AUTO_CHECK_MS, 0L)
-            if (now - lastCheck < AUTO_CHECK_INTERVAL_MS) return@launch
+            val isFirstCheckThisLaunch = hasCheckedThisProcess.compareAndSet(false, true)
+            if (!isFirstCheckThisLaunch) {
+                val lastCheck = prefs.getLong(KEY_LAST_AUTO_CHECK_MS, 0L)
+                if (now - lastCheck < AUTO_CHECK_INTERVAL_MS) return@launch
+            }
             if (settings.latestApkDownloadUrl.isBlank() && resolveEffectiveRepo(appContext, settings).isBlank()) {
                 return@launch
             }
             prefs.edit { putLong(KEY_LAST_AUTO_CHECK_MS, now) }
-            checkForUpdates(appContext, settings, manual = false, autoInstallIfPermitted = true)
+            checkForUpdates(appContext, settings, manual = false, autoInstallIfPermitted = false)
         }
     }
 
@@ -275,7 +302,7 @@ object AppUpdateManager {
                     }
                 }
 
-                // 2. Automatic GitHub Releases check (version.json -> tag API -> latest release API)
+                // 2. Automatic GitHub Releases check (latest release version.json -> latest-apk version.json -> GitHub API)
                 if (repo.isNotBlank()) {
                     fetchGitHubUpdate(repo)?.let { candidates += it }
                 }
@@ -296,7 +323,12 @@ object AppUpdateManager {
                 val latest = candidates.maxByOrNull { it.versionCode }!!
                 val currentCode = installedVersionCode()
                 if (isUpdateNewer(latest, currentCode, installedCommitSha())) {
-                    _bannerDismissedForCode.value = 0
+                    if (_bannerDismissedForCode.value != latest.versionCode) {
+                        _bannerDismissedForCode.value = 0
+                    }
+                    if (_dialogDismissedForCode.value != latest.versionCode) {
+                        _dialogDismissedForCode.value = 0
+                    }
                     val triggerKey = "${latest.versionCode}:${latest.commitSha}"
                     if (autoInstallIfPermitted &&
                         canRequestPackageInstalls(appContext) &&
@@ -319,7 +351,7 @@ object AppUpdateManager {
                 }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 if (manual) {
                     _uiState.value = AppUpdateUiState.Error(
                         message = "ማዘመኛ መፈተሽ አልተቻለም፡ የኢንተርኔት ግንኙነት ያረጋግጡ"
@@ -367,11 +399,21 @@ object AppUpdateManager {
                     partFile.delete()
                 }
 
-                val (archivePkg, archiveSha1) = archiveSigningInfo(appContext, finalFile)
-                if (archivePkg.isNotBlank() && archivePkg != appContext.packageName) {
+                val downloadedSize = finalFile.length()
+                if (downloadedSize <= 0L || (info.apkSizeBytes > 0L && downloadedSize != info.apkSizeBytes)) {
                     finalFile.delete()
                     _uiState.value = AppUpdateUiState.Error(
-                        message = "የወረደው ፋይል የዚህ መተግበሪያ ($archivePkg) አይደለም።",
+                        message = "የወረደው ፋይል የተሟላ አይደለም። እባክዎ እንደገና ይሞክሩ።",
+                        fallbackDownloadUrl = info.apkUrl
+                    )
+                    return@launch
+                }
+
+                val (archivePkg, archiveSha1) = archiveSigningInfo(appContext, finalFile)
+                if (archivePkg.isBlank() || archivePkg != appContext.packageName) {
+                    finalFile.delete()
+                    _uiState.value = AppUpdateUiState.Error(
+                        message = "የወረደው ፋይል ትክክለኛ የWKU Audit APK አይደለም።",
                         fallbackDownloadUrl = info.apkUrl
                     )
                     return@launch
@@ -437,75 +479,109 @@ object AppUpdateManager {
         }
     }
 
+    internal fun parseVersionManifestJson(manifestJson: String, repo: String): AppUpdateInfo? {
+        val obj = runCatching { JSONObject(manifestJson) }.getOrNull() ?: return null
+        val versionCode = obj.optInt("versionCode", 0)
+        val tagName = obj.optString("tagName", "")
+        val fallbackApkUrl = if (tagName.isNotBlank()) {
+            "https://github.com/$repo/releases/download/$tagName/WKU-Audit-$tagName.apk"
+        } else {
+            "https://github.com/$repo/releases/download/latest-apk/WKU-Audit.apk"
+        }
+        val apkUrl = obj.optString("apkUrl", "").trim().ifBlank { fallbackApkUrl }
+        val apkSizeBytes = obj.optLong("apkSizeBytes", 0L)
+        if (versionCode <= 0 ||
+            !apkUrl.startsWith("https://", ignoreCase = true) ||
+            !apkUrl.substringBefore('?').endsWith(".apk", ignoreCase = true) ||
+            apkSizeBytes < 0L
+        ) {
+            return null
+        }
+        return AppUpdateInfo(
+            versionCode = versionCode,
+            versionName = obj.optString("versionName", "1.0.$versionCode"),
+            apkUrl = apkUrl,
+            sha1 = obj.optString("sha1", ""),
+            apkSizeBytes = apkSizeBytes,
+            releaseNotes = obj.optString("releaseNotes", ""),
+            publishedAt = obj.optString("publishedAt", ""),
+            sourceLabel = "GitHub Releases ($repo)",
+            commitSha = obj.optString("commitSha", "")
+        )
+    }
+
+    internal fun parseGitHubReleaseJson(releaseJson: String, repo: String): AppUpdateInfo? {
+        val release = runCatching { JSONObject(releaseJson) }.getOrNull() ?: return null
+        // Ignore unpublished drafts and prereleases so partial/failed pushes are never offered to users
+        if (release.optBoolean("draft", false) || release.optBoolean("prerelease", false)) {
+            return null
+        }
+        val assets = release.optJSONArray("assets") ?: return null
+        var apkUrl = ""
+        var apkSize = 0L
+        var updatedAt = release.optString("published_at", "")
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name", "")
+            val assetState = asset.optString("state", "uploaded")
+            val candidateSize = asset.optLong("size", 0L)
+            if (name.endsWith(".apk", ignoreCase = true) &&
+                assetState.equals("uploaded", ignoreCase = true) &&
+                candidateSize > 0L
+            ) {
+                apkUrl = asset.optString("browser_download_url", "").trim()
+                apkSize = candidateSize
+                updatedAt = asset.optString("updated_at", updatedAt)
+                break
+            }
+        }
+        if (apkUrl.isBlank() || !apkUrl.startsWith("https://", ignoreCase = true)) return null
+
+        val tagName = release.optString("tag_name", "")
+        val body = release.optString("body", "")
+        val title = release.optString("name", "")
+        val buildCodeMatch = Regex("""build\s*`?(\d+)`?""", RegexOption.IGNORE_CASE).find("$title $body")
+        val tagVersionMatch = Regex("""v?(\d+\.\d+\.(\d+))""").find(tagName)
+        val parsedCode = buildCodeMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: tagVersionMatch?.groupValues?.getOrNull(2)?.toIntOrNull()?.let { 100_000 + it }
+            ?: parseIsoTimestampToVersionCode(updatedAt)
+        val versionMatch = tagVersionMatch ?: Regex("""v(\d+\.\d+\.\d+)""").find("$title $body")
+        val parsedName = versionMatch?.groupValues?.getOrNull(1) ?: "1.0.$parsedCode"
+
+        return AppUpdateInfo(
+            versionCode = parsedCode,
+            versionName = parsedName,
+            apkUrl = apkUrl,
+            apkSizeBytes = apkSize,
+            releaseNotes = body.take(240),
+            publishedAt = updatedAt,
+            sourceLabel = "GitHub Releases ($repo)",
+            commitSha = release.optString("target_commitish", "")
+        )
+    }
+
     private fun fetchGitHubUpdate(repo: String): AppUpdateInfo? {
         val cacheBuster = System.currentTimeMillis()
-        val manifestUrl = "https://github.com/$repo/releases/download/latest-apk/version.json?t=$cacheBuster"
-        val manifestJson = runCatching { fetchTextWithRedirects(manifestUrl) }.getOrNull()
-        if (!manifestJson.isNullOrBlank()) {
-            val obj = runCatching { JSONObject(manifestJson) }.getOrNull()
-            if (obj != null) {
-                val versionCode = obj.optInt("versionCode", 0)
-                val apkUrl = obj.optString("apkUrl", "").ifBlank {
-                    "https://github.com/$repo/releases/download/latest-apk/WKU-Audit.apk"
-                }
-                if (versionCode > 0 && apkUrl.isNotBlank()) {
-                    return AppUpdateInfo(
-                        versionCode = versionCode,
-                        versionName = obj.optString("versionName", "1.0.$versionCode"),
-                        apkUrl = apkUrl,
-                        sha1 = obj.optString("sha1", ""),
-                        apkSizeBytes = obj.optLong("apkSizeBytes", 0L),
-                        releaseNotes = obj.optString("releaseNotes", ""),
-                        publishedAt = obj.optString("publishedAt", ""),
-                        sourceLabel = "GitHub Releases ($repo)",
-                        commitSha = obj.optString("commitSha", "")
-                    )
-                }
+        // 1. Direct zero-rate-limit manifest downloads (official Latest Release first, then rolling latest-apk)
+        val manifestUrls = listOf(
+            "https://github.com/$repo/releases/latest/download/version.json?t=$cacheBuster",
+            "https://github.com/$repo/releases/download/latest-apk/version.json?t=$cacheBuster"
+        )
+        for (manifestUrl in manifestUrls) {
+            val manifestJson = runCatching { fetchTextWithRedirects(manifestUrl) }.getOrNull()
+            if (!manifestJson.isNullOrBlank()) {
+                parseVersionManifestJson(manifestJson, repo)?.let { return it }
             }
         }
 
-        // Fallback to GitHub Releases API (latest-apk tag first, then latest release)
+        // 2. Fallback to GitHub Releases API (latest versioned release first, then latest-apk tag)
         val apiUrls = listOf(
-            "https://api.github.com/repos/$repo/releases/tags/latest-apk",
-            "https://api.github.com/repos/$repo/releases/latest"
+            "https://api.github.com/repos/$repo/releases/latest",
+            "https://api.github.com/repos/$repo/releases/tags/latest-apk"
         )
         for (apiUrl in apiUrls) {
             val apiJson = runCatching { fetchTextWithRedirects(apiUrl, acceptJson = true) }.getOrNull() ?: continue
-            val release = runCatching { JSONObject(apiJson) }.getOrNull() ?: continue
-            val assets = release.optJSONArray("assets") ?: continue
-            var apkUrl = ""
-            var apkSize = 0L
-            var updatedAt = release.optString("published_at", "")
-            for (i in 0 until assets.length()) {
-                val asset = assets.optJSONObject(i) ?: continue
-                val name = asset.optString("name", "")
-                if (name.endsWith(".apk", ignoreCase = true)) {
-                    apkUrl = asset.optString("browser_download_url", "")
-                    apkSize = asset.optLong("size", 0L)
-                    updatedAt = asset.optString("updated_at", updatedAt)
-                    break
-                }
-            }
-            if (apkUrl.isBlank()) continue
-
-            val body = release.optString("body", "")
-            val title = release.optString("name", "")
-            val buildCodeMatch = Regex("""build\s*`?(\d+)`?""", RegexOption.IGNORE_CASE).find(body)
-            val parsedCode = buildCodeMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: parseIsoTimestampToVersionCode(updatedAt)
-            val versionMatch = Regex("""v(\d+\.\d+\.\d+)""").find("$title $body")
-            val parsedName = versionMatch?.groupValues?.getOrNull(1) ?: "1.0.$parsedCode"
-
-            return AppUpdateInfo(
-                versionCode = parsedCode,
-                versionName = parsedName,
-                apkUrl = apkUrl,
-                apkSizeBytes = apkSize,
-                releaseNotes = body.take(240),
-                publishedAt = updatedAt,
-                sourceLabel = "GitHub Releases ($repo)",
-                commitSha = release.optString("target_commitish", "")
-            )
+            parseGitHubReleaseJson(apiJson, repo)?.let { return it }
         }
         return null
     }

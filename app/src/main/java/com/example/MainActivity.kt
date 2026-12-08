@@ -159,9 +159,10 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         val appCtx = applicationContext
         lifecycleScope.launch(Dispatchers.IO) {
+            delay(500L)
             runCatching { com.example.utils.SpiritualTeachingNotifier.clearRecentSummaryBuffers(appCtx) }
+            OfflineFormSyncManager.triggerAutoSync()
         }
-        OfflineFormSyncManager.triggerAutoSync()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -208,8 +209,9 @@ fun AppNavigation(
     val context = LocalContext.current
     val initialState = remember(context) {
         val appContext = context.applicationContext
-        if (FirebaseBootstrapFlags.authWarmedUp.get() && FirebaseApp.getApps(appContext).isNotEmpty()) {
+        if (FirebaseApp.getApps(appContext).isNotEmpty()) {
             runCatching { Firebase.auth }.getOrNull()?.let { auth ->
+                FirebaseBootstrapFlags.authWarmedUp.set(true)
                 FirebaseBootstrapState.Ready(auth)
             } ?: FirebaseBootstrapState.Loading
         } else {
@@ -290,6 +292,7 @@ private fun AuthGatedContent(
         SignInScreen(
             onAuthCompleted = { authRefreshTick += 1 }
         )
+        com.example.ui.components.AutoAppUpdatePromptHost()
     } else {
         key(user.uid) {
             AuthenticatedPortalShell(
@@ -420,6 +423,11 @@ private fun AuthenticatedPortalShell(
 
     val loadedPair = dbAndCachedProfile
     if (loadedPair == null) {
+        var showDelayedSpinner by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            delay(650L)
+            showDelayedSpinner = true
+        }
         Surface(
             color = MaterialTheme.colorScheme.background,
             modifier = Modifier.fillMaxSize()
@@ -431,11 +439,19 @@ private fun AuthenticatedPortalShell(
                     .fillMaxSize()
                     .padding(24.dp)
             ) {
-                FellowshipLogoImage(customLogoBase64 = "", size = 112.dp)
-                Spacer(modifier = Modifier.height(20.dp))
+                FellowshipLogoImage(customLogoBase64 = "", size = 96.dp)
+                Spacer(modifier = Modifier.height(16.dp))
                 val errMsg = firestoreError
                 if (errMsg == null) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    if (showDelayedSpinner) {
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    } else {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 } else {
                     Text(
                         text = errMsg,
@@ -545,6 +561,11 @@ private fun AuthenticatedPortalShell(
 
     when (val gate = profileGate) {
         ProfileGateState.Loading -> {
+            var showDelayedSpinner by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) {
+                delay(650L)
+                showDelayedSpinner = true
+            }
             Surface(
                 color = MaterialTheme.colorScheme.background,
                 modifier = Modifier.fillMaxSize()
@@ -554,34 +575,87 @@ private fun AuthenticatedPortalShell(
                     verticalArrangement = Arrangement.Center,
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    FellowshipLogoImage(customLogoBase64 = "", size = 112.dp)
-                    Spacer(modifier = Modifier.height(20.dp))
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    FellowshipLogoImage(customLogoBase64 = "", size = 96.dp)
+                    Spacer(modifier = Modifier.height(16.dp))
+                    if (showDelayedSpinner) {
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    } else {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
         }
         ProfileGateState.NeedsRegistration -> {
             val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
-            CompleteProfileScreen(
-                defaultName = userDefaultName,
-                email = userEmail,
-                isBusy = isBusy,
-                snackbarHostState = snackbarHostState,
-                onSubmitProfile = { fullName, phone, sex, idNumber ->
+            var autoProvisionAttempted by remember(currentUserId) { mutableStateOf(false) }
+            var autoProvisionFailed by remember(currentUserId) { mutableStateOf(false) }
+
+            LaunchedEffect(currentUserId) {
+                if (!autoProvisionAttempted) {
+                    autoProvisionAttempted = true
+                    val autoName = userDefaultName.trim().ifBlank {
+                        userEmail.substringBefore("@").trim().ifBlank { "WKU Member" }
+                    }
                     viewModel.registerProfile(
-                        displayName = fullName,
-                        phone = phone,
-                        sex = sex,
-                        idNumber = idNumber
+                        displayName = autoName,
+                        phone = "",
+                        sex = "",
+                        idNumber = "",
+                        onFailed = { autoProvisionFailed = true }
                     )
-                },
-                onSignOut = performSignOut
-            )
+                }
+            }
+
+            if (!autoProvisionFailed) {
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp)
+                    ) {
+                        FellowshipLogoImage(customLogoBase64 = "", size = 96.dp)
+                        Spacer(modifier = Modifier.height(16.dp))
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "መለያዎ በመዘጋጀት ላይ…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                CompleteProfileScreen(
+                    defaultName = userDefaultName,
+                    email = userEmail,
+                    isBusy = isBusy,
+                    snackbarHostState = snackbarHostState,
+                    onSubmitProfile = { fullName, phone, sex, idNumber ->
+                        viewModel.registerProfile(
+                            displayName = fullName,
+                            phone = phone,
+                            sex = sex,
+                            idNumber = idNumber
+                        )
+                    },
+                    onSignOut = performSignOut
+                )
+            }
         }
         is ProfileGateState.Visitor -> {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
             val accessRequests by viewModel.accessRequests.collectAsStateWithLifecycle()
+            com.example.ui.components.AutoAppUpdatePromptHost(settings = settings)
             VisitorPortalScreen(
                 profile = gate.profile,
                 fiscalYear = settings.fiscalYear,
@@ -735,9 +809,9 @@ private fun ApprovedPortalWorkspace(
                 )
             )
         }
-        delay(1_500L)
-        com.example.utils.AppUpdateManager.checkForUpdatesIfDue(workspaceContext, settings)
     }
+
+    com.example.ui.components.AutoAppUpdatePromptHost(settings = settings)
 
     if (backgroundMonitorsReady) {
         WorkspaceBackgroundMonitors(

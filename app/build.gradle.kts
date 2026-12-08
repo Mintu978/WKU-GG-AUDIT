@@ -37,7 +37,7 @@ android {
       ?: providers.environmentVariable("UPDATE_REPO").orNull?.takeIf { it.isNotBlank() }
       ?: providers.environmentVariable("GITHUB_REPOSITORY").orNull?.takeIf { it.isNotBlank() }
       ?: envFileProps.getProperty("UPDATE_REPO")?.trim()?.takeIf { it.isNotBlank() }
-      ?: "")
+      ?: "Mintu978/WKU-GG-AUDIT")
       .replace("\\", "\\\\")
       .replace("\"", "\\\"")
 

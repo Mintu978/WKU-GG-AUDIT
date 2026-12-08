@@ -114,7 +114,6 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         val appCheck = FirebaseAppCheck.getInstance()
 
         if (BuildConfig.DEBUG) {
-            val flagPrefs = appContext.getSharedPreferences(HARNESS_DEBUG_FLAG_PREFS, Context.MODE_PRIVATE)
             val persistenceKey = FirebaseApp.getInstance().persistenceKey
             val debugStorePrefs = appContext.getSharedPreferences(
                 "$DEBUG_STORE_PREFIX$persistenceKey",
@@ -129,39 +128,43 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                         putString(DEBUG_SECRET_KEY, debugToken)
                     }
                 }
-                if (!flagPrefs.getBoolean(HARNESS_DEBUG_TOKEN_SET_KEY, false)) {
-                    flagPrefs.edit {
-                        putBoolean(HARNESS_DEBUG_TOKEN_SET_KEY, true)
-                    }
-                }
                 Log.d(TAG, "App Check debug secret configured successfully.")
                 appCheckInstalled.set(true)
                 appCheck.installAppCheckProviderFactory(
                     DebugAppCheckProviderFactory.getInstance()
                 )
                 Log.d(TAG, "DebugAppCheckProviderFactory installed.")
-            } else if (
-                flagPrefs.getBoolean(HARNESS_DEBUG_TOKEN_SET_KEY, false) &&
-                !debugStorePrefs.getString(DEBUG_SECRET_KEY, null).isNullOrBlank()
-            ) {
-                // Warm relaunch inside emulator/harness where a registered debug token was previously saved
-                if (appCheckInstalled.compareAndSet(false, true)) {
-                    appCheck.installAppCheckProviderFactory(
-                        DebugAppCheckProviderFactory.getInstance()
-                    )
-                    Log.d(TAG, "DebugAppCheckProviderFactory installed from persisted harness token.")
+                val flagPrefs = appContext.getSharedPreferences(HARNESS_DEBUG_FLAG_PREFS, Context.MODE_PRIVATE)
+                if (!flagPrefs.getBoolean(HARNESS_DEBUG_TOKEN_SET_KEY, false)) {
+                    flagPrefs.edit {
+                        putBoolean(HARNESS_DEBUG_TOKEN_SET_KEY, true)
+                    }
                 }
             } else {
-                // Standalone debug APK on a real phone (no harness debug token):
-                // Use provisioned reCAPTCHA Enterprise attestation so Firebase AI Logic accepts the token
-                // instead of DebugAppCheckProviderFactory generating an unregistered random UUID.
-                if (appCheckInstalled.compareAndSet(false, true)) {
-                    if (!installRecaptchaProvider(appContext)) {
+                val flagPrefs = appContext.getSharedPreferences(HARNESS_DEBUG_FLAG_PREFS, Context.MODE_PRIVATE)
+                if (
+                    flagPrefs.getBoolean(HARNESS_DEBUG_TOKEN_SET_KEY, false) &&
+                    !debugStorePrefs.getString(DEBUG_SECRET_KEY, null).isNullOrBlank()
+                ) {
+                    // Warm relaunch inside emulator/harness where a registered debug token was previously saved
+                    if (appCheckInstalled.compareAndSet(false, true)) {
                         appCheck.installAppCheckProviderFactory(
-                            DebugAppCheckProviderFactory.getInstance(),
-                            true
+                            DebugAppCheckProviderFactory.getInstance()
                         )
-                        Log.w(TAG, "Fell back to DebugAppCheckProviderFactory (missing recaptcha_site_key).")
+                        Log.d(TAG, "DebugAppCheckProviderFactory installed from persisted harness token.")
+                    }
+                } else {
+                    // Standalone debug APK on a real phone (no harness debug token):
+                    // Use provisioned reCAPTCHA Enterprise attestation so Firebase AI Logic accepts the token
+                    // instead of DebugAppCheckProviderFactory generating an unregistered random UUID.
+                    if (appCheckInstalled.compareAndSet(false, true)) {
+                        if (!installRecaptchaProvider(appContext)) {
+                            appCheck.installAppCheckProviderFactory(
+                                DebugAppCheckProviderFactory.getInstance(),
+                                true
+                            )
+                            Log.w(TAG, "Fell back to DebugAppCheckProviderFactory (missing recaptcha_site_key).")
+                        }
                     }
                 }
             }

@@ -4,7 +4,6 @@ import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontLoadingStrategy
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -12,16 +11,14 @@ import com.example.R
 val EthiopicFontFamily = FontFamily(
     Font(
         resId = R.font.noto_sans_ethiopic,
-        weight = FontWeight.Normal,
-        loadingStrategy = FontLoadingStrategy.Async
+        weight = FontWeight.Normal
     )
 )
 
 val InterFontFamily = FontFamily(
     Font(
         resId = R.font.inter,
-        weight = FontWeight.Normal,
-        loadingStrategy = FontLoadingStrategy.Async
+        weight = FontWeight.Normal
     )
 )
 
