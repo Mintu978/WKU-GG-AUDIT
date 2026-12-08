@@ -162,21 +162,6 @@ fun SignInScreen(
                 .background(LoginCanvasLight)
                 .padding(padding)
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                if (size.width > 0f && size.height > 0f) {
-                    val glowRadius = (size.minDimension * 0.68f).coerceAtLeast(1f)
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(LoginIndigoGlowSoft.copy(alpha = 0.09f), Color.Transparent),
-                            center = Offset(size.width * 0.5f, size.height * 0.52f),
-                            radius = glowRadius
-                        ),
-                        radius = glowRadius,
-                        center = Offset(size.width * 0.5f, size.height * 0.52f)
-                    )
-                }
-            }
-
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
@@ -189,7 +174,7 @@ fun SignInScreen(
                     shape = cardShape,
                     color = LoginCardSurface,
                     border = BorderStroke(1.dp, LoginCardBorder),
-                    shadowElevation = 6.dp,
+                    shadowElevation = 0.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 430.dp)
@@ -202,7 +187,7 @@ fun SignInScreen(
                         GlowingGridHeaderBackdrop(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(210.dp)
+                                .height(160.dp)
                                 .align(Alignment.TopCenter)
                         )
 
@@ -256,7 +241,7 @@ fun SignInScreen(
                                 shape = CircleShape,
                                 color = LoginCardSurface,
                                 border = BorderStroke(1.5.dp, LoginBrandIndigo.copy(alpha = 0.35f)),
-                                shadowElevation = 2.dp,
+                                shadowElevation = 0.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(54.dp)
@@ -753,50 +738,16 @@ fun ApprovalWaitingScreen(
 
 @Composable
 private fun GlowingGridHeaderBackdrop(modifier: Modifier = Modifier) {
-    Spacer(
-        modifier = modifier.drawWithCache {
-            val center = Offset(size.width * 0.5f, 0f)
-            val glowRadius = (size.width * 0.72f).coerceAtLeast(1f)
-            val glowBrush = Brush.radialGradient(
+    Box(
+        modifier = modifier.background(
+            brush = Brush.verticalGradient(
                 colors = listOf(
-                    LoginIndigoGlow.copy(alpha = 0.14f),
-                    LoginIndigoGlowSoft.copy(alpha = 0.05f),
+                    LoginIndigoGlow.copy(alpha = 0.10f),
+                    LoginIndigoGlowSoft.copy(alpha = 0.03f),
                     Color.Transparent
-                ),
-                center = center,
-                radius = glowRadius
+                )
             )
-            val gridRadius = maxOf(size.width * 0.65f, size.height, 1f)
-            val gridBrush = Brush.radialGradient(
-                colors = listOf(
-                    LoginBrandIndigo.copy(alpha = 0.11f),
-                    LoginBrandIndigo.copy(alpha = 0.04f),
-                    Color.Transparent
-                ),
-                center = center,
-                radius = gridRadius
-            )
-            val cell = 28.dp.toPx().coerceAtLeast(4f)
-            val strokeStyle = Stroke(width = 1.dp.toPx())
-            val gridPath = Path().apply {
-                var x = 0f
-                while (x <= size.width) {
-                    moveTo(x, 0f)
-                    lineTo(x, size.height)
-                    x += cell
-                }
-                var y = 0f
-                while (y <= size.height) {
-                    moveTo(0f, y)
-                    lineTo(size.width, y)
-                    y += cell
-                }
-            }
-            onDrawBehind {
-                drawRect(brush = glowBrush)
-                drawPath(path = gridPath, brush = gridBrush, style = strokeStyle)
-            }
-        }
+        )
     )
 }
 

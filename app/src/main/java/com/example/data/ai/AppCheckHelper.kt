@@ -112,7 +112,6 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         }
 
         val appCheck = FirebaseAppCheck.getInstance()
-        appCheck.setTokenAutoRefreshEnabled(true)
 
         if (BuildConfig.DEBUG) {
             val flagPrefs = appContext.getSharedPreferences(HARNESS_DEBUG_FLAG_PREFS, Context.MODE_PRIVATE)
@@ -138,8 +137,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 Log.d(TAG, "App Check debug secret configured successfully.")
                 appCheckInstalled.set(true)
                 appCheck.installAppCheckProviderFactory(
-                    DebugAppCheckProviderFactory.getInstance(),
-                    true
+                    DebugAppCheckProviderFactory.getInstance()
                 )
                 Log.d(TAG, "DebugAppCheckProviderFactory installed.")
             } else if (
@@ -149,8 +147,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 // Warm relaunch inside emulator/harness where a registered debug token was previously saved
                 if (appCheckInstalled.compareAndSet(false, true)) {
                     appCheck.installAppCheckProviderFactory(
-                        DebugAppCheckProviderFactory.getInstance(),
-                        true
+                        DebugAppCheckProviderFactory.getInstance()
                     )
                     Log.d(TAG, "DebugAppCheckProviderFactory installed from persisted harness token.")
                 }

@@ -86,16 +86,16 @@ fun WkuAuditTheme(
     val colorScheme = if (darkTheme) WkuDarkColorScheme else WkuLightColorScheme
     val view = LocalView.current
     if (!view.isInEditMode) {
+        val lastAppliedDark = androidx.compose.runtime.remember { booleanArrayOf(false) }
         DisposableEffect(view, darkTheme) {
-            val window = (view.context as? Activity)?.window
-            val wantLightBars = !darkTheme
-            if (window != null) {
-                view.post {
-                    val insetsController = WindowCompat.getInsetsController(window, view)
-                    if (insetsController.isAppearanceLightStatusBars != wantLightBars) {
+            if (lastAppliedDark[0] != darkTheme) {
+                lastAppliedDark[0] = darkTheme
+                val window = (view.context as? Activity)?.window
+                val wantLightBars = !darkTheme
+                if (window != null) {
+                    view.post {
+                        val insetsController = WindowCompat.getInsetsController(window, view)
                         insetsController.isAppearanceLightStatusBars = wantLightBars
-                    }
-                    if (insetsController.isAppearanceLightNavigationBars != wantLightBars) {
                         insetsController.isAppearanceLightNavigationBars = wantLightBars
                     }
                 }
