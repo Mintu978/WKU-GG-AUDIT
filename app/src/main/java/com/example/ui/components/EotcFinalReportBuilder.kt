@@ -1050,22 +1050,24 @@ fun buildDefaultDepartmentObservation(
     val strengthParts = mutableListOf<String>()
 
     if (relation.annualDocuments.isNotEmpty()) {
-        strengthParts.add("የዓመቱ ተግባርና በጀት ሰነድ (${relation.annualDocuments.size}) ቀርቦ ወደ ወርሃዊ የድርጊት ዕቅድ ተዘርዝሯል።")
+        strengthParts.add("የዓመቱ ተግባርና በጀት ሰነድ ቀርቦ ወደ ወርሃዊ የድርጊት ዕቅድ ተዘርዝሯል።")
     }
     if (relation.monthlyPlans.isNotEmpty()) {
-        strengthParts.add(
-            "በ${relation.monthlyPlans.size} ወርሃዊ የድርጊት ዕቅዶች አማካይ ${String.format(Locale.US, "%.0f", relation.avgMonthlyProgressPercent)}% ክንውን ተመዝግቧል።"
-        )
-    } else if (dept.executionPercent >= 75.0) {
-        strengthParts.add("የክፍሉ ዕቅድ አፈጻጸም (${String.format(Locale.US, "%.0f", dept.executionPercent)}%) አበረታች ደረጃ ላይ ይገኛል።")
-    } else if (dept.executionPercent > 0.0) {
-        strengthParts.add("ዕቅዱን ለመተግበር የተጀመሩ እንቅስቃሴዎች (${String.format(Locale.US, "%.0f", dept.executionPercent)}%) አሉ።")
+        val completedTitles = relation.monthlyPlans
+            .filter { it.status == "completed" || it.status == "reviewed" }
+            .map { it.monthlyObjective.ifBlank { it.activityTitle } }
+            .filter { it.isNotBlank() }
+        if (completedTitles.isNotEmpty()) {
+            strengthParts.add("በወርሃዊ ዕቅድ የተከናወኑ ሥራዎች፡ ${completedTitles.take(2).joinToString("፤ ")}።")
+        } else {
+            strengthParts.add("ወርሃዊ የድርጊት ዕቅዶች ቀርበው በትግበራ ሂደት ላይ ይገኛሉ።")
+        }
     }
     if (relation.annualPlanBudget > 0.0 && relation.actualBudgetUsed <= relation.annualPlanBudget) {
         strengthParts.add("የበጀት አጠቃቀሙ ከዓመቱ ዕቅድ በጀት (${MediaAndExportUtils.formatBirr(relation.annualPlanBudget)}) ሳያልፍ ተመርቷል።")
     }
     if (deptInspections.any { it.quorumMet }) {
-        strengthParts.add("በተደረገው ኢንስፔክሽን ምልዓተ ጉባኤ የተሟላባቸው ስብሰባዎች (${relation.quorumMetCount}/${deptInspections.size}) ታይተዋል።")
+        strengthParts.add("በተደረገው ኢንስፔክሽን ምልዓተ ጉባኤ የተሟላባቸው ስብሰባዎች ታይተዋል።")
     }
     if (deptInspections.any { it.overallAuditRating == "satisfactory" }) {
         strengthParts.add("በውስጥ ኦዲት ምዘና «በጣም ጥሩ» ውጤት የተመዘገበባቸው ፍተሻዎች አሉ።")
@@ -1078,9 +1080,7 @@ fun buildDefaultDepartmentObservation(
     deptInspections.forEach { rep ->
         listOf(
             rep.findingExecution,
-            rep.findingParticipation,
             rep.findingMinutes,
-            rep.findingFinancial,
             rep.rootCauses
         ).filter { it.isNotBlank() }
             .forEach { gapParts.add(it.trim()) }
@@ -1092,10 +1092,7 @@ fun buildDefaultDepartmentObservation(
         gapParts.add("የወጣው ወጪ (${MediaAndExportUtils.formatBirr(relation.actualBudgetUsed)}) ከዓመቱ ዕቅድ በጀት (${MediaAndExportUtils.formatBirr(relation.annualPlanBudget)}) አልፏል።")
     }
     if (relation.unplannedExpenseCount > 0) {
-        gapParts.add("ከዕቅድ ውጭ የተመዘገቡ ${relation.unplannedExpenseCount} ወጪዎች ታይተዋል።")
-    }
-    if (relation.effectiveExecutionPercent < 60.0) {
-        gapParts.add("የዕቅድ አፈጻጸም (${String.format(Locale.US, "%.0f", relation.effectiveExecutionPercent)}%) ከሚጠበቀው ግብ በታች በመሆኑ ክትትል ያስፈልገዋል።")
+        gapParts.add("ከዕቅድ ውጭ የተመዘገቡ ወጪዎች ታይተዋል።")
     }
     if (gapParts.isEmpty()) {
         gapParts.add("ወርሃዊ ሪፖርት፣ ቃለ ጉባኤና የንዑስ ክፍላት መረጃ አያያዝ የበለጠ መጠናከር አለበት።")
@@ -1313,21 +1310,29 @@ fun buildMkEotcFinalPdfSections(
     }
 
     val part2Plan = mutableListOf(
-        "በኦዲትና ኢንስፔክሽን ክፍል የተሠሩ ሥራዎች ከራሱ ዓመታዊ ዕቅድ አንጻር (MK WM የዕቅድ አፈጻጸም መስፈርት)፡",
-        "አማካይ የክፍሉ ዕቅድ አፈጻጸም፡ ${String.format(Locale.US, "%.1f", metrics.planExecutionPercent)}% (${String.format(Locale.US, "%.1f", metrics.totalPlanPointsEarned)} / ${String.format(Locale.US, "%.1f", metrics.totalPlanPointsTarget)} ነጥብ)",
-        "• ዋና ክፍል፡ ${divMainTasks.size} ተግባራት — ${String.format(Locale.US, "%.1f", mainPct)}%",
-        "• ኢንስፔክሽን (ክዋኔ ኦዲት) ንዑስ ክፍል፡ ${divInspTasks.size} ተግባራት — ${String.format(Locale.US, "%.1f", inspPct)}%",
-        "• ፋይናንስ ኦዲት ንዑስ ክፍል፡ ${divFinTasks.size} ተግባራት — ${String.format(Locale.US, "%.1f", finPct)}%",
-        "ተ.ቁ | ዓቢይ ተግባር | መለኪያ | የዓመቱ ዕቅድ | ክንውን | አፈጻጸም % | ማብራሪያ"
+        "በኦዲትና ኢንስፔክሽን ክፍል የታቀዱ ዋና ዋና ሥራዎች እና የተጨባጭ ክንውን ሪፖርት፡",
+        "ተ.ቁ | ንዑስ ክፍል | የታቀደው ሥራ | የክንውን ሁኔታ | የተከናወነው ሥራ ዝርዝር"
     )
     if (strategicTasks.isEmpty()) {
         part2Plan.add("• የተመዘገበ የዕቅድ ተግባር የለም።")
     } else {
-        strategicTasks.forEachIndexed { idx, t ->
-            val pct = String.format(Locale.US, "%.0f%%", t.completionRatio * 100.0)
-            part2Plan.add(
-                "${idx + 1} | ${t.titleAmharic} | ${t.kpiMetric.ifBlank { "በቁጥር" }} | ${formatPlanNum(t.targetCount)} | ${formatPlanNum(t.totalDone)} | $pct | ${t.notes.ifBlank { t.status }}"
-            )
+        strategicTasks.filter { it.divisionCode != "DEPT_GOAL" }.forEachIndexed { idx, t ->
+            val divName = when (t.divisionCode) {
+                "DIV1_MAIN" -> "ዋና ክፍል"
+                "DIV2_OPERATIONAL" -> "ክዋኔ ኦዲት"
+                "DIV3_FINANCE" -> "ፋይናንስ ኦዲት"
+                else -> "የክፍል ዕቅድ"
+            }
+            val statusLabel = planStatusLabelAmharic(t.status)
+            val execDetail = t.notes.ifBlank {
+                when (t.status) {
+                    "completed" -> "ተግባሩ ተጠናቋል"
+                    "in_progress" -> "በትግበራ ሂደት ላይ ይገኛል"
+                    "delayed" -> "ክትትል የሚሻ የዘገየ ተግባር"
+                    else -> "ገና አልተጀመረም"
+                }
+            }
+            part2Plan.add("${idx + 1} | $divName | ${t.titleAmharic} | $statusLabel | $execDetail")
         }
     }
     part2Plan.add("ተጨማሪ የተሰሩ ተግባራት፡")
@@ -1337,39 +1342,33 @@ fun buildMkEotcFinalPdfSections(
     part2Plan.add("መፍትሔ፡")
     part2Plan.addAll(deptSolutionsText.lines().filter { it.isNotBlank() })
 
-    val totalInspections = inspectionReports.size
-    val regularInspections = inspectionReports.count { it.auditScopeType != "emergency" }
-    val emergencyInspections = inspectionReports.count { it.auditScopeType == "emergency" }
-    val highRiskCount = inspectionReports.count { it.riskRating == "high" }
-    val medRiskCount = inspectionReports.count { it.riskRating == "medium" }
-    val lowRiskCount = inspectionReports.count { it.riskRating == "low" }
-    val resolvedInspections = inspectionReports.count { it.status == "resolved" }
-    val quorumMetCount = inspectionReports.count { it.quorumMet }
-
     val part3Depts = mutableListOf(
         "3.1 ሪፖርቱ የተዘጋጀበት መንገድና የኦዲት መስፈርቶች (MK WM Criteria)፡ ${selectedMethods.joinToString(" • ").ifBlank { "አልተመረጠም" }}",
-        "የኢንስፔክሽን ማጠቃለያ፡ ጠቅላላ $totalInspections ቅጾች (መደበኛ $regularInspections • አስቸኳይ $emergencyInspections) • ምልዓተ ጉባኤ $quorumMetCount/$totalInspections • ከፍተኛ ስጋት $highRiskCount • መካከለኛ $medRiskCount • ዝቅተኛ $lowRiskCount • የተፈቱ $resolvedInspections",
-        "የ10ሩ ክፍላት አማካይ አፈጻጸም፡ ${String.format(Locale.US, "%.1f", avgDeptExec)}% • ጠቅላላ ወርሃዊ የድርጊት ዕቅዶች፡ ${monthlyPlans.size} • የዓመቱ ዕቅድ ሰነዶች፡ ${annualDocuments.size}",
         "",
         "3.2 የዕቅዶች ተፈጻሚነት ከኢንስፔክሽን ፎርሞች በመነሳት (Plan Execution Verified Against Inspection Forms)፡",
         "   • ማጠቃለያ ውሳኔ፡ ${verification.overallVerificationVerdict}",
-        "   • ሽፋን፡ ዓመታዊ ሰነድ ${verification.unitsWithAnnualPlan}/${verification.totalUnits} • ወርሃዊ ዕቅድ ${verification.unitsWithMonthlyPlan}/${verification.totalUnits} • ኢንስፔክሽን የተደረገባቸው ${verification.unitsInspected}/${verification.totalUnits} • ከዕቅድ ጋር የተጣጣሙ ${verification.alignedCount} • ክትትል የሚሹ ${verification.followupCount} • ጉልህ ክፍተት ${verification.criticalGapCount}",
         "   • ${verification.courseExecutionNote}"
     )
     verification.unitVerificationLines.forEach { part3Depts.add("      - $it") }
 
     part3Depts.add("")
     part3Depts.add("3.3 የጽሕፈት ቤት እና የ10ሩ ክፍላት የዕቅድ፣ ወርሃዊ ድርጊት እና ኢንስፔክሽን ትስስር ሰንጠረዥ፡")
-    part3Depts.add("ተ.ቁ | ክፍል | የዓመቱ ዕቅድ ሰነድ | ወርሃዊ ድርጊት (ብዛት/አማካይ %) | ኢንስፔክሽን (ብዛት/ከፍተኛ ስጋት) | ከዕቅድ ጋር መጣጣም")
+    part3Depts.add("ተ.ቁ | ክፍል | የዓመቱ ዕቅድ ሰነድ | የወርሃዊ ዕቅድ ሥራዎች | የስብሰባ ኢንስፔክሽን ሁኔታ | ከዕቅድ ጋር መጣጣም")
     allUnitRelations.forEachIndexed { idx, rel ->
         val unitLabel = if (ExecutiveOfficeIds.isExecutiveOffice(rel.department)) "ጽ/ቤት — ${rel.department.amharicName}" else rel.department.amharicName
+        val annualLabel = if (rel.annualDocuments.isNotEmpty()) "ቀርቧል" else "አልቀረበም"
         val monthlySummary = if (rel.monthlyPlans.isNotEmpty()) {
-            "${rel.monthlyPlans.size} (${String.format(Locale.US, "%.0f", rel.avgMonthlyProgressPercent)}%)"
+            rel.monthlyPlans.joinToString("፣ ") { "${it.monthAmharic} (${planStatusLabelAmharic(it.status)})" }
         } else {
-            "0 (${String.format(Locale.US, "%.0f", rel.department.executionPercent)}%)"
+            "ወርሃዊ ዕቅድ አልቀረበም"
+        }
+        val inspStatus = when {
+            rel.inspections.isEmpty() -> "ኢንስፔክሽን አልተደረገም"
+            rel.highRiskInspectionCount > 0 -> "ከፍተኛ ስጋት ታይቷል"
+            else -> "ኢንስፔክሽን ተደርጓል"
         }
         part3Depts.add(
-            "${idx + 1} | $unitLabel | ${rel.annualDocuments.size} ሰነድ | $monthlySummary | ${rel.inspections.size} (ስጋት ${rel.highRiskInspectionCount}) | ${rel.alignmentLevel.labelAmharic}"
+            "${idx + 1} | $unitLabel | $annualLabel | $monthlySummary | $inspStatus | ${rel.alignmentLevel.labelAmharic}"
         )
     }
 
@@ -1380,9 +1379,7 @@ fun buildMkEotcFinalPdfSections(
         val isSec = ExecutiveOfficeIds.isExecutiveOffice(dept)
         val unitHeader = if (isSec) "${idx + 1}. ጽሕፈት ቤት (የበላይ አስተዳዳሪ)" else "${idx + 1}. ${dept.amharicName}"
         val obs = departmentObservations[dept.id] ?: buildDefaultDepartmentObservation(rel)
-        part3Depts.add(
-            "$unitHeader — መጣጣም፡ ${rel.alignmentLevel.labelAmharic} • አፈጻጸም፡ ${String.format(Locale.US, "%.0f", rel.effectiveExecutionPercent)}% • ወርሃዊ ዕቅድ፡ ${rel.monthlyPlans.size} • ኢንስፔክሽን፡ ${rel.inspections.size}"
-        )
+        part3Depts.add("$unitHeader — ከዕቅድ ጋር መጣጣም፡ ${rel.alignmentLevel.labelAmharic}")
         if (rel.annualDocuments.isNotEmpty()) {
             rel.annualDocuments.forEach { doc ->
                 val planSnippet = doc.extractedPlan.replace("\n", " ").take(240)
@@ -1390,13 +1387,16 @@ fun buildMkEotcFinalPdfSections(
             }
         }
         if (rel.monthlyPlans.isNotEmpty()) {
-            part3Depts.add("   • ወርሃዊ የድርጊት ዕቅዶች (${rel.monthlyPlans.size})፡")
+            part3Depts.add("   • ወርሃዊ የድርጊት ዕቅዶችና ክንውን፡")
             rel.monthlyPlans.forEach { mp ->
-                val itemCount = parseMonthlyActionRows(mp.actionItemsTable).size
-                val itemSuffix = if (itemCount > 0) " • $itemCount ተግባራት" else ""
-                val scoreSuffix = if (mp.auditAlignmentScore.isNotBlank()) " • የኦዲት ውጤት፡ ${mp.auditAlignmentScore}" else ""
+                val rows = parseMonthlyActionRows(mp.actionItemsTable)
+                val activitiesText = if (rows.isNotEmpty()) {
+                    rows.joinToString("፤ ") { "${it.activity} (${it.status.ifBlank { "በሂደት ላይ" }})" }
+                } else {
+                    mp.monthlyObjective.ifBlank { mp.activityTitle }
+                }
                 part3Depts.add(
-                    "      - ${mp.monthAmharic}፡ ${mp.monthlyObjective.ifBlank { mp.activityTitle }}$itemSuffix • ክንውን ${String.format(Locale.US, "%.0f", mp.actualProgressPercent)}% • የታቀደ በጀት ${MediaAndExportUtils.formatBirr(mp.plannedBudget)}$scoreSuffix"
+                    "      - ${mp.monthAmharic} (${planStatusLabelAmharic(mp.status)})፡ $activitiesText • የታቀደ በጀት ${MediaAndExportUtils.formatBirr(mp.plannedBudget)}"
                 )
                 if (mp.auditFindingsComments.isNotBlank()) {
                     part3Depts.add("        የወሩ ኦዲት አስተያየት፡ ${mp.auditFindingsComments.replace("\n", " ")}")
@@ -1404,7 +1404,7 @@ fun buildMkEotcFinalPdfSections(
             }
         }
         if (rel.inspections.isNotEmpty()) {
-            part3Depts.add("   • የኢንስፔክሽን ቅጽ መረጃዎች (${rel.inspections.size})፡")
+            part3Depts.add("   • የኢንስፔክሽን ቅጽ መረጃዎች፡")
             rel.inspections.forEachIndexed { rIdx, rep ->
                 appendInspectionReportLines(part3Depts, rIdx + 1, rep)
             }
@@ -1634,30 +1634,36 @@ private fun appendInspectionReportLines(
     rep: InspectionReport
 ) {
     val quorumTxt = if (rep.quorumMet) "ተሟልቷል" else "አልተሟላም"
-    val attendees = if (rep.invitedCount > 0L) "${rep.presentCount}/${rep.invitedCount}" else "${rep.presentCount}"
+    val (male, female) = parseGenderAttendanceMeta(rep.venue)
+    val genderSuffix = if (male > 0L || female > 0L) " (ወንድ:$male • ሴት:$female)" else ""
     target.add(
-        "      [$index] ሰነድ፡ ${rep.documentRefNo.ifBlank { "—" }} • ቀን፡ ${rep.meetingDate.ifBlank { "—" }} ${rep.auditTime} • ቦታ፡ ${rep.venue.ifBlank { "—" }} • ዓይነት፡ ${inspectionScopeLabelAmharic(rep.auditScopeType)} • ምልዓተ ጉባኤ፡ $quorumTxt ($attendees) • ስጋት፡ ${inspectionRiskLabelAmharic(rep.riskRating)} • ምዘና፡ ${inspectionRatingLabelAmharic(rep.overallAuditRating)}"
+        "      [$index] ሰነድ፡ ${rep.documentRefNo.ifBlank { "—" }} • ቀን፡ ${rep.meetingDate.ifBlank { "—" }} ${rep.auditTime} • ዓይነት፡ ${inspectionScopeLabelAmharic(rep.auditScopeType)} • ምልዓተ ጉባኤ፡ $quorumTxt (ተሳታፊ ${rep.presentCount}$genderSuffix) • ስጋት፡ ${inspectionRiskLabelAmharic(rep.riskRating)}"
     )
-    if (rep.approvedAgendas.isNotBlank()) {
-        target.add("          ፪. አጀንዳዎችና የዕቅድ ትስስር፡ ${rep.approvedAgendas.replace("\n", " | ")}")
+    val agendas = parseInspectionAgendas(rep.approvedAgendas)
+    if (agendas.isNotEmpty()) {
+        val summary = agendas.mapIndexed { i, a ->
+            val l = ethiopicLetterForIndex(i)
+            buildString {
+                append("$l) ${a.topic}")
+                if (a.decision.isNotBlank()) append(" [ውሳኔ፡ ${a.decision}]")
+            }
+        }.joinToString(" | ")
+        target.add("          ፪. አጀንዳዎችና ውሳኔዎች፡ $summary")
     }
     if (rep.findingParticipation.isNotBlank()) {
-        target.add("          ፫/ሀ ምልዓተ ጉባኤና ተሳትፎ፡ ${rep.findingParticipation.replace("\n", " ")}")
+        target.add("          ፫/ሀ የታዩ ጥንካሬዎች፡ ${rep.findingParticipation.replace("\n", " ")}")
     }
     if (rep.findingMinutes.isNotBlank()) {
-        target.add("          ፫/ለ ሕጋዊነትና ቃለ ዓዋዲ፡ ${rep.findingMinutes.replace("\n", " ")}")
-    }
-    if (rep.findingFinancial.isNotBlank()) {
-        target.add("          ፫/ሐ ፋይናንስ፣ ንብረትና በጀት፡ ${rep.findingFinancial.replace("\n", " ")}")
+        target.add("          ፫/ለ በአሠራርና በሕጋዊነት ላይ የታዩ ክፍተቶች፡ ${rep.findingMinutes.replace("\n", " ")}")
     }
     if (rep.findingExecution.isNotBlank()) {
-        target.add("          ፫/መ የቀደሙ ውሳኔዎችና ዕቅድ አፈጻጸም፡ ${rep.findingExecution.replace("\n", " ")}")
+        target.add("          ፫/ሐ የቀደሙ ውሳኔዎችና ዕቅድ አፈጻጸም፡ ${rep.findingExecution.replace("\n", " ")}")
     }
     if (rep.rootCauses.isNotBlank()) {
-        target.add("          ፬. የመንስኤ ትንተና፡ ${rep.rootCauses.replace("\n", " ")}")
+        target.add("          ፬/ሀ የመንስኤ ትንተና፡ ${rep.rootCauses.replace("\n", " ")}")
     }
     target.add(
-        "          ፮. ኦዲተር፡ ${rep.auditorNamePlaceholder.ifBlank { "—" }} (${rep.auditorSignDate.ifBlank { "—" }}) • ያረጋገጠው ኃላፊ፡ ${rep.chairpersonNamePlaceholder.ifBlank { "—" }} (${rep.approverSignDate.ifBlank { "—" }})"
+        "          ፮. ኦዲተር፡ ${rep.auditorNamePlaceholder.ifBlank { "—" }} • ያረጋገጠው የክፍሉ ኃላፊ፡ ${rep.chairpersonNamePlaceholder.ifBlank { "—" }}"
     )
 }
 
@@ -1708,32 +1714,31 @@ fun buildMkEotcFinalCsvRows(
     val verification = buildPlanVsInspectionVerification(allUnitRelations, fourForms)
     val rows = mutableListOf(
         listOf("ሽፋን", "የሪፖርት ወቅት", selectedPeriod.amharic, "ቁጥር=$docRefNo • ቃለ ጉባኤ=$minutesRef"),
-        listOf("ክፍል ፩.፪ — የ${settings.fiscalYear} ተግባራትና በጀት", "ከ10ሩ ክፍላት ሰነድ የተተነተኑ", "${annualPlanBudgetAnalysis.departmentsWithDocsCount}/${annualPlanBudgetAnalysis.totalTenDepartmentsCount} ክፍላት", "ተግባራት=${annualPlanBudgetAnalysis.totalActivitiesCount} • የ10ሩ ክፍላት በጀት=${MediaAndExportUtils.formatBirr(annualPlanBudgetAnalysis.totalTenDeptsBudgetBirr)}"),
-        listOf("ክፍል ፪ — ዕቅድ", "የኦዲት ክፍል ዕቅድ አፈጻጸም", String.format(Locale.US, "%.1f%%", metrics.planExecutionPercent), "${strategicTasks.size} ተግባራት"),
-        listOf("ክፍል ፫ — የዕቅድ ተፈጻሚነት ከኢንስፔክሽን", "የተጣጣሙ ክፍላት", "${verification.alignedCount}/${verification.totalUnits}", verification.overallVerificationVerdict),
-        listOf("ክፍል ፫ — 1. የኢንስፔክሽን ቅጽ ትንተና", "ጠቅላላ ኢንስፔክሽኖች", "${fourForms.inspectionTotal}", "መደበኛ=${fourForms.inspectionRegular}፣ አስቸኳይ=${fourForms.inspectionEmergency}፣ ምልዓተ ጉባኤ=${String.format(Locale.US, "%.1f%%", fourForms.inspectionQuorumRatePct)}፣ አማካይ ተሳትፎ=${String.format(Locale.US, "%.1f%%", fourForms.inspectionAvgAttendancePct)}፣ ስጋት(ከፍ/መካ/ዝቅ)=${fourForms.inspectionHighRisk}/${fourForms.inspectionMediumRisk}/${fourForms.inspectionLowRisk}፣ የመፍትሔ መጠን=${String.format(Locale.US, "%.1f%%", fourForms.inspectionResolutionRatePct)}"),
-        listOf("ክፍል ፫ — 2. ወርሃዊ ማጠቃለያ ሪፖርት ትንተና", "ጠቅላላ ወርሃዊ ማጠቃለያዎች", "${fourForms.monthlySummaryTotal}", "ወራት=${fourForms.monthlySummaryMonths.joinToString("፣ ").ifBlank { "—" }}፣ አማካይ የታዩ ክፍላት=${String.format(Locale.US, "%.1f", fourForms.monthlySummaryAvgDeptsAudited)}፣ ድምር ስጋት=${fourForms.monthlySummaryHighRiskTotal}/${fourForms.monthlySummaryMediumRiskTotal}/${fourForms.monthlySummaryLowRiskTotal}"),
-        listOf("ክፍል ፫ — 3. የኮርስ ኢንስፔክሽን ትንተና", "ጠቅላላ የኮርስ ፍተሻዎች", "${fourForms.courseTotal}", "ተማሪዎች=${fourForms.courseTotalStudents} (ወ=${fourForms.courseMaleStudents}፣ ሴ=${fourForms.courseFemaleStudents})፣ ኮርሶች=${fourForms.courseUniqueTitles.size}፣ ስጋት=${fourForms.courseHighRisk}/${fourForms.courseMediumRisk}/${fourForms.courseLowRisk}"),
-        listOf("ክፍል ፫ — 4. ወርሃዊ ዕቅድ ትንተና", "ጠቅላላ ወርሃዊ ዕቅዶች", "${fourForms.monthlyPlanTotal}", "የተሸፈኑ ክፍላት=${fourForms.monthlyPlanDeptsCovered}፣ አማካይ ክንውን=${String.format(Locale.US, "%.1f%%", fourForms.monthlyPlanAvgProgressPct)}፣ የታቀደ በጀት=${MediaAndExportUtils.formatBirr(fourForms.monthlyPlanTotalBudget)}፣ የተጠናቀቀ=${fourForms.monthlyPlanCompleted}")
+        listOf("ክፍል ፩.፪ — የ${settings.fiscalYear} ተግባራትና በጀት", "የ10ሩ ክፍላት ዓመታዊ በጀት", MediaAndExportUtils.formatBirr(annualPlanBudgetAnalysis.totalTenDeptsBudgetBirr), "ከ10ሩ ክፍላት የዓመቱ ተግባርና በጀት ሰነዶች የተተነተነ"),
+        listOf("ክፍል ፫ — የዕቅድ ተፈጻሚነት ከኢንስፔክሽን", "አጠቃላይ ውሳኔ", verification.overallVerificationVerdict, verification.courseExecutionNote)
     )
-    if (trainingReports.isNotEmpty()) {
-        val tr = analyzeTrainingReports(trainingReports)
+    strategicTasks.filter { it.divisionCode != "DEPT_GOAL" }.forEach { t ->
         rows.add(
-            listOf("ክፍል ፫ — 5. የስልጠና ሪፖርት ትንተና", "ጠቅላላ ስልጠናዎች", "${tr.totalReports}", "ተሳታፊዎች=${tr.totalParticipants} (ወ=${tr.maleParticipants}፣ ሴ=${tr.femaleParticipants})፣ በጣም ጥሩ=${tr.excellentCount}፣ ጥሩ=${tr.goodCount}፣ ማሻሻያ=${tr.needsImprovementCount}")
+            listOf(
+                "ክፍል ፪ — የኦዲት ክፍል ዕቅድና ክንውን",
+                t.titleAmharic,
+                planStatusLabelAmharic(t.status),
+                t.notes.ifBlank { t.kpiMetric.ifBlank { "—" } }
+            )
         )
     }
     annualPlanBudgetAnalysis.tenDeptBreakdowns.forEach { b ->
         rows.add(
             listOf(
-                "ክፍል ፩.፪ — ዓመታዊ ተግባራት (ለብቻ)",
+                "ክፍል ፩.፪ — ዓመታዊ ተግባራት",
                 b.departmentName,
-                "${b.plannedActivities.size} ተግባራት",
+                if (b.plannedActivities.isNotEmpty()) "ዕቅድ ቀርቧል" else "ሰነድ አልተጫነም",
                 b.plannedActivities.joinToString(" | ").ifBlank { "ሰነድ አልተጫነም" }
             )
         )
         rows.add(
             listOf(
-                "ክፍል ፩.፪ — ዓመታዊ በጀት (ለብቻ)",
+                "ክፍል ፩.፪ — ዓመታዊ በጀት",
                 b.departmentName,
                 MediaAndExportUtils.formatBirr(b.totalPlannedBudgetBirr),
                 b.budgetLines.joinToString(" | ").ifBlank { "—" }
@@ -1743,21 +1748,22 @@ fun buildMkEotcFinalCsvRows(
     annualPlanBudgetAnalysis.executiveOfficeBreakdown?.let { sec ->
         rows.add(
             listOf(
-                "ክፍል ፩.፪ — ጽሕፈት ቤት (ለብቻ)",
+                "ክፍል ፩.፪ — ጽሕፈት ቤት",
                 "ጽሕፈት ቤት (የበላይ አስተዳዳሪ)",
-                "${sec.plannedActivities.size} ተግባራት • ${MediaAndExportUtils.formatBirr(sec.totalPlannedBudgetBirr)}",
+                MediaAndExportUtils.formatBirr(sec.totalPlannedBudgetBirr),
                 "ተግባራት: ${sec.plannedActivities.joinToString(" | ").ifBlank { "—" }} || በጀት: ${sec.budgetLines.joinToString(" | ").ifBlank { "—" }}"
             )
         )
     }
     allUnitRelations.forEach { rel ->
         val label = if (ExecutiveOfficeIds.isExecutiveOffice(rel.department)) "ጽሕፈት ቤት (የበላይ አስተዳዳሪ)" else rel.department.amharicName
+        val monthlyTxt = rel.monthlyPlans.joinToString("፤ ") { "${it.monthAmharic} (${planStatusLabelAmharic(it.status)})" }.ifBlank { "ወርሃዊ ዕቅድ አልቀረበም" }
         rows.add(
             listOf(
                 "ክፍል ፫ — ጽ/ቤት እና 10ሩ ክፍላት",
                 label,
-                "${String.format(Locale.US, "%.0f%%", rel.effectiveExecutionPercent)} (${rel.alignmentLevel.labelAmharic})",
-                "የዓመቱ ሰነድ=${rel.annualDocuments.size}፣ ወርሃዊ ዕቅድ=${rel.monthlyPlans.size}፣ ኢንስፔክሽን=${rel.inspections.size}፣ የዓመቱ በጀት=${MediaAndExportUtils.formatBirr(rel.annualPlanBudget)}፣ የተጠየቀ=${MediaAndExportUtils.formatBirr(rel.requestedBudgetTotal)}፣ የወጣ=${MediaAndExportUtils.formatBirr(rel.actualBudgetUsed)}"
+                rel.alignmentLevel.labelAmharic,
+                "ወርሃዊ ዕቅድ፡ $monthlyTxt • የዓመቱ በጀት=${MediaAndExportUtils.formatBirr(rel.annualPlanBudget)} • የወጣ=${MediaAndExportUtils.formatBirr(rel.actualBudgetUsed)}"
             )
         )
     }
@@ -1806,8 +1812,8 @@ fun buildMkEotcFinalCsvRows(
             listOf(
                 "ክፍል ፫ — ወርሃዊ ዕቅድ",
                 "${mp.departmentName} — ${mp.monthAmharic}",
-                "${String.format(Locale.US, "%.0f%%", mp.actualProgressPercent)} (${mp.status})",
-                "ዓላማ=${mp.monthlyObjective.ifBlank { mp.activityTitle }} • የታቀደ በጀት=${MediaAndExportUtils.formatBirr(mp.plannedBudget)} • የኦዲት ውጤት=${mp.auditAlignmentScore.ifBlank { "—" }} • አስተያየት=${mp.auditFindingsComments.replace("\n", " ").take(120)}"
+                planStatusLabelAmharic(mp.status),
+                "ዓላማ=${mp.monthlyObjective.ifBlank { mp.activityTitle }} • የታቀደ በጀት=${MediaAndExportUtils.formatBirr(mp.plannedBudget)} • አስተያየት=${mp.auditFindingsComments.replace("\n", " ").take(120)}"
             )
         )
     }

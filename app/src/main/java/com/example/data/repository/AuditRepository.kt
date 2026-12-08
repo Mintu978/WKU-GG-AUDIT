@@ -229,9 +229,13 @@ class AuditRepository(
     suspend fun registerUserProfile(
         displayName: String,
         phone: String,
-        sex: String,
         idNumber: String,
-        department: String = "",
+        department: String,
+        batch: String,
+        yenesehaAbat: String = "",
+        serviceDepartment: String = "",
+        responsibility: String = "",
+        sex: String = "",
         portalPassword: String = ""
     ): Result<Unit> {
         val user = auth.currentUser
@@ -257,13 +261,13 @@ class AuditRepository(
                 "role" to assignedRole,
                 "status" to assignedStatus,
                 "department" to department.trim().take(120),
-                "batch" to "",
-                "serviceDepartment" to "",
-                "responsibility" to "",
+                "batch" to batch.trim().take(60),
+                "serviceDepartment" to serviceDepartment.trim().take(120),
+                "responsibility" to responsibility.trim().take(120),
                 "phone" to phone.trim().take(40),
                 "sex" to sex.trim().take(30),
-                "idNumber" to idNumber.trim().take(80),
-                "yenesehaAbat" to "",
+                "idNumber" to idNumber.trim().uppercase().take(80),
+                "yenesehaAbat" to yenesehaAbat.trim().take(120),
                 "assignedGroup" to "",
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -278,6 +282,31 @@ class AuditRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteUserProfile(targetUid: String): Result<Unit> {
+        val currentUid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Not signed in"))
+        if (targetUid.isBlank() || targetUid == currentUid) {
+            return Result.failure(IllegalArgumentException("ዋና ኃላፊ የራሱን መለያ ማስወገድ አይችልም።"))
+        }
+        val path = "users/$targetUid"
+        return try {
+            val targetDoc = db.collection("users").document(targetUid).get().await()
+            if (!targetDoc.exists()) {
+                return Result.failure(IllegalStateException("ተጠቃሚው አልተገኘም።"))
+            }
+            if (targetDoc.getString("role") == UserRoles.OWNER) {
+                return Result.failure(IllegalArgumentException("ዋና ኃላፊን ማስወገድ አይቻልም።"))
+            }
+            db.collection("users").document(targetUid).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }
@@ -906,39 +935,83 @@ class AuditRepository(
                     )
                 }
             } else {
-                // Repair any legacy Media & PR department document in Firestore:
-                // - Update official DEPT_08 (dept_media_pr) to its true official name (የቋንቋዎችና ልዩ ፍላጎቶች አገልግሎት ማስተባበሪያ ክፍል)
-                // - Delete any non-official stray "ሚድያና ህዝብ ግንኙነት" document
+                // Sync all 10 official Gibi Gubae departments with the official "ግቢ ጉባኤ" guide
+                // while preserving user-entered budgets, execution notes, and leader placeholders.
                 val existingDeptsSnap = runCatching {
                     db.collection("gibi_gubae_departments")
                         .whereEqualTo("workspaceId", WORKSPACE_ID)
                         .get().await()
                 }.getOrNull()
-                val officialById = SeedData.officialDepartments().associateBy { it.id }
+                val officialDepts = SeedData.officialDepartments()
+                val officialById = officialDepts.associateBy { it.id }
+                val existingIds = mutableSetOf<String>()
+
                 existingDeptsSnap?.documents?.forEach { doc ->
-                    val storedAm = doc.getString("amharicName").orEmpty()
-                    val storedEn = doc.getString("englishName").orEmpty()
-                    val hasLegacyMediaName = isLegacyMediaPrDepartmentName(storedAm) || isLegacyMediaPrDepartmentName(storedEn)
-                    if (hasLegacyMediaName) {
-                        val official = officialById[doc.id]
-                        if (official != null) {
+                    existingIds.add(doc.id)
+                    val official = officialById[doc.id]
+                    if (official != null) {
+                        val storedAm = doc.getString("amharicName").orEmpty()
+                        val storedEn = doc.getString("englishName").orEmpty()
+                        val storedSub = (doc.get("subDivisions") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+                        val storedSectors = (doc.get("sectors") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+                        val storedMandates = (doc.get("bylawMandates") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+                        val storedOrder = doc.getLong("sortOrder") ?: 0L
+                        val needsSync = storedAm != official.amharicName ||
+                            storedEn != official.englishName ||
+                            storedSub != official.subDivisions ||
+                            storedSectors != official.sectors ||
+                            storedMandates != official.bylawMandates ||
+                            storedOrder != official.sortOrder
+                        if (needsSync) {
                             hasWrites = true
                             batch.update(
                                 doc.reference,
                                 mapOf(
+                                    "code" to official.code,
                                     "amharicName" to official.amharicName,
                                     "englishName" to official.englishName,
                                     "subDivisions" to official.subDivisions,
                                     "sectors" to official.sectors,
                                     "bylawMandates" to official.bylawMandates,
+                                    "sortOrder" to official.sortOrder,
                                     "updatedAt" to FieldValue.serverTimestamp()
                                 )
                             )
-                        } else if (isOwner && doc.id != ExecutiveOfficeIds.SECRETARIAT_ID) {
+                        }
+                    } else if (isOwner && doc.id != ExecutiveOfficeIds.SECRETARIAT_ID) {
+                        val storedAm = doc.getString("amharicName").orEmpty()
+                        val storedEn = doc.getString("englishName").orEmpty()
+                        if (isLegacyMediaPrDepartmentName(storedAm) || isLegacyMediaPrDepartmentName(storedEn)) {
                             hasWrites = true
                             batch.delete(doc.reference)
                         }
                     }
+                }
+
+                // Create any missing official department out of the 10
+                officialDepts.filterNot { existingIds.contains(it.id) }.forEach { dept ->
+                    hasWrites = true
+                    val ref = db.collection("gibi_gubae_departments").document(dept.id)
+                    batch.set(
+                        ref,
+                        mapOf(
+                            "workspaceId" to WORKSPACE_ID,
+                            "code" to dept.code,
+                            "amharicName" to dept.amharicName,
+                            "englishName" to dept.englishName,
+                            "subDivisions" to dept.subDivisions,
+                            "sectors" to dept.sectors,
+                            "leaderNamePlaceholder" to dept.leaderNamePlaceholder,
+                            "secretaryNamePlaceholder" to dept.secretaryNamePlaceholder,
+                            "bylawMandates" to dept.bylawMandates,
+                            "allocatedBudget" to 0.0,
+                            "spentBudget" to 0.0,
+                            "executionPercent" to 0.0,
+                            "sortOrder" to dept.sortOrder,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
                 }
             }
 

@@ -217,12 +217,14 @@ fun buildAutoAggregatedMonthlySummary(
             if (rep.quorumMet) quorumMetCount += 1
             totalInvited += rep.invitedCount
             totalPresent += rep.presentCount
+            val (maleCount, femaleCount) = parseGenderAttendanceMeta(rep.venue)
+            val genderInfo = if (maleCount > 0L || femaleCount > 0L) " (ወ:$maleCount/ሴ:$femaleCount)" else ""
 
             val scopeAm = if (rep.auditScopeType == "emergency") "አስቸኳይ" else "መደበኛ"
             val quorumAm = if (rep.quorumMet) {
-                "ተሟልቷል (${rep.presentCount}/${rep.invitedCount})"
+                "ተሟልቷል (ተሳታፊ ${rep.presentCount}$genderInfo)"
             } else {
-                "አልተሟላም (${rep.presentCount}/${rep.invitedCount})"
+                "አልተሟላም (ተሳታፊ ${rep.presentCount}$genderInfo)"
             }
             val ratingAm = when (rep.overallAuditRating) {
                 "satisfactory" -> "በጣም ጥሩ"
@@ -245,25 +247,23 @@ fun buildAutoAggregatedMonthlySummary(
             }
             statusRows.add("$num | ${dept.amharicName} | $scopeAm | $quorumAm | $ratingAm | $riskAm")
 
-            val qSummary = rep.findingParticipation.ifBlank { "የአባላት ተሳትፎና አስተያየት ተመዝግቧል" }.replace("|", "/")
+            val qSummary = rep.findingParticipation.ifBlank { "የስብሰባ ሂደትና ጥንካሬዎች ተመዝግበዋል" }.replace("|", "/")
             val respSummary = if (rep.status == "resolved") "ተገቢ ምላሽና ማስተካከያ ተሰጥቷል" else "በክትትል ላይ ይገኛል"
             questionsRows.add("$num | ${dept.amharicName} | ${qSummary.take(120)} | $respSummary")
 
-            val agendas = rep.approvedAgendas
-                .lines()
-                .map { it.trim().replace(Regex("^\\d+\\.\\s*"), "").replace("|", "/") }
-                .filter { it.isNotBlank() }
-            if (agendas.isEmpty()) {
+            val parsedAgendas = parseInspectionAgendas(rep.approvedAgendas)
+            if (parsedAgendas.isEmpty()) {
                 agendaRows.add("$num | ${dept.amharicName} | 1 | ${rep.meetingTitle.ifBlank { "መደበኛ የክፍል ውይይት" }} | ውሳኔ ተሰጥቷል")
             } else {
-                agendas.take(5).forEachIndexed { aIdx, ag ->
-                    agendaRows.add("$num | ${dept.amharicName} | ${aIdx + 1} | ${ag.take(110)} | ውሳኔ ተሰጥቷል")
+                parsedAgendas.take(5).forEachIndexed { aIdx, ag ->
+                    val topicTxt = ag.topic.replace("|", "/").ifBlank { "አጀንዳ ${aIdx + 1}" }
+                    val decTxt = ag.decision.replace("|", "/").ifBlank { "ውሳኔ ተሰጥቷል" }
+                    agendaRows.add("$num | ${dept.amharicName} | ${ethiopicLetterForIndex(aIdx)} | ${topicTxt.take(110)} | ${decTxt.take(90)}")
                 }
             }
 
             if (rep.findingParticipation.isNotBlank()) {
-                val pct = if (rep.invitedCount > 0L) " (${(rep.presentCount * 100 / rep.invitedCount)}%)" else ""
-                participationNotes.add("• ${dept.amharicName}$pct፡ ${rep.findingParticipation}")
+                participationNotes.add("• ${dept.amharicName} (ተሳታፊ ${rep.presentCount}$genderInfo)፡ ${rep.findingParticipation}")
             }
             if (rep.findingMinutes.isNotBlank()) legalityNotes.add("• ${dept.amharicName}፡ ${rep.findingMinutes}")
             if (rep.findingFinancial.isNotBlank()) {
@@ -284,19 +284,14 @@ fun buildAutoAggregatedMonthlySummary(
             }
             if (rep.rootCauses.isNotBlank()) rootCauseNotes.add("• ${dept.amharicName}፡ ${rep.rootCauses}")
 
-            val rawCaps = rep.correctiveActions.lines().map { it.trim() }.filter { it.isNotBlank() }
-            if (rawCaps.isNotEmpty()) {
-                rawCaps.take(2).forEach { line ->
-                    val parts = line.split("|").map { it.trim() }
-                    if (parts.size >= 4) {
-                        val gap = parts.getOrElse(1) { line }.ifBlank { "የታየ ክፍተት" }
-                        val action = parts.getOrElse(2) { "የማሻሻያ እርምጃ" }
-                        val owner = parts.getOrElse(3) { dept.leaderNamePlaceholder.ifBlank { "የክፍሉ ተጠሪ" } }
-                        val due = parts.getOrElse(4) { "ቀጣይ ወር" }
-                        capRows.add("$capIndex | ${dept.amharicName} | $gap | $action | $owner | $due")
-                    } else {
-                        capRows.add("$capIndex | ${dept.amharicName} | የኢንስፔክሽን ግኝት | ${line.replace("|", "/")} | ${dept.leaderNamePlaceholder.ifBlank { "የክፍሉ ተጠሪ" }} | ቀጣይ ወር")
-                    }
+            val parsedCaps = parseInspectionCorrectiveRows(rep.correctiveActions)
+            if (parsedCaps.isNotEmpty()) {
+                parsedCaps.take(3).forEach { row ->
+                    val gap = row.identifiedGap.ifBlank { "የታየ ክፍተት" }.replace("|", "/")
+                    val action = row.correctiveAction.ifBlank { "የማሻሻያ እርምጃ" }.replace("|", "/")
+                    val owner = row.responsibleParty.ifBlank { dept.leaderNamePlaceholder.ifBlank { "የክፍሉ ተጠሪ" } }
+                    val due = row.targetDate.ifBlank { "ቀጣይ ወር" }
+                    capRows.add("$capIndex | ${dept.amharicName} | $gap | $action | $owner | $due")
                     capIndex += 1
                 }
             }
@@ -338,14 +333,13 @@ fun buildAutoAggregatedMonthlySummary(
         else -> "satisfactory"
     }
 
-    val attendancePct = if (totalInvited > 0L) (totalPresent * 100L) / totalInvited else 0L
     val totalTrainingAttendees = monthTrainings.sumOf { it.maleParticipants + it.femaleParticipants }
     val execSummary = buildString {
         append("በ$monthName ወር ($fiscalYear) ከ$totalDepts የግቢ ጉባኤ ክፍሎች (ጽሕፈት ቤትና የኦዲት ክፍል ሳይጨምር) ውስጥ የ$auditedMeetingCount ክፍሎች \"የስብሰባ ኢንስፔክሽን\" ቅጾች ተተንትነዋል። ")
         if (auditedMeetingCount > 0L) {
-            append("ምልዓተ ጉባኤ ያሟሉ፡ $quorumMetCount/$auditedMeetingCount ክፍሎች (አማካይ ተሳትፎ $attendancePct%)። ")
+            append("ምልዓተ ጉባኤ ያሟሉ፡ $quorumMetCount ከ$auditedMeetingCount ክፍሎች (ጠቅላላ ተሳታፊዎች $totalPresent)። ")
         }
-        append("በተጨማሪም $plansSubmittedCount/$totalDepts ክፍሎች ወርሐዊ ዕቅድ አቅርበዋል፤ ${monthCourses.size} የኮርስ ኢንስፔክሽን እና ${monthTrainings.size} የስልጠና ሪፖርቶች ($totalTrainingAttendees ተሳታፊዎች) ተገምግመዋል። ")
+        append("በተጨማሪም $plansSubmittedCount ክፍሎች ወርሐዊ ዕቅድ አቅርበዋል፤ ${monthCourses.size} የኮርስ ኢንስፔክሽን እና ${monthTrainings.size} የስልጠና ሪፖርቶች ($totalTrainingAttendees ተሳታፊዎች) ተገምግመዋል። ")
         append("የስጋት ትንተና፡ ከፍተኛ $highCount፣ መካከለኛ $medCount፣ ዝቅተኛ $lowCount ክፍሎች ተለይተዋል።")
     }
 

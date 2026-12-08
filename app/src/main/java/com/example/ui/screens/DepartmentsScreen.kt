@@ -22,6 +22,7 @@ import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.AuditSapphire
 import com.example.ui.theme.ComplianceEmerald
 import com.example.ui.theme.HeritageGold
+import com.example.utils.EthiopianCalendarUtils
 import com.example.utils.MediaAndExportUtils
 
 /**
@@ -31,6 +32,7 @@ import com.example.utils.MediaAndExportUtils
 fun DepartmentsScreen(
     profile: UserProfile,
     fiscalYear: String,
+    settings: SystemSettings = SystemSettings(fiscalYear = fiscalYear),
     departments: List<GibiGubaeDepartment>,
     strategicTasks: List<StrategicPlanTask>,
     monthlyPlans: List<MonthlyActionPlan>,
@@ -42,6 +44,9 @@ fun DepartmentsScreen(
     onDeleteAnnualDocument: (String) -> Unit = {},
     onCreateDeptGoal: (StrategicPlanTask) -> Unit,
     onCreateMonthlyPlan: (MonthlyActionPlan) -> Unit,
+    onEditMonthlyPlan: (planId: String, plan: MonthlyActionPlan) -> Unit = { _, _ -> },
+    onDeleteMonthlyPlan: (planId: String) -> Unit = {},
+    onSaveGlobalSettings: (SystemSettings) -> Unit = {},
     onSeedOfficialTemplates: () -> Unit
 ) {
     val canManage = profile.role == UserRoles.OWNER || profile.role == UserRoles.ADMIN
@@ -68,8 +73,10 @@ fun DepartmentsScreen(
         BackHandler { selectedDeptId = null }
         DepartmentDetailWorkspace(
             dept = selectedDept,
+            allDepartments = departments,
             profile = profile,
             fiscalYear = fiscalYear,
+            settings = settings,
             deptTasks = strategicTasks.filter { it.departmentId == selectedDept.id },
             deptMonthlyPlans = monthlyPlans.filter { it.departmentId == selectedDept.id },
             deptLedger = financeLedger.filter { it.departmentId == selectedDept.id },
@@ -80,7 +87,10 @@ fun DepartmentsScreen(
             onAddAnnualDocument = onAddAnnualDocument,
             onDeleteAnnualDocument = onDeleteAnnualDocument,
             onCreateDeptGoal = onCreateDeptGoal,
-            onCreateMonthlyPlan = onCreateMonthlyPlan
+            onCreateMonthlyPlan = onCreateMonthlyPlan,
+            onEditMonthlyPlan = onEditMonthlyPlan,
+            onDeleteMonthlyPlan = onDeleteMonthlyPlan,
+            onSaveGlobalSettings = onSaveGlobalSettings
         )
     } else {
         LazyColumn(
@@ -254,10 +264,17 @@ fun DepartmentsScreen(
                                         contentColor = AuditSapphire
                                     )
                                 }
+                                val deptPlanCount = monthlyPlans.count { it.departmentId == dept.id }
+                                val deptDocCount = annualDocuments.count { it.departmentId == dept.id }
+                                val planStatusLabel = when {
+                                    deptPlanCount > 0 -> "ወርሐዊ ዕቅድ ቀርቧል"
+                                    deptDocCount > 0 -> "ዓመታዊ ሰነድ ቀርቧል"
+                                    else -> "በዝግጅት ላይ"
+                                }
                                 StatusPill(
-                                    text = "${dept.executionPercent.toInt()}%",
-                                    containerColor = if (dept.executionPercent >= 70) ComplianceEmerald.copy(alpha = 0.2f) else HeritageGold.copy(alpha = 0.2f),
-                                    contentColor = if (dept.executionPercent >= 70) ComplianceEmerald else HeritageGold
+                                    text = planStatusLabel,
+                                    containerColor = if (deptPlanCount > 0) ComplianceEmerald.copy(alpha = 0.2f) else HeritageGold.copy(alpha = 0.2f),
+                                    contentColor = if (deptPlanCount > 0) ComplianceEmerald else HeritageGold
                                 )
                             }
                             Spacer(modifier = Modifier.height(8.dp))
@@ -342,8 +359,10 @@ fun DepartmentsScreen(
 @Composable
 private fun DepartmentDetailWorkspace(
     dept: GibiGubaeDepartment,
+    allDepartments: List<GibiGubaeDepartment>,
     profile: UserProfile,
     fiscalYear: String,
+    settings: SystemSettings,
     deptTasks: List<StrategicPlanTask>,
     deptMonthlyPlans: List<MonthlyActionPlan>,
     deptLedger: List<FinanceLedgerEntry>,
@@ -354,17 +373,32 @@ private fun DepartmentDetailWorkspace(
     onAddAnnualDocument: (DepartmentAnnualDocument) -> Unit,
     onDeleteAnnualDocument: (String) -> Unit,
     onCreateDeptGoal: (StrategicPlanTask) -> Unit,
-    onCreateMonthlyPlan: (MonthlyActionPlan) -> Unit
+    onCreateMonthlyPlan: (MonthlyActionPlan) -> Unit,
+    onEditMonthlyPlan: (planId: String, plan: MonthlyActionPlan) -> Unit,
+    onDeleteMonthlyPlan: (planId: String) -> Unit,
+    onSaveGlobalSettings: (SystemSettings) -> Unit
 ) {
     val isOwner = profile.role == UserRoles.OWNER
     val canManage = isOwner || profile.role == UserRoles.ADMIN
+    val isSiraAsfetsami = profile.role == UserRoles.SIRA_ASFETSAMI
     val isVisitor = profile.role == UserRoles.VISITOR
     val showBudgetInfo = !isVisitor && profile.role != UserRoles.AUDITOR
+
+    val windowStatus = remember(settings) {
+        EthiopianCalendarUtils.monthlyPlanWindowStatus(
+            windowEnabled = settings.monthlyPlanWindowEnabled,
+            startDay = settings.monthlyPlanWindowStartDay.toInt(),
+            endDay = settings.monthlyPlanWindowEndDay.toInt(),
+            forceClosed = settings.monthlyPlanForceClosed
+        )
+    }
+    val canFillMonthlyPlan = canManage || (isSiraAsfetsami && windowStatus.isOpen)
 
     var activeTab by remember { mutableIntStateOf(0) }
     var showEditDeptDialog by remember { mutableStateOf(false) }
     var showAddGoalDialog by remember { mutableStateOf(false) }
-    var showAddMonthlyDialog by remember { mutableStateOf(false) }
+    var showMonthlyPlanForm by remember { mutableStateOf(false) }
+    var editingMonthlyPlan by remember { mutableStateOf<MonthlyActionPlan?>(null) }
 
     val charter = remember(dept.id, dept.code, dept.sortOrder) {
         DepartmentSubClassCatalog.findCharterForDepartment(dept)
@@ -372,6 +406,33 @@ private fun DepartmentDetailWorkspace(
     val explorerState = rememberDepartmentExplorerState(charter)
     val displayAmharic = charter?.officialAmharicName?.ifBlank { dept.amharicName } ?: dept.amharicName
     val displayEnglish = charter?.officialEnglishName?.ifBlank { dept.englishName } ?: dept.englishName
+
+    if (showMonthlyPlanForm || editingMonthlyPlan != null) {
+        val currentEdit = editingMonthlyPlan
+        OfficialMonthlyActionPlanFormScreen(
+            profile = profile,
+            settings = settings,
+            departments = allDepartments.ifEmpty { listOf(dept) },
+            existingPlan = currentEdit,
+            preselectedDepartment = dept,
+            preselectedMonth = currentEdit?.monthAmharic?.ifBlank { EthiopianCalendarUtils.currentMonthAmharic() }
+                ?: EthiopianCalendarUtils.currentMonthAmharic(),
+            onDismiss = {
+                showMonthlyPlanForm = false
+                editingMonthlyPlan = null
+            },
+            onSave = { savedPlan ->
+                if (currentEdit != null) {
+                    onEditMonthlyPlan(currentEdit.id, savedPlan)
+                } else {
+                    onCreateMonthlyPlan(savedPlan)
+                }
+                showMonthlyPlanForm = false
+                editingMonthlyPlan = null
+            }
+        )
+        return
+    }
 
     val tabs = if (isVisitor) {
         listOf("መዋቅር", "የዓመቱ ዕቅድ")
@@ -557,95 +618,184 @@ private fun DepartmentDetailWorkspace(
                         SectionHeader(
                             title = "ወርሐዊ የድርጊት ዕቅድ ቅጽ",
                             subtitle = "መደበኛ ወርሐዊ የድርጊት ዕቅድ ማቅረቢያ",
-                            actionLabel = if (canManage) "+ አዲስ ወርሐዊ ዕቅድ" else null,
-                            onAction = if (canManage) { { showAddMonthlyDialog = true } } else null
+                            actionLabel = if (canFillMonthlyPlan) "+ አዲስ ወርሐዊ ዕቅድ" else null,
+                            onAction = if (canFillMonthlyPlan) { { showMonthlyPlanForm = true } } else null
                         )
+                    }
+                    if (isOwner || !windowStatus.isOpen) {
+                        item(key = "dept_mp_window_card") {
+                            val bannerColor = if (windowStatus.isOpen) ComplianceEmerald else AlertCrimson
+                            PortalCard(accentColor = bannerColor) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "ወርሐዊ ዕቅድ መሙያ ሁኔታ፡ ${if (windowStatus.isOpen) "ክፍት ነው" else "ተዘግቷል"}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = bannerColor
+                                        )
+                                        Text(
+                                            text = windowStatus.statusLabelAmharic,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (isOwner) {
+                                        Switch(
+                                            checked = windowStatus.isOpen,
+                                            onCheckedChange = { shouldOpen ->
+                                                val updated = if (shouldOpen) {
+                                                    settings.copy(monthlyPlanForceClosed = false, monthlyPlanWindowEnabled = false)
+                                                } else {
+                                                    settings.copy(monthlyPlanForceClosed = true)
+                                                }
+                                                onSaveGlobalSettings(updated)
+                                            },
+                                            modifier = Modifier.testTag("dept_owner_monthly_plan_switch")
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                     if (deptMonthlyPlans.isEmpty()) {
                         item {
                             EmptyStateCard(
                                 icon = Icons.Filled.CalendarMonth,
                                 title = "ወርሐዊ ዕቅድ አልተላከም",
-                                message = "የወሩን ዋና ተግባራት፣ የሚጠበቅ ውጤትና በጀት በመደበኛው ቅጽ ያስገቡ።",
-                                actionLabel = if (canManage) "ወርሐዊ ዕቅድ መዝግብ" else null,
-                                onAction = if (canManage) { { showAddMonthlyDialog = true } } else null
+                                message = "የወሩን ዋና ተግባራት፣ የሚጠበቅ ውጤትና በጀት በመደበኛው ወርሐዊ ዕቅድ ቅጽ ያስገቡ።",
+                                actionLabel = if (canFillMonthlyPlan) "ወርሐዊ ዕቅድ መዝግብ" else null,
+                                onAction = if (canFillMonthlyPlan) { { showMonthlyPlanForm = true } } else null
                             )
                         }
                     } else {
                         items(deptMonthlyPlans, key = { it.id }) { mp ->
                             val statusLabel = when (mp.status.lowercase(Locale.US)) {
                                 "approved" -> "የጸደቀ"
-                                "reviewed" -> "የታየ"
-                                "completed" -> "የተጠናቀቀ"
+                                "reviewed" -> "የተገመገመ"
+                                "completed" -> "ተጠናቋል"
                                 else -> "የቀረበ"
                             }
+                            val parsedRows = remember(mp.actionItemsTable) { parseMonthlyActionRows(mp.actionItemsTable) }
                             PortalCard {
                                 Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                                     Text("${mp.monthAmharic} (${mp.fiscalYear})", style = MaterialTheme.typography.labelLarge, color = HeritageGold)
                                     StatusPill(statusLabel, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
-                                Text(mp.activityTitle, style = MaterialTheme.typography.titleSmall)
-                                Text("ውጤት: ${mp.expectedOutcome}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text("በጀት: ${MediaAndExportUtils.formatBirr(mp.plannedBudget)} • አፈጻጸም: ${mp.actualProgressPercent.toInt()}%", style = MaterialTheme.typography.labelMedium)
+                                Text(mp.monthlyObjective.ifBlank { mp.activityTitle }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                if (parsedRows.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    parsedRows.take(3).forEachIndexed { idx, row ->
+                                        Text(
+                                            text = "${idx + 1}. ${row.activity} — ${row.status.ifBlank { "በሂደት ላይ" }}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                } else if (mp.expectedOutcome.isNotBlank()) {
+                                    Text("የሚጠበቅ ውጤት፡ ${mp.expectedOutcome}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (showBudgetInfo && mp.plannedBudget > 0.0) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text("የታቀደ በጀት፡ ${MediaAndExportUtils.formatBirr(mp.plannedBudget)}", style = MaterialTheme.typography.labelMedium)
+                                }
+                                if (canFillMonthlyPlan) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = { editingMonthlyPlan = mp },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("አስተካክል")
+                                        }
+                                        if (isOwner) {
+                                            OutlinedButton(
+                                                onClick = { onDeleteMonthlyPlan(mp.id) },
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertCrimson)
+                                            ) {
+                                                Icon(Icons.Filled.DeleteOutline, contentDescription = "ሰርዝ", modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
                 3 -> {
-                    // Tab 4: Performance Variance Analysis (የአፈጻጸም ትንተና)
-                    val avgMonthlyExec = deptMonthlyPlans.map { it.actualProgressPercent }.average().takeIf { !it.isNaN() } ?: dept.executionPercent
+                    // Tab 4: Real Work Plan & Execution Analysis (የዕቅድ እና ክንውን ትንተና — ያለ ቁጥራዊ መቶኛ)
                     val recordedSpend = deptLedger.filter { it.entryType == "expense" }.sumOf { it.amount }.takeIf { it > 0.0 } ?: dept.spentBudget
-                    val budgetUtilization = if (dept.allocatedBudget > 0.0) (recordedSpend / dept.allocatedBudget * 100.0) else 0.0
+                    val completedPlans = deptMonthlyPlans.filter { it.status == "completed" || it.status == "reviewed" }
+                    val unplanned = deptLedger.count { it.unplannedFlag }
                     item {
                         PortalCard(accentColor = MaterialTheme.colorScheme.secondary) {
-                            Text("የዕቅድ እና አፈጻጸም ንጽጽር", style = MaterialTheme.typography.titleMedium)
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text("አማካይ የዕቅድ አፈጻጸም: ${String.format(Locale.US, "%.1f", avgMonthlyExec)}%", style = MaterialTheme.typography.bodyMedium)
-                            LinearProgressIndicator(
-                                progress = { (avgMonthlyExec / 100.0).toFloat().coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).height(8.dp),
-                                color = ComplianceEmerald
-                            )
-                            Text("የበጀት አጠቃቀም: ${String.format(Locale.US, "%.1f", budgetUtilization)}% (${MediaAndExportUtils.formatBirr(recordedSpend)} / ${MediaAndExportUtils.formatBirr(dept.allocatedBudget)})", style = MaterialTheme.typography.bodyMedium)
-                            LinearProgressIndicator(
-                                progress = { (budgetUtilization / 100.0).toFloat().coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).height(8.dp),
-                                color = if (budgetUtilization > 100.0) AlertCrimson else HeritageGold
-                            )
-                            val unplanned = deptLedger.count { it.unplannedFlag }
+                            Text("የዕቅድ እና የተጨባጭ ሥራ ክንውን ትንተና", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "ከዕቅድ ውጭ የተመዘገቡ ወጪዎች: $unplanned",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (unplanned > 0) AlertCrimson else ComplianceEmerald
+                                text = "• የዓመቱ የዕቅድ ሰነድ ሁኔታ፡ ${if (deptAnnualDocs.isNotEmpty()) "ቀርቧል (${deptAnnualDocs.joinToString("፣ ") { it.documentTitle.ifBlank { it.fileName } }})" else "ገና አልተጫነም"}",
+                                style = MaterialTheme.typography.bodySmall
                             )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "• የወርሐዊ ዕቅዶች ክንውን፡ ${if (deptMonthlyPlans.isEmpty()) "ወርሐዊ ዕቅድ ገና አልቀረበም" else "${deptMonthlyPlans.joinToString("፣ ") { "${it.monthAmharic} (${if (it.status == "completed") "ተጠናቋል" else if (it.status == "reviewed") "ተገምግሟል" else "በሂደት ላይ"})" }}"}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            if (completedPlans.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "• የተከናወኑ ዋና ተግባራት፡ ${completedPlans.joinToString(" • ") { it.monthlyObjective.ifBlank { it.activityTitle } }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ComplianceEmerald
+                                )
+                            }
+                            if (showBudgetInfo) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                HorizontalDivider()
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "• የበጀት ሁኔታ፡ ወጪ ${MediaAndExportUtils.formatBirr(recordedSpend)} ከተመደበው ${MediaAndExportUtils.formatBirr(dept.allocatedBudget)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (unplanned > 0) "• ከዕቅድ ውጭ የተመዘገበ ወጪ ታይቷል — ክትትል ያስፈልጋል" else "• ሁሉም ወጪዎች በዕቅድ መሠረት ተመዝግበዋል",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (unplanned > 0) AlertCrimson else ComplianceEmerald
+                                )
+                            }
                         }
                     }
                 }
                 4 -> {
-                    // Tab 5: Predictive Audit Analytics (የወደፊት ትንበያ)
-                    val avgExec = deptMonthlyPlans.map { it.actualProgressPercent }.average().takeIf { !it.isNaN() } ?: dept.executionPercent
-                    val spendRate = if (dept.allocatedBudget > 0.0) (dept.spentBudget / dept.allocatedBudget) * 100.0 else 0.0
+                    // Tab 5: Audit Outlook & Next Actions (የወደፊት አቅጣጫ — በተጨባጭ ሥራ ላይ የተመሠረተ)
+                    val isOverBudget = dept.allocatedBudget > 0.0 && dept.spentBudget > dept.allocatedBudget
+                    val hasMonthlyPlans = deptMonthlyPlans.isNotEmpty()
                     val riskLevel = when {
-                        spendRate > 90.0 && avgExec < 60.0 -> "high"
-                        deptMonthlyPlans.isEmpty() || avgExec < 50.0 -> "medium"
+                        isOverBudget -> "high"
+                        !hasMonthlyPlans || deptAnnualDocs.isEmpty() -> "medium"
                         else -> "low"
                     }
                     val recommendation = when (riskLevel) {
-                        "high" -> "ማስጠንቀቂያ፡ የበጀት ወጪ ከፍተኛ ሆኖ አፈጻጸም ዝቅተኛ ነው። አስቸኳይ የክዋኔና ፋይናንስ ኦዲት ያስፈልጋል።"
-                        "medium" -> "ትኩረት፡ ወርሐዊ ሪፖርቶችን በወቅቱ ማስገባትና የዘገዩ ተግባራትን ማፋጠን ያስፈልጋል።"
-                        else -> "ጥሩ አካሄድ፡ ክፍሉ በዕቅዱና በበጀቱ መሠረት በተረጋጋ ሁኔታ እየተጓዘ ነው።"
+                        "high" -> "ማስጠንቀቂያ፡ የክፍሉ ወጪ ከተመደበው በጀት አልፏል። አስቸኳይ የፋይናንስና የክዋኔ ኦዲት ክትትል ያስፈልጋል።"
+                        "medium" -> "ትኩረት፡ የዓመቱን ዕቅድ ሰነድ እና ወርሐዊ የድርጊት ዕቅዶችን በወቅቱ በማቅረብ ተግባራትን መከታተል ያስፈልጋል።"
+                        else -> "ጥሩ አካሄድ፡ ክፍሉ ዓመታዊና ወርሐዊ ዕቅዶቹን በሥርዓት እየፈጸመ ይገኛል።"
                     }
                     item {
                         PortalCard(accentColor = if (riskLevel == "high") AlertCrimson else HeritageGold) {
                             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                Text("የወደፊት የኦዲት ትንበያ", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                                Text("የኦዲት ምልከታና የቀጣይ አቅጣጫ", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                                 RiskBadge(riskLevel)
                             }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text("የዓመቱ መጨረሻ የሚጠበቅ አፈጻጸም: ${String.format(Locale.US, "%.1f", avgExec.coerceIn(0.0, 100.0))}%", style = MaterialTheme.typography.bodyMedium)
-                            Spacer(modifier = Modifier.height(6.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
                             Text(recommendation, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
@@ -703,7 +853,6 @@ private fun DepartmentDetailWorkspace(
                     )
                     OutlinedTextField(value = alloc, onValueChange = { alloc = it }, label = { Text("የተመደበ በጀት (ብር)") })
                     OutlinedTextField(value = spent, onValueChange = { spent = it }, label = { Text("ወጪ የተደረገ (ብር)") })
-                    OutlinedTextField(value = exec, onValueChange = { exec = it }, label = { Text("አፈጻጸም (%)") })
                 }
             },
             confirmButton = {
@@ -720,7 +869,7 @@ private fun DepartmentDetailWorkspace(
                         finalSecretary,
                         alloc.toDoubleOrNull() ?: 0.0,
                         spent.toDoubleOrNull() ?: 0.0,
-                        exec.toDoubleOrNull() ?: 0.0
+                        dept.executionPercent
                     )
                     showEditDeptDialog = false
                 }) { Text("አስቀምጥ") }
@@ -733,7 +882,6 @@ private fun DepartmentDetailWorkspace(
         var code by remember { mutableStateOf("${dept.code}-G1") }
         var title by remember { mutableStateOf("") }
         var kpi by remember { mutableStateOf("") }
-        var target by remember { mutableStateOf("4") }
 
         AlertDialog(
             onDismissRequest = { showAddGoalDialog = false },
@@ -742,8 +890,7 @@ private fun DepartmentDetailWorkspace(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text("የተግባር ኮድ") })
                     OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("የዕቅድ ርዕስ") })
-                    OutlinedTextField(value = kpi, onValueChange = { kpi = it }, label = { Text("መለኪያ") })
-                    OutlinedTextField(value = target, onValueChange = { target = it }, label = { Text("ዒላማ ብዛት") })
+                    OutlinedTextField(value = kpi, onValueChange = { kpi = it }, label = { Text("የክንውን መግለጫ") })
                 }
             },
             confirmButton = {
@@ -757,8 +904,8 @@ private fun DepartmentDetailWorkspace(
                                     departmentId = dept.id,
                                     titleAmharic = title,
                                     kpiMetric = kpi,
-                                    weightPoints = 5.0,
-                                    targetCount = target.toDoubleOrNull() ?: 1.0,
+                                    weightPoints = 1.0,
+                                    targetCount = 1.0,
                                     status = "in_progress"
                                 )
                             )
@@ -769,87 +916,6 @@ private fun DepartmentDetailWorkspace(
                 ) { Text("መዝግብ") }
             },
             dismissButton = { TextButton(onClick = { showAddGoalDialog = false }) { Text("ይቅር") } }
-        )
-    }
-
-    if (showAddMonthlyDialog) {
-        var month by remember { mutableStateOf(SeedData.ethiopianMonths.first()) }
-        var activity by remember { mutableStateOf("") }
-        var outcome by remember { mutableStateOf("") }
-        var budget by remember { mutableStateOf("0") }
-        var progressPercent by remember { mutableFloatStateOf(0f) }
-        var attachment by remember { mutableStateOf("") }
-
-        AlertDialog(
-            onDismissRequest = { showAddMonthlyDialog = false },
-            title = { Text("ወርሐዊ አክሽን ፕላን ቅጽ") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = month, onValueChange = { month = it }, label = { Text("ወር (ለምሳሌ መስከረም)") })
-                    OutlinedTextField(value = activity, onValueChange = { activity = it }, label = { Text("የወሩ ዋና ተግባር") })
-                    OutlinedTextField(value = outcome, onValueChange = { outcome = it }, label = { Text("የሚጠበቅ ውጤት") })
-                    OutlinedTextField(value = budget, onValueChange = { budget = it }, label = { Text("የታቀደ በጀት (ብር)") })
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("አፈጻጸም", style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            text = "${progressPercent.toInt()}%",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (progressPercent >= 100f) ComplianceEmerald else AuditSapphire
-                        )
-                    }
-                    Slider(
-                        value = progressPercent,
-                        onValueChange = { progressPercent = it.toInt().toFloat() },
-                        valueRange = 0f..100f,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(0, 50, 100).forEach { preset ->
-                            FilterChip(
-                                selected = progressPercent.toInt() == preset,
-                                onClick = { progressPercent = preset.toFloat() },
-                                label = { Text(if (preset == 100) "ተጠናቋል (100%)" else "$preset%") }
-                            )
-                        }
-                    }
-                    PhotoAttachmentPicker(
-                        label = "የተፈረመ ቅጽ ፎቶ አያይዝ",
-                        base64Image = attachment,
-                        onImagePicked = { attachment = it }
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (activity.isNotBlank()) {
-                            val pct = progressPercent.toDouble().coerceIn(0.0, 100.0)
-                            onCreateMonthlyPlan(
-                                MonthlyActionPlan(
-                                    departmentId = dept.id,
-                                    departmentName = dept.amharicName,
-                                    monthAmharic = month,
-                                    fiscalYear = fiscalYear,
-                                    activityTitle = activity,
-                                    expectedOutcome = outcome,
-                                    plannedBudget = budget.toDoubleOrNull() ?: 0.0,
-                                    actualProgressPercent = pct,
-                                    status = if (pct >= 100.0) "completed" else "submitted",
-                                    attachmentBase64 = attachment
-                                )
-                            )
-                            showAddMonthlyDialog = false
-                        }
-                    },
-                    enabled = activity.isNotBlank()
-                ) { Text("ላክ") }
-            },
-            dismissButton = { TextButton(onClick = { showAddMonthlyDialog = false }) { Text("ይቅር") } }
         )
     }
 }

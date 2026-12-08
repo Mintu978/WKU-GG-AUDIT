@@ -78,7 +78,8 @@ fun AuditSubdivisionScreen(
     onUpdateDepartmentBudgetFromFile: (deptId: String, allocatedBudget: Double, fileName: String, intendedAim: String, fileSummary: String) -> Unit = { _, _, _, _, _ -> },
     onCreateBudgetRequest: (BudgetRequest) -> Unit = {},
     onReviewBudgetRequest: (id: String, status: String?, compliant: Boolean, notes: String) -> Unit = { _, _, _, _ -> },
-    onAttachBudgetRequestPhoto: (id: String, photoBase64: String) -> Unit = { _, _ -> }
+    onAttachBudgetRequestPhoto: (id: String, photoBase64: String) -> Unit = { _, _ -> },
+    onSaveGlobalSettings: (SystemSettings) -> Unit = {}
 ) {
     val isOwnerOrAdmin = profile.role == UserRoles.OWNER || profile.role == UserRoles.ADMIN
     val isVisitor = profile.role == UserRoles.VISITOR
@@ -181,7 +182,8 @@ fun AuditSubdivisionScreen(
                     onDeleteTrainingReport = onDeleteTrainingReport,
                     onCreateMonthlyPlan = onCreateMonthlyPlan,
                     onEditMonthlyPlan = onEditMonthlyPlan,
-                    onDeleteMonthlyPlan = onDeleteMonthlyPlan
+                    onDeleteMonthlyPlan = onDeleteMonthlyPlan,
+                    onSaveGlobalSettings = onSaveGlobalSettings
                 )
             }
             1 -> {

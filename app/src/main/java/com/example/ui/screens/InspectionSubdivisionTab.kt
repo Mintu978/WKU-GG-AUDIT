@@ -92,7 +92,8 @@ fun InspectionSubdivisionTab(
     onDeleteTrainingReport: (reportId: String) -> Unit = {},
     onCreateMonthlyPlan: (MonthlyActionPlan) -> Unit = {},
     onEditMonthlyPlan: (planId: String, plan: MonthlyActionPlan) -> Unit = { _, _ -> },
-    onDeleteMonthlyPlan: (planId: String) -> Unit = {}
+    onDeleteMonthlyPlan: (planId: String) -> Unit = {},
+    onSaveGlobalSettings: (SystemSettings) -> Unit = {}
 ) {
     val context = LocalContext.current
     val isOwner = profile.role == UserRoles.OWNER
@@ -504,48 +505,66 @@ fun InspectionSubdivisionTab(
                                         }
                                     }
                                 }
+                                val (maleCount, femaleCount) = parseGenderAttendanceMeta(rep.venue)
+                                val genderSummary = if (maleCount > 0L || femaleCount > 0L) {
+                                    " (ወንድ: $maleCount • ሴት: $femaleCount)"
+                                } else ""
+                                val scopeAm = if (rep.auditScopeType == "emergency") "አስቸኳይ" else "መደበኛ"
+                                val parsedAgendas = parseInspectionAgendas(rep.approvedAgendas)
+                                val parsedCaps = parseInspectionCorrectiveRows(rep.correctiveActions)
+
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    "ቀን: ${rep.meetingDate}${if (rep.auditTime.isNotBlank()) " (${rep.auditTime})" else ""} • ቦታ: ${rep.venue.ifBlank { "—" }} • ተገኚ: ${rep.presentCount}/${rep.invitedCount} (${if (rep.quorumMet) "ምልዓተ ጉባኤ ተሟልቷል" else "አልተሟላም"})",
+                                    "ቀን: ${rep.meetingDate}${if (rep.auditTime.isNotBlank()) " (${rep.auditTime})" else ""} • ዓይነት: $scopeAm • የተሳተፉ: ${rep.presentCount}$genderSummary • ምልዓተ ጉባኤ: ${if (rep.quorumMet) "ተሟልቷል" else "አልተሟላም"}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                if (ratingLabel.isNotBlank()) {
+                                if (parsedAgendas.isNotEmpty()) {
                                     Spacer(modifier = Modifier.height(6.dp))
-                                    StatusPill(
-                                        text = "ምዘና: $ratingLabel",
-                                        containerColor = when (rep.overallAuditRating) {
-                                            "satisfactory" -> ComplianceEmerald.copy(alpha = 0.16f)
-                                            "unsatisfactory" -> AlertCrimson.copy(alpha = 0.16f)
-                                            else -> HeritageGold.copy(alpha = 0.16f)
-                                        },
-                                        contentColor = when (rep.overallAuditRating) {
-                                            "satisfactory" -> ComplianceEmerald
-                                            "unsatisfactory" -> AlertCrimson
-                                            else -> HeritageGold
-                                        }
+                                    Text(
+                                        "፪. አጀንዳዎችና ውሳኔዎች (${parsedAgendas.size})፡",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AuditSapphire
                                     )
+                                    parsedAgendas.take(4).forEachIndexed { idx, ag ->
+                                        val letter = ethiopicLetterForIndex(idx)
+                                        Text(
+                                            text = buildString {
+                                                append("$letter) ${ag.topic.ifBlank { "—" }}")
+                                                if (ag.decision.isNotBlank()) append(" → ውሳኔ፡ ${ag.decision}")
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 2
+                                        )
+                                    }
                                 }
                                 Spacer(modifier = Modifier.height(6.dp))
                                 if (rep.findingParticipation.isNotBlank()) {
-                                    Text("ሀ/ ምልዓተ ጉባኤና ተሳትፎ: ${rep.findingParticipation}", style = MaterialTheme.typography.bodySmall)
+                                    Text("፫/ሀ የታዩ ጥንካሬዎች፡ ${rep.findingParticipation}", style = MaterialTheme.typography.bodySmall)
                                 }
                                 if (rep.findingMinutes.isNotBlank()) {
-                                    Text("ለ/ ሕጋዊነትና ቃለ ዓዋዲ: ${rep.findingMinutes}", style = MaterialTheme.typography.bodySmall)
-                                }
-                                if (rep.findingFinancial.isNotBlank()) {
-                                    Text("ሐ/ ፋይናንስ፣ ንብረትና በጀት: ${rep.findingFinancial}", style = MaterialTheme.typography.bodySmall)
+                                    Text("፫/ለ በአሠራርና በሕጋዊነት የታዩ ክፍተቶች፡ ${rep.findingMinutes}", style = MaterialTheme.typography.bodySmall)
                                 }
                                 if (rep.findingExecution.isNotBlank()) {
-                                    Text("መ/ ቀደሙ ውሳኔዎችና ዕቅድ: ${rep.findingExecution}", style = MaterialTheme.typography.bodySmall)
+                                    Text("፫/ሐ የቀደሙ ውሳኔዎችና ዕቅድ አፈጻጸም፡ ${rep.findingExecution}", style = MaterialTheme.typography.bodySmall)
                                 }
-                                if (rep.correctiveActions.isNotBlank()) {
+                                if (rep.rootCauses.isNotBlank()) {
+                                    Text("፬/ሀ የመንስኤ ትንተና፡ ${rep.rootCauses}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (parsedCaps.isNotEmpty()) {
                                     Spacer(modifier = Modifier.height(4.dp))
-                                    Text("፭. የማሻሻያ እርምጃ:\n${rep.correctiveActions}", style = MaterialTheme.typography.bodySmall, color = ComplianceEmerald)
+                                    Text(
+                                        "፭. የማሻሻያ እርምጃዎች፡\n" + parsedCaps.mapIndexed { idx, row ->
+                                            "${idx + 1}. ${row.identifiedGap.ifBlank { "ክፍተት" }} → ${row.correctiveAction}"
+                                        }.joinToString("\n"),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ComplianceEmerald
+                                    )
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    "፮. ኦዲተር: ${rep.auditorNamePlaceholder} | ኃላፊ: ${rep.chairpersonNamePlaceholder}",
+                                    "፮. ኦዲተር: ${rep.auditorNamePlaceholder.ifBlank { "—" }} | የክፍሉ ኃላፊ: ${rep.chairpersonNamePlaceholder.ifBlank { "—" }}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1228,7 +1247,7 @@ fun InspectionSubdivisionTab(
                         )
                     }
 
-                    // Live Ethiopian Calendar & Owner-set Submission Window Status Banner
+                    // Live Ethiopian Calendar & Owner Open/Close Switch Banner
                     item(key = "mp_window_banner") {
                         val bannerColor = when {
                             monthlyPlanWindowStatus.isForceClosed -> AlertCrimson
@@ -1257,7 +1276,7 @@ fun InspectionSubdivisionTab(
                                     if (isSiraAsfetsami && !monthlyPlanWindowStatus.isOpen) {
                                         Spacer(modifier = Modifier.height(3.dp))
                                         Text(
-                                            text = "ማሳሰቢያ፡ የመሙያ ጊዜው ስለተዘጋ አሁን ለንባብና ወደ PDF/Word ለማውጣት ብቻ ክፍት ነው። ጊዜውን ለማራዘም የመተግበሪያውን ባለቤት ያነጋግሩ።",
+                                            text = "ማሳሰቢያ፡ ወርሐዊ ዕቅድ መሙያ ቅጹ በባለቤቱ ስለተዘጋ አሁን ለንባብና ወደ PDF/Word ለማውጣት ብቻ ክፍት ነው።",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = AlertCrimson
                                         )
@@ -1269,6 +1288,51 @@ fun InspectionSubdivisionTab(
                                     containerColor = bannerColor.copy(alpha = 0.16f),
                                     contentColor = bannerColor
                                 )
+                            }
+                            if (isOwner) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                HorizontalDivider()
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "ወርሐዊ ዕቅድ መሙያ ቅጽ መክፈቻ / መዝጊያ",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = if (monthlyPlanWindowStatus.isOpen) {
+                                                "አሁን ክፍት ነው — ሥራ አስፈጻሚና አስተዳዳሪዎች ወርሐዊ ዕቅድ መሙላት ይችላሉ"
+                                            } else {
+                                                "አሁን ተዘግቷል — ሲከፍቱት ወዲያውኑ መሙላት ይችላሉ"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Switch(
+                                        checked = monthlyPlanWindowStatus.isOpen,
+                                        onCheckedChange = { shouldOpen ->
+                                            val updated = if (shouldOpen) {
+                                                settings.copy(
+                                                    monthlyPlanForceClosed = false,
+                                                    monthlyPlanWindowEnabled = false
+                                                )
+                                            } else {
+                                                settings.copy(
+                                                    monthlyPlanForceClosed = true
+                                                )
+                                            }
+                                            onSaveGlobalSettings(updated)
+                                        },
+                                        modifier = Modifier.testTag("owner_monthly_plan_open_switch")
+                                    )
+                                }
                             }
                         }
                     }
