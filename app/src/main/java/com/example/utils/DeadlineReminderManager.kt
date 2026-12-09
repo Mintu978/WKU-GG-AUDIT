@@ -19,6 +19,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.model.BreadMerchantLog
 import com.example.data.model.CourseInspectionReport
+import com.example.data.model.DepartmentAnnualDocument
 import com.example.data.model.ExecutiveOfficeIds
 import com.example.data.model.FinanceLedgerEntry
 import com.example.data.model.GibiGubaeDepartment
@@ -308,6 +309,146 @@ object DeadlineReminderManager {
         }
         toFire.forEach { (idx, reminder) ->
             postReminderNotification(appCtx, reminder, 7400 + idx)
+        }
+        return active
+    }
+
+    /**
+     * Pure evaluator for Annual Plan & Budget Document scheduled workflow reminders:
+     * - Sira Asfetsami: notifies ONLY about due/overdue tasks matching their assigned department.
+     * - Owner, Admin, Maekel: notifies about due/overdue tasks across ALL 10 departments.
+     * - Auditor & Visitor: none.
+     */
+    fun evaluateAnnualPlanScheduleReminders(
+        annualDocuments: List<DepartmentAnnualDocument>,
+        departments: List<GibiGubaeDepartment>,
+        currentUserRole: String,
+        userServiceDepartment: String = "",
+        userDepartment: String = "",
+        today: EthiopianDate = EthiopianCalendarUtils.today()
+    ): List<ActiveDeadlineReminder> {
+        val isFullViewer = currentUserRole == UserRoles.OWNER ||
+            currentUserRole == UserRoles.ADMIN ||
+            currentUserRole == UserRoles.MAEKEL
+        val isSiraAsfetsami = currentUserRole == UserRoles.SIRA_ASFETSAMI
+        if (!isFullViewer && !isSiraAsfetsami) return emptyList()
+        if (annualDocuments.isEmpty()) return emptyList()
+
+        val deptById = departments.associateBy { it.id }
+        val relevantDocs = if (isSiraAsfetsami) {
+            annualDocuments.filter { doc ->
+                val matchedDept = deptById[doc.departmentId]
+                AnnualPlanAnalyzer.matchesDepartmentFields(
+                    userServiceDept = userServiceDepartment,
+                    userAcademicOrDept = userDepartment,
+                    deptId = doc.departmentId,
+                    deptCode = matchedDept?.code.orEmpty(),
+                    deptAmharicName = matchedDept?.amharicName?.ifBlank { doc.departmentName } ?: doc.departmentName,
+                    deptEnglishName = matchedDept?.englishName.orEmpty()
+                )
+            }
+        } else {
+            annualDocuments
+        }
+
+        if (relevantDocs.isEmpty()) return emptyList()
+
+        val dueItemsByDept = linkedMapOf<String, MutableList<Pair<ScheduledPlanWorkItem, ScheduledWorkDueState>>>()
+        relevantDocs.forEach { doc ->
+            val deptName = deptById[doc.departmentId]?.amharicName
+                ?.ifBlank { doc.departmentName }
+                ?: doc.departmentName.ifBlank { "የአገልግሎት ክፍል" }
+            val items = AnnualPlanAnalyzer.resolveDocumentScheduledItems(doc)
+            items.forEach { item ->
+                val dueState = AnnualPlanAnalyzer.evaluateScheduledItemDueState(item, today)
+                if (dueState == ScheduledWorkDueState.DUE_NOW || dueState == ScheduledWorkDueState.OVERDUE) {
+                    dueItemsByDept.getOrPut(deptName) { mutableListOf() }.add(item to dueState)
+                }
+            }
+        }
+
+        if (dueItemsByDept.isEmpty()) return emptyList()
+
+        if (isSiraAsfetsami) {
+            val allMyDue = dueItemsByDept.values.flatten()
+            val overdueCount = allMyDue.count { it.second == ScheduledWorkDueState.OVERDUE }
+            val dueNowCount = allMyDue.count { it.second == ScheduledWorkDueState.DUE_NOW }
+            val sampleTasks = allMyDue.take(2).joinToString("፣ ") {
+                "[${it.first.scheduledTimeLabel}] ${it.first.taskTitle}"
+            }
+            val deptTitle = dueItemsByDept.keys.firstOrNull().orEmpty()
+            return listOf(
+                ActiveDeadlineReminder(
+                    id = "annual_plan_exec_${today.dayKey()}_${allMyDue.size}",
+                    titleAmharic = "የ$deptTitle የሥራ መርሃግብር ማስታወሻ",
+                    messageAmharic = "ዛሬ (${today.monthAmharic}) $dueNowCount በዚህ ወር የሚሰሩ እና $overdueCount ያለፈባቸው ተግባራት አሉዎት፦ $sampleTasks",
+                    targetRoute = "dashboard",
+                    isUrgent = overdueCount > 0 || dueNowCount > 0
+                )
+            )
+        }
+
+        // Owner / Admin / Maekel summary across all due departments
+        val totalDue = dueItemsByDept.values.sumOf { it.count { p -> p.second == ScheduledWorkDueState.DUE_NOW } }
+        val totalOverdue = dueItemsByDept.values.sumOf { it.count { p -> p.second == ScheduledWorkDueState.OVERDUE } }
+        val deptSummary = dueItemsByDept.entries.take(3).joinToString("፣ ") { (name, list) ->
+            "$name (${list.size})"
+        }
+        return listOf(
+            ActiveDeadlineReminder(
+                id = "annual_plan_org_${today.dayKey()}_${totalDue}_${totalOverdue}",
+                titleAmharic = "የክፍላት ዓመታዊ ዕቅድ መርሃግብር (${today.monthAmharic})",
+                messageAmharic = "በ${dueItemsByDept.size} ክፍላት ($deptSummary) $totalDue በዚህ ወር የሚሰሩ እና $totalOverdue ያለፈባቸው የዓመት ዕቅድ ተግባራት አሉ።",
+                targetRoute = "dashboard",
+                isUrgent = totalOverdue > 0
+            )
+        )
+    }
+
+    fun evaluateAndNotifyAnnualPlanSchedule(
+        context: Context,
+        annualDocuments: List<DepartmentAnnualDocument>,
+        departments: List<GibiGubaeDepartment>,
+        currentUserRole: String,
+        userServiceDepartment: String = "",
+        userDepartment: String = "",
+        today: EthiopianDate = EthiopianCalendarUtils.today()
+    ): List<ActiveDeadlineReminder> {
+        val active = evaluateAnnualPlanScheduleReminders(
+            annualDocuments = annualDocuments,
+            departments = departments,
+            currentUserRole = currentUserRole,
+            userServiceDepartment = userServiceDepartment,
+            userDepartment = userDepartment,
+            today = today
+        )
+        if (active.isEmpty()) return active
+
+        ensureChannel(context)
+        if (!hasNotificationPermission(context)) return active
+
+        val appCtx = context.applicationContext
+        val toFire = synchronized(reminderLock) {
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val firedKeys = HashSet<String>(prefs.getStringSet("fired_plan_sched_keys", emptySet()) ?: emptySet())
+            val todayPrefix = today.dayKey()
+            if (firedKeys.size > 40) {
+                firedKeys.retainAll { it.contains(todayPrefix) }
+            }
+            val pending = mutableListOf<Pair<Int, ActiveDeadlineReminder>>()
+            active.forEachIndexed { idx, reminder ->
+                if (reminder.id !in firedKeys) {
+                    firedKeys.add(reminder.id)
+                    pending.add(idx to reminder)
+                }
+            }
+            if (pending.isNotEmpty()) {
+                prefs.edit(commit = true) { putStringSet("fired_plan_sched_keys", HashSet(firedKeys)) }
+            }
+            pending
+        }
+        toFire.forEach { (idx, reminder) ->
+            postReminderNotification(appCtx, reminder, 7600 + idx)
         }
         return active
     }

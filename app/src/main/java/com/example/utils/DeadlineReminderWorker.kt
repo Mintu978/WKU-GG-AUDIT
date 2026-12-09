@@ -49,94 +49,118 @@ class DeadlineReminderWorker(
         val authUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
             ?: return Result.success()
 
-        val (_, savedRole) = SpiritualTeachingNotifier.getSavedUserContext(context)
+        val userCtx = SpiritualTeachingNotifier.getFullUserContext(context)
+        val savedRole = userCtx.role
         val isOwnerOrAdmin = savedRole == UserRoles.OWNER || savedRole == UserRoles.ADMIN
-        if (!isOwnerOrAdmin) {
+        val needsAnnualSchedule = isOwnerOrAdmin ||
+            savedRole == UserRoles.MAEKEL ||
+            savedRole == UserRoles.SIRA_ASFETSAMI
+
+        if (!isOwnerOrAdmin && !needsAnnualSchedule) {
             return Result.success()
         }
-
-        val needsPlans = true
-        val needsAuditorForms = true
 
         return try {
             val db = FirestoreProvider.getInstance(context)
             withTimeout(15_000L) {
                 coroutineScope {
-                    val settingsDef = async {
-                        runCatching {
-                            db.collection("system_settings").document("global").get().await()
-                                .toObject(SystemSettings::class.java)
-                        }.getOrNull() ?: SystemSettings()
-                    }
                     val deptsDef = async {
-                        if (!needsPlans) emptyList() else runCatching {
+                        runCatching {
                             db.collection("gibi_gubae_departments")
                                 .whereEqualTo("workspaceId", WORKSPACE_ID)
                                 .get().await()
                                 .toObjects(GibiGubaeDepartment::class.java)
                         }.getOrDefault(emptyList())
                     }
-                    val plansDef = async {
-                        if (!needsPlans) emptyList() else runCatching {
-                            db.collection("monthly_action_plans")
+                    val annualDocsDef = async {
+                        if (!needsAnnualSchedule) emptyList() else runCatching {
+                            db.collection("department_annual_documents")
                                 .whereEqualTo("workspaceId", WORKSPACE_ID)
                                 .get().await()
-                                .toObjects(MonthlyActionPlan::class.java)
-                        }.getOrDefault(emptyList())
-                    }
-                    val ledgerDef = async {
-                        if (!isOwnerOrAdmin) emptyList() else runCatching {
-                            db.collection("finance_ledger")
-                                .whereEqualTo("workspaceId", WORKSPACE_ID)
-                                .get().await()
-                                .toObjects(FinanceLedgerEntry::class.java)
-                        }.getOrDefault(emptyList())
-                    }
-                    val merchantsDef = async {
-                        if (!isOwnerOrAdmin) emptyList() else runCatching {
-                            db.collection("bread_merchant_logs")
-                                .whereEqualTo("workspaceId", WORKSPACE_ID)
-                                .get().await()
-                                .toObjects(BreadMerchantLog::class.java)
-                        }.getOrDefault(emptyList())
-                    }
-                    val inspectionsDef = async {
-                        if (!needsAuditorForms) emptyList() else runCatching {
-                            db.collection("inspection_reports")
-                                .whereEqualTo("workspaceId", WORKSPACE_ID)
-                                .get().await()
-                                .toObjects(InspectionReport::class.java)
-                        }.getOrDefault(emptyList())
-                    }
-                    val coursesDef = async {
-                        if (!needsAuditorForms) emptyList() else runCatching {
-                            db.collection("course_inspection_reports")
-                                .whereEqualTo("workspaceId", WORKSPACE_ID)
-                                .get().await()
-                                .toObjects(CourseInspectionReport::class.java)
-                        }.getOrDefault(emptyList())
-                    }
-                    val trainingsDef = async {
-                        if (!needsAuditorForms) emptyList() else runCatching {
-                            db.collection("training_reports")
-                                .whereEqualTo("workspaceId", WORKSPACE_ID)
-                                .get().await()
-                                .toObjects(TrainingReport::class.java)
+                                .toObjects(com.example.data.model.DepartmentAnnualDocument::class.java)
                         }.getOrDefault(emptyList())
                     }
 
-                    DeadlineReminderManager.evaluateAndNotifyReminders(
-                        context = context,
-                        settings = settingsDef.await(),
-                        departments = deptsDef.await(),
-                        monthlyPlans = plansDef.await(),
-                        financeLedger = ledgerDef.await(),
-                        breadMerchantLogs = merchantsDef.await(),
-                        currentUserRole = savedRole,
-                        inspectionReports = inspectionsDef.await(),
-                        courseInspectionReports = coursesDef.await(),
-                        trainingReports = trainingsDef.await()
-                    )
+                    if (isOwnerOrAdmin) {
+                        val settingsDef = async {
+                            runCatching {
+                                db.collection("system_settings").document("global").get().await()
+                                    .toObject(SystemSettings::class.java)
+                            }.getOrNull() ?: SystemSettings()
+                        }
+                        val plansDef = async {
+                            runCatching {
+                                db.collection("monthly_action_plans")
+                                    .whereEqualTo("workspaceId", WORKSPACE_ID)
+                                    .get().await()
+                                    .toObjects(MonthlyActionPlan::class.java)
+                            }.getOrDefault(emptyList())
+                        }
+                        val ledgerDef = async {
+                            runCatching {
+                                db.collection("finance_ledger")
+                                    .whereEqualTo("workspaceId", WORKSPACE_ID)
+                                    .get().await()
+                                    .toObjects(FinanceLedgerEntry::class.java)
+                            }.getOrDefault(emptyList())
+                        }
+                        val merchantsDef = async {
+                            runCatching {
+                                db.collection("bread_merchant_logs")
+                                    .whereEqualTo("workspaceId", WORKSPACE_ID)
+                                    .get().await()
+                                    .toObjects(BreadMerchantLog::class.java)
+                            }.getOrDefault(emptyList())
+                        }
+                        val inspectionsDef = async {
+                            runCatching {
+                                db.collection("inspection_reports")
+                                    .whereEqualTo("workspaceId", WORKSPACE_ID)
+                                    .get().await()
+                                    .toObjects(InspectionReport::class.java)
+                            }.getOrDefault(emptyList())
+                        }
+                        val coursesDef = async {
+                            runCatching {
+                                db.collection("course_inspection_reports")
+                                    .whereEqualTo("workspaceId", WORKSPACE_ID)
+                                    .get().await()
+                                    .toObjects(CourseInspectionReport::class.java)
+                            }.getOrDefault(emptyList())
+                        }
+                        val trainingsDef = async {
+                            runCatching {
+                                db.collection("training_reports")
+                                    .whereEqualTo("workspaceId", WORKSPACE_ID)
+                                    .get().await()
+                                    .toObjects(TrainingReport::class.java)
+                            }.getOrDefault(emptyList())
+                        }
+
+                        DeadlineReminderManager.evaluateAndNotifyReminders(
+                            context = context,
+                            settings = settingsDef.await(),
+                            departments = deptsDef.await(),
+                            monthlyPlans = plansDef.await(),
+                            financeLedger = ledgerDef.await(),
+                            breadMerchantLogs = merchantsDef.await(),
+                            currentUserRole = savedRole,
+                            inspectionReports = inspectionsDef.await(),
+                            courseInspectionReports = coursesDef.await(),
+                            trainingReports = trainingsDef.await()
+                        )
+                    }
+
+                    if (needsAnnualSchedule) {
+                        DeadlineReminderManager.evaluateAndNotifyAnnualPlanSchedule(
+                            context = context,
+                            annualDocuments = annualDocsDef.await(),
+                            departments = deptsDef.await(),
+                            currentUserRole = savedRole,
+                            userServiceDepartment = userCtx.serviceDepartment,
+                            userDepartment = userCtx.department
+                        )
+                    }
                 }
             }
             Result.success()

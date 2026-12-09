@@ -660,6 +660,62 @@ private fun DepartmentDetailWorkspace(
                             }
                         }
                     }
+                    val resolvedWorkDescription = dept.workDescription.ifBlank {
+                        deptAnnualDocs.firstOrNull { it.workDescription.isNotBlank() }?.workDescription
+                            ?: dept.budgetIntendedAim
+                    }.trim()
+                    val resolvedScheduled = deptAnnualDocs.flatMap { doc ->
+                        com.example.utils.AnnualPlanAnalyzer.resolveDocumentScheduledItems(doc)
+                    }
+                    if (resolvedWorkDescription.isNotBlank() || resolvedScheduled.isNotEmpty()) {
+                        item(key = "dept_analyzed_work_description") {
+                            PortalCard(accentColor = ComplianceEmerald) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Description,
+                                        contentDescription = null,
+                                        tint = ComplianceEmerald
+                                    )
+                                    Text(
+                                        text = "የክፍሉ የሥራ መግለጫ እና ዓመታዊ ተግባር",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ComplianceEmerald
+                                    )
+                                }
+                                if (resolvedWorkDescription.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = resolvedWorkDescription,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                if (resolvedScheduled.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = "የተቀመጡ የጊዜ ሰሌዳ ተግባራት (${resolvedScheduled.size}):",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    resolvedScheduled.take(6).forEach { sched ->
+                                        val done = sched.status.equals("completed", ignoreCase = true)
+                                        Text(
+                                            text = "${if (done) "✓" else "•"} [${sched.scheduledTimeLabel}] ${sched.taskTitle}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (done) ComplianceEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     item(key = "dept_annual_plan_budget_docs_overview") {
                         DepartmentAnnualPlanBudgetDocumentsCard(
                             dept = dept,

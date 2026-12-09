@@ -92,25 +92,28 @@ class WkuAuditApplication : Application(), Configuration.Provider {
                 .onFailure { Log.w(TAG, "Failed to ensure teaching notification channel", it) }
             runCatching { com.example.utils.DeadlineReminderManager.ensureChannel(this@WkuAuditApplication) }
                 .onFailure { Log.w(TAG, "Failed to ensure reminder notification channel", it) }
-            runCatching { OfflineFormSyncManager.init(this@WkuAuditApplication) }
-                .onFailure { Log.w(TAG, "Failed to init OfflineFormSyncManager", it) }
-            runCatching { BackgroundNotificationJobService.schedulePeriodic(this@WkuAuditApplication) }
-                .onFailure { Log.w(TAG, "Failed to schedule background job", it) }
-
             runCatching {
                 if (FirebaseApp.getApps(this@WkuAuditApplication).isEmpty()) {
                     FirebaseApp.initializeApp(this@WkuAuditApplication)
                 }
-                if (FirebaseApp.getApps(this@WkuAuditApplication).isEmpty()) return@runCatching
-                FirestoreProvider.getInstance(this@WkuAuditApplication)
-                FirebaseBootstrapFlags.firestoreWarmedUp.set(true)
-                val auth = FirebaseAuth.getInstance()
-                FirebaseBootstrapFlags.authWarmedUp.set(true)
-                auth.addAuthStateListener(authListener)
-                auth.currentUser?.uid?.let { attachBackgroundListeners(it) }
+                if (FirebaseApp.getApps(this@WkuAuditApplication).isNotEmpty()) {
+                    FirestoreProvider.getInstance(this@WkuAuditApplication)
+                    FirebaseBootstrapFlags.firestoreWarmedUp.set(true)
+                    val auth = FirebaseAuth.getInstance()
+                    FirebaseBootstrapFlags.authWarmedUp.set(true)
+                    auth.addAuthStateListener(authListener)
+                    auth.currentUser?.uid?.let { attachBackgroundListeners(it) }
+                }
             }.onFailure {
                 Log.w(TAG, "FirebaseAuth unavailable during Application startup", it)
             }
+
+            runCatching { OfflineFormSyncManager.init(this@WkuAuditApplication) }
+                .onFailure { Log.w(TAG, "Failed to init OfflineFormSyncManager", it) }
+            runCatching { com.example.data.offline.OfflineFormSyncWorker.enqueueIfPending(this@WkuAuditApplication) }
+                .onFailure { Log.w(TAG, "Failed to schedule pending offline sync worker", it) }
+            runCatching { BackgroundNotificationJobService.schedulePeriodic(this@WkuAuditApplication) }
+                .onFailure { Log.w(TAG, "Failed to schedule background job", it) }
         }
     }
 

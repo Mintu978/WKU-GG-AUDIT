@@ -292,6 +292,7 @@ class BootSyncReceiver : BroadcastReceiver() {
             SpiritualTeachingNotifier.ensureChannel(context.applicationContext)
             DeadlineReminderManager.ensureChannel(context.applicationContext)
             OfflineFormSyncManager.init(context.applicationContext)
+            com.example.data.offline.OfflineFormSyncWorker.enqueueIfPending(context.applicationContext)
             BackgroundNotificationJobService.schedulePeriodic(context.applicationContext)
             DeadlineReminderWorker.schedulePeriodic(context.applicationContext)
         }

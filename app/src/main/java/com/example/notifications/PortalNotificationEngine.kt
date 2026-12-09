@@ -83,7 +83,8 @@ object PortalNotificationEngine {
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
-        val prefs = NotificationPreferencesStore.load(context)
+        val role = com.example.utils.SpiritualTeachingNotifier.getFullUserContext(context).role
+        val prefs = NotificationPreferencesStore.effectiveForRole(NotificationPreferencesStore.load(context), role)
         val soundUri = resolveSoundUri(prefs.customSoundUri)
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT)
@@ -183,7 +184,8 @@ object PortalNotificationEngine {
         unreadBadgeCount: Int = 1
     ) {
         val appCtx = context.applicationContext
-        val prefs = NotificationPreferencesStore.load(appCtx)
+        val role = com.example.utils.SpiritualTeachingNotifier.getFullUserContext(appCtx).role
+        val prefs = NotificationPreferencesStore.effectiveForRole(NotificationPreferencesStore.load(appCtx), role)
 
         // 1. Respect user category toggle (System Security alerts can still be configured)
         if (!NotificationPreferencesStore.isPushEnabledForCategory(prefs, item.category)) return

@@ -89,6 +89,8 @@ object SpiritualTeachingNotifier {
     private const val KEY_BG_USER_UID = "bg_notif_user_uid"
     private const val KEY_BG_USER_ROLE = "bg_notif_user_role"
     private const val KEY_BG_CAN_ACCESS_EXEC_CHAT = "bg_notif_can_access_exec_chat"
+    private const val KEY_BG_SERVICE_DEPT = "bg_notif_service_dept"
+    private const val KEY_BG_ACADEMIC_DEPT = "bg_notif_academic_dept"
 
     private val notifLock = Any()
 
@@ -98,7 +100,9 @@ object SpiritualTeachingNotifier {
     data class SavedNotifUserContext(
         val uid: String,
         val role: String,
-        val canAccessExecChat: Boolean
+        val canAccessExecChat: Boolean,
+        val serviceDepartment: String = "",
+        val department: String = ""
     )
 
     private fun userKey(prefix: String, uid: String): String {
@@ -120,15 +124,21 @@ object SpiritualTeachingNotifier {
         context: Context,
         uid: String,
         role: String,
-        canAccessExecChat: Boolean = false
+        canAccessExecChat: Boolean = false,
+        serviceDepartment: String = "",
+        department: String = ""
     ) {
         if (uid.isBlank()) return
         val appCtx = context.applicationContext
+        val cleanServiceDept = serviceDepartment.trim()
+        val cleanDept = department.trim()
         val changed = synchronized(notifLock) {
             val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val prevUid = prefs.getString(KEY_BG_USER_UID, "").orEmpty()
             val prevRole = prefs.getString(KEY_BG_USER_ROLE, "").orEmpty()
             val prevExec = prefs.getBoolean(KEY_BG_CAN_ACCESS_EXEC_CHAT, false)
+            val prevServiceDept = prefs.getString(KEY_BG_SERVICE_DEPT, "").orEmpty()
+            val prevDept = prefs.getString(KEY_BG_ACADEMIC_DEPT, "").orEmpty()
             val isFreshSignIn = prevUid != uid
             val nowSec = System.currentTimeMillis() / 1000L
 
@@ -136,6 +146,8 @@ object SpiritualTeachingNotifier {
                 putString(KEY_BG_USER_UID, uid)
                 putString(KEY_BG_USER_ROLE, role)
                 putBoolean(KEY_BG_CAN_ACCESS_EXEC_CHAT, canAccessExecChat)
+                putString(KEY_BG_SERVICE_DEPT, cleanServiceDept)
+                putString(KEY_BG_ACADEMIC_DEPT, cleanDept)
                 if (isFreshSignIn) {
                     // Fresh sign-in or account switch: establish a brand-new baseline and require
                     // every stream's first snapshot to silently seed seen IDs without replaying history.
@@ -151,7 +163,8 @@ object SpiritualTeachingNotifier {
                     putLong(keyBaseline(uid), nowSec)
                 }
             }
-            isFreshSignIn || prevRole != role || prevExec != canAccessExecChat
+            isFreshSignIn || prevRole != role || prevExec != canAccessExecChat ||
+                prevServiceDept != cleanServiceDept || prevDept != cleanDept
         }
         if (changed) {
             com.example.WkuAuditApplication.refreshBackgroundListenersIfActive(appCtx)
@@ -168,7 +181,9 @@ object SpiritualTeachingNotifier {
         return SavedNotifUserContext(
             uid = prefs.getString(KEY_BG_USER_UID, "").orEmpty(),
             role = prefs.getString(KEY_BG_USER_ROLE, UserRoles.VISITOR).orEmpty(),
-            canAccessExecChat = prefs.getBoolean(KEY_BG_CAN_ACCESS_EXEC_CHAT, false)
+            canAccessExecChat = prefs.getBoolean(KEY_BG_CAN_ACCESS_EXEC_CHAT, false),
+            serviceDepartment = prefs.getString(KEY_BG_SERVICE_DEPT, "").orEmpty(),
+            department = prefs.getString(KEY_BG_ACADEMIC_DEPT, "").orEmpty()
         )
     }
 
@@ -178,6 +193,8 @@ object SpiritualTeachingNotifier {
                 remove(KEY_BG_USER_UID)
                 remove(KEY_BG_USER_ROLE)
                 remove(KEY_BG_CAN_ACCESS_EXEC_CHAT)
+                remove(KEY_BG_SERVICE_DEPT)
+                remove(KEY_BG_ACADEMIC_DEPT)
                 remove(KEY_RECENT_TEACHING_LINES)
                 remove(KEY_RECENT_MSG_LINES)
                 remove(KEY_RECENT_FORM_LINES)

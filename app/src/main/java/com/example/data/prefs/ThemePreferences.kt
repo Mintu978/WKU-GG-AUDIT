@@ -56,7 +56,8 @@ class ThemePreferences(context: Context) {
             sex = fastCache.getString("cached_profile_sex", "").orEmpty(),
             idNumber = fastCache.getString("cached_profile_id_num", "").orEmpty(),
             yenesehaAbat = fastCache.getString("cached_profile_yeneseha", "").orEmpty(),
-            assignedGroup = fastCache.getString("cached_profile_group", "").orEmpty()
+            assignedGroup = fastCache.getString("cached_profile_group", "").orEmpty(),
+            portalPasswordHash = fastCache.getString("cached_profile_pw_hash", "").orEmpty()
         )
     }
 
@@ -77,6 +78,7 @@ class ThemePreferences(context: Context) {
             .putString("cached_profile_id_num", profile.idNumber)
             .putString("cached_profile_yeneseha", profile.yenesehaAbat)
             .putString("cached_profile_group", profile.assignedGroup)
+            .putString("cached_profile_pw_hash", profile.portalPasswordHash)
             .apply()
     }
 
@@ -97,6 +99,7 @@ class ThemePreferences(context: Context) {
             .remove("cached_profile_id_num")
             .remove("cached_profile_yeneseha")
             .remove("cached_profile_group")
+            .remove("cached_profile_pw_hash")
             .apply()
     }
 

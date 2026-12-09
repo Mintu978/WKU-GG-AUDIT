@@ -137,6 +137,23 @@ object NotificationPreferencesStore {
         return false
     }
 
+    fun effectiveForRole(prefs: NotificationPreferences, role: String): NotificationPreferences {
+        return if (role == com.example.data.model.UserRoles.OWNER) {
+            prefs
+        } else {
+            prefs.copy(
+                pushDirectMessages = true,
+                inAppDirectMessages = true,
+                pushSocial = true,
+                inAppSocial = true,
+                pushSecurity = true,
+                inAppSecurity = true,
+                pushDigests = true,
+                inAppDigests = true
+            )
+        }
+    }
+
     fun isPushEnabledForCategory(prefs: NotificationPreferences, category: String): Boolean = when (category) {
         NotificationCategories.DIRECT_MESSAGE -> prefs.pushDirectMessages
         NotificationCategories.SOCIAL_INTERACTION -> prefs.pushSocial

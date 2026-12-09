@@ -26,7 +26,9 @@ import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.AuditSapphire
 import com.example.ui.theme.ComplianceEmerald
 import com.example.ui.theme.HeritageGold
+import com.example.utils.AnnualPlanAnalyzer
 import com.example.utils.MediaAndExportUtils
+import com.example.utils.ScheduledPlanWorkItem
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -37,196 +39,33 @@ data class ParsedBudgetFile(
     val summaryLines: String,
     val parsedAutomatically: Boolean,
     val extractedPlan: String = "",
-    val extractedBudget: String = ""
+    val extractedBudget: String = "",
+    val workDescription: String = "",
+    val scheduledItems: List<ScheduledPlanWorkItem> = emptyList(),
+    val scheduledTasksJson: String = "[]"
 )
 
 /**
- * Zero-permission file parser for department annual Plan & Budget files (CSV, TXT, TSV, JSON, or binary PDF/Office).
+ * Multi-format file analyzer for department annual Plan & Budget files (CSV, TXT, TSV, JSON, DOCX, or PDF).
  * Separately extracts:
- * 1. Annual Plan / Activities (የዓመቱ ተግባርና ዕቅድ)
- * 2. Annual Budget lines & total Birr (የዓመቱ በጀት)
+ * 1. Department Work Description (የክፍሉ የሥራ መግለጫ)
+ * 2. Annual Plan / Scheduled Activities with Ethiopian calendar months/times (የዓመቱ ተግባርና መርሃግብር)
+ * 3. Annual Budget lines & total Birr (የዓመቱ በጀት)
  */
 fun parseDepartmentBudgetDocument(context: Context, uri: Uri): ParsedBudgetFile {
-    val fileName = resolveDocumentDisplayName(context, uri)
-    val lowerName = fileName.lowercase()
-    val mime = context.contentResolver.getType(uri)?.lowercase().orEmpty()
-    val isTextLike = mime.startsWith("text/") ||
-        mime.contains("csv") ||
-        mime.contains("json") ||
-        lowerName.endsWith(".csv") ||
-        lowerName.endsWith(".txt") ||
-        lowerName.endsWith(".tsv") ||
-        lowerName.endsWith(".json")
-
-    if (!isTextLike) {
-        return ParsedBudgetFile(
-            fileName = fileName,
-            totalAmount = 0.0,
-            intendedAim = "",
-            summaryLines = "የተያያዘ ሰነድ: $fileName",
-            parsedAutomatically = false,
-            extractedPlan = "",
-            extractedBudget = ""
-        )
-    }
-
-    val rawText = runCatching {
-        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
-    }.getOrDefault("")
-
-    if (rawText.isBlank()) {
-        return ParsedBudgetFile(
-            fileName = fileName,
-            totalAmount = 0.0,
-            intendedAim = "",
-            summaryLines = "የተያያዘ ሰነድ: $fileName",
-            parsedAutomatically = false,
-            extractedPlan = "",
-            extractedBudget = ""
-        )
-    }
-
-    // Try JSON format first
-    if (lowerName.endsWith(".json") || rawText.trimStart().startsWith("{") || rawText.trimStart().startsWith("[")) {
-        val jsonParsed = parseBudgetJson(fileName, rawText)
-        if (jsonParsed != null) return jsonParsed
-    }
-
-    // Parse CSV / TSV / TXT lines: separate Plan/Activity lines from Budget lines
-    val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
-    val planLines = mutableListOf<String>()
-    val budgetLines = mutableListOf<String>()
-    val aims = mutableListOf<String>()
-    var runningTotal = 0.0
-    val numberRegex = Regex("""(?<!\d)(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?!\d)""")
-
-    lines.forEach { line ->
-        val cols = when {
-            ',' in line -> line.split(',').map { it.trim().trim('"') }
-            '\t' in line -> line.split('\t').map { it.trim().trim('"') }
-            ':' in line -> line.split(':').map { it.trim() }
-            else -> listOf(line)
-        }
-        val amountsOnLine = cols.mapNotNull { col ->
-            val cleaned = col.replace(",", "").replace("ETB", "", ignoreCase = true)
-                .replace("ብር", "").trim()
-            cleaned.toDoubleOrNull()?.takeIf { it > 0.0 }
-        }.ifEmpty {
-            numberRegex.findAll(line)
-                .mapNotNull { it.value.replace(",", "").toDoubleOrNull() }
-                .filter { it >= 10.0 }
-                .toList()
-        }
-
-        val amount = amountsOnLine.lastOrNull()
-        val label = cols.firstOrNull { col ->
-            val cleaned = col.replace(",", "").trim()
-            cleaned.isNotBlank() && cleaned.toDoubleOrNull() == null
-        }.orEmpty()
-
-        val isHeader = label.equals("item", ignoreCase = true) ||
-            label.equals("amount", ignoreCase = true) ||
-            label.equals("budget", ignoreCase = true)
-
-        if (amount != null && amount > 0.0) {
-            runningTotal += amount
-            if (label.isNotBlank() && !isHeader) {
-                aims.add(label)
-                planLines.add("• $label")
-                budgetLines.add("• $label: ${MediaAndExportUtils.formatBirr(amount)}")
-            } else {
-                budgetLines.add("• ${MediaAndExportUtils.formatBirr(amount)}")
-            }
-        } else if (label.isNotBlank() && !isHeader) {
-            planLines.add("• $line")
-            if (aims.size < 5) aims.add(label)
-        }
-    }
-
-    val extractedPlanText = planLines.distinct().take(30).joinToString("\n").ifBlank { rawText.take(600) }
-    val extractedBudgetText = budgetLines.take(30).joinToString("\n")
-
+    val analyzed = AnnualPlanAnalyzer.analyzeDocumentUri(context, uri)
     return ParsedBudgetFile(
-        fileName = fileName,
-        totalAmount = runningTotal,
-        intendedAim = aims.distinct().take(6).joinToString("፣ "),
-        summaryLines = extractedBudgetText.ifBlank { rawText.take(600) },
-        parsedAutomatically = runningTotal > 0.0 || planLines.isNotEmpty(),
-        extractedPlan = extractedPlanText,
-        extractedBudget = extractedBudgetText
+        fileName = analyzed.fileName,
+        totalAmount = analyzed.totalBudgetBirr,
+        intendedAim = analyzed.workDescription,
+        summaryLines = analyzed.extractedBudget.ifBlank { "የተያያዘ ሰነድ: ${analyzed.fileName}" },
+        parsedAutomatically = analyzed.parsedAutomatically,
+        extractedPlan = analyzed.extractedPlan,
+        extractedBudget = analyzed.extractedBudget,
+        workDescription = analyzed.workDescription,
+        scheduledItems = analyzed.scheduledItems,
+        scheduledTasksJson = analyzed.scheduledTasksJson
     )
-}
-
-private fun parseBudgetJson(fileName: String, rawText: String): ParsedBudgetFile? {
-    return runCatching {
-        val trimmed = rawText.trim()
-        val aims = mutableListOf<String>()
-        val planLines = mutableListOf<String>()
-        val budgetLines = mutableListOf<String>()
-        var total = 0.0
-
-        fun extractArray(arr: JSONArray) {
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val aim = obj.optString("aim")
-                    .ifBlank { obj.optString("purpose") }
-                    .ifBlank { obj.optString("plan") }
-                    .ifBlank { obj.optString("activity") }
-                    .ifBlank { obj.optString("title") }
-                    .ifBlank { obj.optString("item") }
-                    .ifBlank { obj.optString("name") }
-                val amt = listOf("amount", "budget", "allocatedBudget", "cost", "total")
-                    .firstNotNullOfOrNull { key ->
-                        if (obj.has(key)) obj.optDouble(key, -1.0).takeIf { it > 0.0 } else null
-                    } ?: 0.0
-                if (aim.isNotBlank()) {
-                    aims.add(aim)
-                    planLines.add("• $aim")
-                }
-                if (amt > 0.0) {
-                    total += amt
-                    if (aim.isNotBlank()) {
-                        budgetLines.add("• $aim: ${MediaAndExportUtils.formatBirr(amt)}")
-                    } else {
-                        budgetLines.add("• ${MediaAndExportUtils.formatBirr(amt)}")
-                    }
-                }
-            }
-        }
-
-        if (trimmed.startsWith("[")) {
-            extractArray(JSONArray(trimmed))
-        } else {
-            val root = JSONObject(trimmed)
-            val directPlan = root.optString("plan").ifBlank { root.optString("activities") }
-            if (directPlan.isNotBlank()) planLines.add(directPlan)
-            val directAim = root.optString("intendedAim")
-                .ifBlank { root.optString("aim") }
-                .ifBlank { root.optString("purpose") }
-            if (directAim.isNotBlank()) {
-                aims.add(directAim)
-                if (directPlan.isBlank()) planLines.add("• $directAim")
-            }
-            val arr = root.optJSONArray("items") ?: root.optJSONArray("lines") ?: root.optJSONArray("budgetItems")
-            if (arr != null) extractArray(arr)
-            if (total <= 0.0) {
-                total = listOf("allocatedBudget", "totalBudget", "budget", "amount", "total")
-                    .firstNotNullOfOrNull { k ->
-                        if (root.has(k)) root.optDouble(k, -1.0).takeIf { it > 0.0 } else null
-                    } ?: 0.0
-            }
-        }
-
-        ParsedBudgetFile(
-            fileName = fileName,
-            totalAmount = total,
-            intendedAim = aims.distinct().joinToString("፣ "),
-            summaryLines = budgetLines.joinToString("\n").ifBlank { "የተያያዘ ሰነድ: $fileName" },
-            parsedAutomatically = total > 0.0 || planLines.isNotEmpty(),
-            extractedPlan = planLines.distinct().joinToString("\n"),
-            extractedBudget = budgetLines.joinToString("\n")
-        )
-    }.getOrNull()
 }
 
 private fun resolveDocumentDisplayName(context: Context, uri: Uri): String {
@@ -443,10 +282,38 @@ fun DepartmentAnnualPlanBudgetDocumentsCard(
                                             color = ComplianceEmerald
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
+                                        if (doc.workDescription.isNotBlank()) {
+                                            Text(
+                                                text = "የክፍሉ የሥራ መግለጫ፡ ${doc.workDescription}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                        }
                                         Text(
                                             text = doc.extractedPlan.ifBlank { "የዕቅድ ዝርዝር አልተጻፈም።" },
                                             style = MaterialTheme.typography.bodySmall
                                         )
+                                        val scheduled = remember(doc.scheduledTasksJson, doc.extractedPlan) {
+                                            AnnualPlanAnalyzer.resolveDocumentScheduledItems(doc)
+                                        }
+                                        if (scheduled.isNotEmpty()) {
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(
+                                                text = "የተለዩ የሥራ መርሃግብሮች (${scheduled.size}):",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = AuditSapphire
+                                            )
+                                            scheduled.take(4).forEach { sItem ->
+                                                Text(
+                                                    text = "• [${sItem.scheduledTimeLabel}] ${sItem.taskTitle}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             } else {
@@ -492,6 +359,9 @@ fun DepartmentAnnualPlanBudgetDocumentsCard(
         var docTitle by remember(parsed) {
             mutableStateOf("${dept.amharicName} — $fiscalYear የዓመቱ ተግባርና በጀት")
         }
+        var workDescText by remember(parsed) {
+            mutableStateOf(parsed.workDescription.ifBlank { parsed.intendedAim })
+        }
         var planText by remember(parsed) {
             mutableStateOf(parsed.extractedPlan.ifBlank { parsed.intendedAim })
         }
@@ -502,6 +372,13 @@ fun DepartmentAnnualPlanBudgetDocumentsCard(
             mutableStateOf(if (parsed.totalAmount > 0.0) parsed.totalAmount.toString() else "0")
         }
 
+        val liveAnalysis by remember(parsed.fileName, planText) {
+            derivedStateOf {
+                AnnualPlanAnalyzer.analyzeRawText(parsed.fileName, planText)
+            }
+        }
+        val detectedScheduleCount = liveAnalysis.scheduledItems.size.takeIf { it > 0 } ?: parsed.scheduledItems.size
+
         AlertDialog(
             onDismissRequest = { pendingFile = null },
             title = { Text("የዓመቱ ተግባርና በጀት ሰነድ አስገባ") },
@@ -511,9 +388,13 @@ fun DepartmentAnnualPlanBudgetDocumentsCard(
                     modifier = Modifier.verticalScroll(rememberScrollState())
                 ) {
                     Text(
-                        text = "ፋይል: ${parsed.fileName}\nይህ ሰነድ የቀድሞውን ሰነድ ሳይቀይር በተናጠል ይቀመጣል። ዕቅዱ በዳሽቦርድ ለሁሉም ይታያል።",
+                        text = if (parsed.parsedAutomatically) {
+                            "ፋይል: ${parsed.fileName}\nሰነዱ በራስ-ሰር ተተንትኗል (${detectedScheduleCount} የጊዜ ሰሌዳ ያላቸው ተግባራት ተገኝተዋል)። የክፍሉ የሥራ መግለጫና የዳሽቦርድ መርሃግብር ወዲያውኑ ይዘምናል።"
+                        } else {
+                            "ፋይል: ${parsed.fileName}\nከፋይሉ ውስጥ ጽሑፍ ማውጣት ካልተቻለ ከታች ያለውን የዕቅድ/መግለጫ ሳጥን በመሙላት ወይም ጽሑፍ በመገልበጥ ያስቀምጡ።"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = ComplianceEmerald
+                        color = if (parsed.parsedAutomatically) ComplianceEmerald else HeritageGold
                     )
                     OutlinedTextField(
                         value = docTitle,
@@ -523,13 +404,47 @@ fun DepartmentAnnualPlanBudgetDocumentsCard(
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
+                        value = workDescText,
+                        onValueChange = { workDescText = it },
+                        label = { Text("የክፍሉ የሥራ መግለጫ (በክፍላት ገጽ ይዘምናል)") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("annual_doc_work_description_input")
+                    )
+                    OutlinedTextField(
                         value = planText,
                         onValueChange = { planText = it },
-                        label = { Text("የተለየ የዓመቱ ዕቅድ / ተግባር *") },
+                        label = { Text("የተለየ የዓመቱ ዕቅድ / ተግባር (ለምሳሌ፡ መስከረም - ...) *") },
                         minLines = 3,
                         maxLines = 6,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("annual_doc_plan_input")
                     )
+                    if (detectedScheduleCount > 0) {
+                        Surface(
+                            color = AuditSapphire.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp)) {
+                                Text(
+                                    text = "በዕቅዱ ውስጥ የተገኙ የጊዜ ሰሌዳዎች ($detectedScheduleCount):",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AuditSapphire
+                                )
+                                (liveAnalysis.scheduledItems.ifEmpty { parsed.scheduledItems }).take(4).forEach { item ->
+                                    Text(
+                                        text = "• [${item.scheduledTimeLabel}] ${item.taskTitle}",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = budgetAmountText,
                         onValueChange = { budgetAmountText = it },
@@ -550,6 +465,14 @@ fun DepartmentAnnualPlanBudgetDocumentsCard(
             confirmButton = {
                 Button(
                     onClick = {
+                        val finalPlan = planText.trim()
+                        val finalAnalysis = AnnualPlanAnalyzer.analyzeRawText(parsed.fileName, finalPlan)
+                        val finalWorkDesc = workDescText.trim()
+                            .ifBlank { finalAnalysis.workDescription }
+                            .ifBlank { parsed.workDescription }
+                        val finalScheduleJson = finalAnalysis.scheduledTasksJson
+                            .takeIf { it != "[]" }
+                            ?: parsed.scheduledTasksJson
                         onAddDocument(
                             DepartmentAnnualDocument(
                                 departmentId = dept.id,
@@ -557,16 +480,18 @@ fun DepartmentAnnualPlanBudgetDocumentsCard(
                                 fiscalYear = fiscalYear,
                                 documentTitle = docTitle.trim(),
                                 fileName = parsed.fileName,
-                                extractedPlan = planText.trim(),
+                                extractedPlan = finalPlan,
                                 extractedBudget = budgetBreakdownText.trim(),
+                                workDescription = finalWorkDesc,
+                                scheduledTasksJson = finalScheduleJson,
                                 allocatedBudgetBirr = budgetAmountText.replace(",", "").trim().toDoubleOrNull() ?: 0.0
                             )
                         )
                         pendingFile = null
                     },
-                    enabled = docTitle.isNotBlank() && (planText.isNotBlank() || budgetBreakdownText.isNotBlank()),
+                    enabled = docTitle.isNotBlank() && (planText.isNotBlank() || workDescText.isNotBlank() || budgetBreakdownText.isNotBlank()),
                     modifier = Modifier.testTag("confirm_save_annual_plan_budget_doc_btn")
-                ) { Text("በተናጠል አስቀምጥ") }
+                ) { Text("ተንትን እና አስቀምጥ") }
             },
             dismissButton = {
                 TextButton(onClick = { pendingFile = null }) { Text("ይቅር") }

@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -102,12 +103,23 @@ object OfflineFormSyncManager {
         return wasCached
     }
 
+    fun ensureQueueLoadedSync(context: Context) {
+        loadQueueFromDisk(context.applicationContext)
+    }
+
     fun init(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
         if (!initialized.compareAndSet(false, true)) {
             scope.launch {
+                loadQueueFromDisk(ctx)
                 refreshNetworkState(ctx)
+                if (_pendingWrites.value.isNotEmpty()) {
+                    OfflineFormSyncWorker.enqueue(ctx)
+                    if (_isOnline.value && isUserSignedIn()) {
+                        triggerAutoSync()
+                    }
+                }
             }
             return
         }
@@ -115,8 +127,11 @@ object OfflineFormSyncManager {
             loadQueueFromDisk(ctx)
             refreshNetworkState(ctx)
             registerNetworkCallback(ctx)
-            if (_isOnline.value && _pendingWrites.value.isNotEmpty() && isUserSignedIn()) {
-                triggerAutoSync()
+            if (_pendingWrites.value.isNotEmpty()) {
+                OfflineFormSyncWorker.enqueue(ctx)
+                if (_isOnline.value && isUserSignedIn()) {
+                    triggerAutoSync()
+                }
             }
         }
     }
@@ -163,9 +178,16 @@ object OfflineFormSyncManager {
                 .build()
             cm.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    _isOnline.value = true
-                    if (isUserSignedIn() && _pendingWrites.value.isNotEmpty()) {
-                        triggerAutoSync()
+                    scope.launch {
+                        // Brief settle delay allows Android ConnectivityService to finish DNS/HTTP validation
+                        delay(1_200L)
+                        refreshNetworkState(context)
+                        if (_pendingWrites.value.isNotEmpty()) {
+                            OfflineFormSyncWorker.enqueue(context)
+                            if (isCurrentlyOnline() && isUserSignedIn()) {
+                                triggerAutoSync()
+                            }
+                        }
                     }
                 }
 
@@ -173,8 +195,11 @@ object OfflineFormSyncManager {
                     val hasNet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                     _isOnline.value = hasNet
-                    if (hasNet && isUserSignedIn() && _pendingWrites.value.isNotEmpty()) {
-                        triggerAutoSync()
+                    if (hasNet && _pendingWrites.value.isNotEmpty()) {
+                        OfflineFormSyncWorker.enqueue(context)
+                        if (isUserSignedIn()) {
+                            triggerAutoSync()
+                        }
                     }
                 }
 
@@ -371,6 +396,7 @@ object OfflineFormSyncManager {
             _pendingCount.value = updated.size
             persistQueueToDiskLocked(ctx, updated)
         }
+        OfflineFormSyncWorker.enqueue(ctx)
     }
 
     /**
@@ -475,7 +501,7 @@ object OfflineFormSyncManager {
                                 ))
                             )
 
-                        if (isPermanentFailure || (manualTrigger && item.retryCount >= 1 && !isTransientNetwork) || item.retryCount >= 3) {
+                        if (isPermanentFailure || (manualTrigger && item.retryCount >= 1 && !isTransientNetwork) || item.retryCount >= 12) {
                             Log.w(TAG, "Pruning unrecoverable cached write ${item.collection}/${item.documentId}: ${err?.message}")
                             droppedCount++
                         } else {

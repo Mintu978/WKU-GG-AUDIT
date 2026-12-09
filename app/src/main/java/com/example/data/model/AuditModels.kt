@@ -207,6 +207,7 @@ data class GibiGubaeDepartment(
     val budgetFileName: String = "",
     val budgetIntendedAim: String = "",
     val budgetFileSummary: String = "",
+    val workDescription: String = "",
     val sortOrder: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -681,6 +682,8 @@ data class DepartmentAnnualDocument(
     val fileName: String = "",
     val extractedPlan: String = "",
     val extractedBudget: String = "",
+    val workDescription: String = "",
+    val scheduledTasksJson: String = "[]",
     val allocatedBudgetBirr: Double = 0.0,
     val uploadedByName: String = "",
     val createdBy: String = "",

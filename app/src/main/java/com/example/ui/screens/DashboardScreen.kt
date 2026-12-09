@@ -62,7 +62,8 @@ fun DashboardScreen(
     onAddMonthlyAllocation: (MonthlyActionPlan) -> Unit,
     onAddMonthlyExpense: (FinanceLedgerEntry) -> Unit,
     onSeedOfficialTemplates: () -> Unit,
-    onSaveMissionVisionPlan: (vision: String, mission: String, objectives: String, plan: String) -> Unit = { _, _, _, _ -> }
+    onSaveMissionVisionPlan: (vision: String, mission: String, objectives: String, plan: String) -> Unit = { _, _, _, _ -> },
+    onUpdateScheduledPlanTasks: (docId: String, scheduledTasksJson: String) -> Unit = { _, _ -> }
 ) {
     val isVisitor = profile.role == UserRoles.VISITOR
     val isAuditor = profile.role == UserRoles.AUDITOR
@@ -214,6 +215,21 @@ fun DashboardScreen(
                 }
             }
             return@LazyColumn
+        }
+
+        // 2. Scheduled Annual Plan Workflow Tracker
+        // - Sira Asfetsami sees ONLY their matched department's work & scheduled tasks
+        // - Owner, Admin, Maekel see all 10 departments' workflows
+        if (isOwnerOrAdmin || isSiraAsfetsami || isMaekel) {
+            item(key = "annual_plan_schedule_tracker") {
+                AnnualPlanScheduleDashboardSection(
+                    profile = profile,
+                    departments = departments,
+                    annualDocuments = annualDocuments,
+                    onUpdateScheduledPlanTasks = onUpdateScheduledPlanTasks,
+                    onOpenDepartments = { onNavigateToRoute("departments") }
+                )
+            }
         }
 
         // Seed CTA if templates haven't been loaded yet (Owner & Admin only)

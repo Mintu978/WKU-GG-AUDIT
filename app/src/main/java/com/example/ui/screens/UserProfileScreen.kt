@@ -86,6 +86,7 @@ fun UserProfileScreen(
     onDeleteUser: (targetUid: String) -> Unit = {},
     onChangeMyPassword: (newPassword: String, onSaved: () -> Unit, onError: (String) -> Unit) -> Unit = { _, _, _ -> },
     onOpenNotificationSettings: (() -> Unit)? = null,
+    onLockApp: (() -> Unit)? = null,
     onSignOut: () -> Unit
 ) {
     val isOwner = profile.role == UserRoles.OWNER
@@ -131,6 +132,7 @@ fun UserProfileScreen(
                 onSave = onUpdateMyProfile,
                 onChangeMyPassword = onChangeMyPassword,
                 onOpenNotificationSettings = onOpenNotificationSettings,
+                onLockApp = onLockApp,
                 onSignOut = onSignOut
             )
         } else {
@@ -201,6 +203,7 @@ private fun MyProfileEditorContent(
     ) -> Unit,
     onChangeMyPassword: (newPassword: String, onSaved: () -> Unit, onError: (String) -> Unit) -> Unit = { _, _, _ -> },
     onOpenNotificationSettings: (() -> Unit)? = null,
+    onLockApp: (() -> Unit)? = null,
     onSignOut: () -> Unit
 ) {
     var fullName by remember(profile.uid, profile.displayName) { mutableStateOf(profile.displayName) }
@@ -698,9 +701,17 @@ private fun MyProfileEditorContent(
                 ) {
                     Icon(Icons.Filled.Key, contentDescription = null, tint = AuditSapphire)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("የመለያ ደህንነት እና ማሳወቂያዎች", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         Text(
-                            "የይለፍ ቃልዎን ይቀይሩ ወይም የማሳወቂያ ቅንብሮችን ያስተካክሉ",
+                            text = if (onOpenNotificationSettings != null) "የመለያ ደህንነት እና ማሳወቂያዎች" else "የመለያ ደህንነት (የይለፍ ቃል)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (onOpenNotificationSettings != null) {
+                                "የይለፍ ቃልዎን ይቀይሩ ወይም የማሳወቂያ ቅንብሮችን ያስተካክሉ"
+                            } else {
+                                "የይለፍ ቃልዎን ያዘጋጁ ወይም ይቀይሩ፤ መተግበሪያው ሲከፈት መቆለፊያ እንዲጠይቅ ያድርጉ"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -734,6 +745,32 @@ private fun MyProfileEditorContent(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("ማሳወቂያ ቅንብር", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                    } else if (profile.portalPasswordHash.isNotBlank() && onLockApp != null) {
+                        OutlinedButton(
+                            onClick = onLockApp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("profile_lock_app_btn")
+                        ) {
+                            Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("መተግበሪያውን ቆልፍ", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                if (onOpenNotificationSettings != null && profile.portalPasswordHash.isNotBlank() && onLockApp != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onLockApp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("profile_lock_app_owner_btn")
+                    ) {
+                        Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("መተግበሪያውን ቆልፍ")
                     }
                 }
             }

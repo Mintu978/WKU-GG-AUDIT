@@ -235,6 +235,7 @@ service cloud.firestore {
         isValidOptionalString(data, 'budgetFileName', 200) &&
         isValidOptionalString(data, 'budgetIntendedAim', 1000) &&
         isValidOptionalString(data, 'budgetFileSummary', 2000) &&
+        isValidOptionalString(data, 'workDescription', 4000) &&
         data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -597,6 +598,8 @@ service cloud.firestore {
         data.extractedPlan is string && data.extractedPlan.size() <= 10000 &&
         data.extractedBudget is string && data.extractedBudget.size() <= 10000 &&
         data.allocatedBudgetBirr is number && data.allocatedBudgetBirr >= 0 &&
+        isValidOptionalString(data, 'workDescription', 4000) &&
+        isValidOptionalString(data, 'scheduledTasksJson', 16000) &&
         data.uploadedByName is string && data.uploadedByName.size() >= 1 && data.uploadedByName.size() <= 120 &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
@@ -886,7 +889,7 @@ service cloud.firestore {
       allow create: if isAdminOrOwner() &&
         isValidId(deptId) &&
         incoming().keys().hasAll(['workspaceId', 'code', 'amharicName', 'englishName', 'subDivisions', 'sectors', 'leaderNamePlaceholder', 'secretaryNamePlaceholder', 'bylawMandates', 'allocatedBudget', 'spentBudget', 'executionPercent', 'sortOrder', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['workspaceId', 'code', 'amharicName', 'englishName', 'subDivisions', 'sectors', 'leaderNamePlaceholder', 'secretaryNamePlaceholder', 'bylawMandates', 'allocatedBudget', 'spentBudget', 'executionPercent', 'budgetFileName', 'budgetIntendedAim', 'budgetFileSummary', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'code', 'amharicName', 'englishName', 'subDivisions', 'sectors', 'leaderNamePlaceholder', 'secretaryNamePlaceholder', 'bylawMandates', 'allocatedBudget', 'spentBudget', 'executionPercent', 'budgetFileName', 'budgetIntendedAim', 'budgetFileSummary', 'workDescription', 'sortOrder', 'createdAt', 'updatedAt']) &&
         isValidDepartment(incoming());
 
       allow update: if isAdminOrOwner() &&
@@ -894,7 +897,7 @@ service cloud.firestore {
         isValidDepartment(incoming()) &&
         incoming().code == existing().code &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['amharicName', 'englishName', 'subDivisions', 'sectors', 'leaderNamePlaceholder', 'secretaryNamePlaceholder', 'bylawMandates', 'allocatedBudget', 'spentBudget', 'executionPercent', 'budgetFileName', 'budgetIntendedAim', 'budgetFileSummary', 'sortOrder', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['amharicName', 'englishName', 'subDivisions', 'sectors', 'leaderNamePlaceholder', 'secretaryNamePlaceholder', 'bylawMandates', 'allocatedBudget', 'spentBudget', 'executionPercent', 'budgetFileName', 'budgetIntendedAim', 'budgetFileSummary', 'workDescription', 'sortOrder', 'updatedAt']);
 
       allow delete: if isOwner() && isValidId(deptId);
     }
@@ -1310,15 +1313,19 @@ service cloud.firestore {
         isValidId(docId) &&
         incoming().createdBy == request.auth.uid &&
         incoming().keys().hasAll(['workspaceId', 'departmentId', 'departmentName', 'fiscalYear', 'documentTitle', 'fileName', 'extractedPlan', 'extractedBudget', 'allocatedBudgetBirr', 'uploadedByName', 'createdBy', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['workspaceId', 'departmentId', 'departmentName', 'fiscalYear', 'documentTitle', 'fileName', 'extractedPlan', 'extractedBudget', 'allocatedBudgetBirr', 'uploadedByName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'departmentId', 'departmentName', 'fiscalYear', 'documentTitle', 'fileName', 'extractedPlan', 'extractedBudget', 'allocatedBudgetBirr', 'workDescription', 'scheduledTasksJson', 'uploadedByName', 'createdBy', 'createdAt', 'updatedAt']) &&
         isValidDepartmentAnnualDocument(incoming());
 
-      allow update: if isAdminOrOwner() &&
-        isValidId(docId) &&
+      allow update: if isValidId(docId) &&
         isValidDepartmentAnnualDocument(incoming()) &&
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['fiscalYear', 'documentTitle', 'fileName', 'extractedPlan', 'extractedBudget', 'allocatedBudgetBirr', 'updatedAt']);
+        (
+          (isAdminOrOwner() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['fiscalYear', 'documentTitle', 'fileName', 'extractedPlan', 'extractedBudget', 'allocatedBudgetBirr', 'workDescription', 'scheduledTasksJson', 'updatedAt'])) ||
+          (isSiraAsfetsami() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['scheduledTasksJson', 'updatedAt']))
+        );
 
       allow delete: if isOwner() && isValidId(docId);
     }

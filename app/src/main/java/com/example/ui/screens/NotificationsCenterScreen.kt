@@ -45,7 +45,7 @@ fun NotificationsCenterScreen(
     notifications: List<AppNotificationItem>,
     preferences: NotificationPreferences,
     onBack: () -> Unit,
-    onOpenSettings: () -> Unit,
+    onOpenSettings: (() -> Unit)? = null,
     onMarkRead: (AppNotificationItem) -> Unit,
     onMarkAllRead: () -> Unit,
     onDelete: (String) -> Unit,
@@ -110,11 +110,13 @@ fun NotificationsCenterScreen(
                             )
                         }
                     }
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.testTag("notifications_settings_btn")
-                    ) {
-                        Icon(Icons.Filled.Settings, contentDescription = "የማሳወቂያ ቅንብሮች")
+                    if (onOpenSettings != null) {
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("notifications_settings_btn")
+                        ) {
+                            Icon(Icons.Filled.Settings, contentDescription = "የማሳወቂያ ቅንብሮች")
+                        }
                     }
                 }
             )
@@ -157,7 +159,7 @@ fun NotificationsCenterScreen(
                         icon = Icons.Filled.Notifications,
                         title = "ምንም አዲስ ማሳወቂያ የለም",
                         message = "አዲስ መልዕክቶች፣ ማስታወቂያዎች እና የደህንነት ማንቂያዎች ሲደርሱ እዚህ በቀጥታ ይታያሉ።",
-                        actionLabel = "የማሳወቂያ ቅንብሮች",
+                        actionLabel = if (onOpenSettings != null) "የማሳወቂያ ቅንብሮች" else null,
                         onAction = onOpenSettings
                     )
                 }

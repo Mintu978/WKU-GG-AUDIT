@@ -1842,3 +1842,100 @@ test("User Notifications & FCM Device Tokens enforce strict per-recipient and pe
   // Token owner CAN delete own token on logout
   await assertSucceeds(auditorDb.collection("user_device_tokens").doc("auditor_tok_1").delete());
 });
+
+test("Department Annual Documents & workDescription support scheduledTasksJson updates for Sira Asfetsami without broader edits", async () => {
+  await seedApprovedUsers();
+  const EXEC_UID = "sira_exec_1";
+  const ts = pastDate(5000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(EXEC_UID).set({
+      uid: EXEC_UID,
+      workspaceId: WORKSPACE_ID,
+      displayName: "Education Dept Exec",
+      email: "exec@example.com",
+      requestedRole: "sira_asfetsami",
+      role: "sira_asfetsami",
+      serviceDepartment: "ትምህርትና ሐዋርያዊ አገልግሎት ክፍል",
+      status: "approved",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("gibi_gubae_departments").doc("dept_education").set({
+      workspaceId: WORKSPACE_ID,
+      code: "EDU",
+      amharicName: "ትምህርትና ሐዋርያዊ አገልግሎት ክፍል",
+      englishName: "Education Department",
+      subDivisions: ["ኮርስ"],
+      sectors: ["ትምህርት"],
+      leaderNamePlaceholder: "Leader",
+      secretaryNamePlaceholder: "Secretary",
+      bylawMandates: ["Article 10"],
+      allocatedBudget: 0,
+      spentBudget: 0,
+      executionPercent: 0,
+      workDescription: "",
+      sortOrder: 1,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const execDb = testEnv.authenticatedContext(EXEC_UID).firestore();
+  const auditorDb = testEnv.authenticatedContext(AUDITOR_UID).firestore();
+
+  // Owner updates department workDescription from analyzed annual plan
+  await assertSucceeds(
+    ownerDb.collection("gibi_gubae_departments").doc("dept_education").update({
+      workDescription: "በመስከረምና ጥቅምት መደበኛ ኮርስ ማካሄድ",
+      updatedAt: pastDate(3000),
+    })
+  );
+
+  // Owner creates annual document with workDescription + scheduledTasksJson
+  await assertSucceeds(
+    ownerDb.collection("department_annual_documents").doc("doc_edu_2019").set({
+      workspaceId: WORKSPACE_ID,
+      departmentId: "dept_education",
+      departmentName: "ትምህርትና ሐዋርያዊ አገልግሎት ክፍል",
+      fiscalYear: "2019 ዓ.ም",
+      documentTitle: "የዓመቱ ተግባርና በጀት ሰነድ",
+      fileName: "edu_plan_2019.docx",
+      extractedPlan: "• [መስከረም] ኮርስ መጀመር",
+      extractedBudget: "• መጻሕፍት: 5,000.00 ብር",
+      allocatedBudgetBirr: 5000,
+      workDescription: "በመስከረምና ጥቅምት መደበኛ ኮርስ ማካሄድ",
+      scheduledTasksJson: '[{"id":"t1","taskTitle":"ኮርስ መጀመር","scheduledTimeLabel":"መስከረም","status":"pending"}]',
+      uploadedByName: "Department Owner",
+      createdBy: OWNER_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Sira Asfetsami CAN toggle scheduledTasksJson completion status
+  await assertSucceeds(
+    execDb.collection("department_annual_documents").doc("doc_edu_2019").update({
+      scheduledTasksJson: '[{"id":"t1","taskTitle":"ኮርስ መጀመር","scheduledTimeLabel":"መስከረም","status":"completed"}]',
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  // Sira Asfetsami CANNOT tamper with allocatedBudgetBirr or extractedPlan
+  await assertFails(
+    execDb.collection("department_annual_documents").doc("doc_edu_2019").update({
+      allocatedBudgetBirr: 999999,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Auditor CANNOT update scheduledTasksJson
+  await assertFails(
+    auditorDb.collection("department_annual_documents").doc("doc_edu_2019").update({
+      scheduledTasksJson: '[{"id":"t1","taskTitle":"ኮርስ መጀመር","scheduledTimeLabel":"መስከረም","status":"completed"}]',
+      updatedAt: pastDate(500),
+    })
+  );
+});
+

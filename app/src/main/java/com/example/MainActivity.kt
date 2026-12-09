@@ -35,6 +35,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -279,11 +282,26 @@ fun AppNavigation(
 
 @Composable
 private fun StartupLogoPlaceholder() {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.White)
-    )
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp)
+        ) {
+            FellowshipLogoImage(customLogoBase64 = "", size = 96.dp)
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = stringResource(R.string.app_name),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
 }
 
 @Composable
@@ -518,6 +536,35 @@ private fun AuthenticatedPortalShell(
     )
 
     val profileGate by viewModel.profileGate.collectAsStateWithLifecycle()
+    val unlockedPasswordHash by viewModel.unlockedPasswordHash.collectAsStateWithLifecycle()
+    val shellSettings by viewModel.settings.collectAsStateWithLifecycle()
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var backgroundedAtMs by remember(currentUserId) { mutableLongStateOf(0L) }
+    DisposableEffect(lifecycleOwner, currentUserId, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    val isChangingConfig = (context as? android.app.Activity)?.isChangingConfigurations == true
+                    if (!isChangingConfig) {
+                        backgroundedAtMs = android.os.SystemClock.elapsedRealtime()
+                    }
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (backgroundedAtMs > 0L) {
+                        val elapsed = android.os.SystemClock.elapsedRealtime() - backgroundedAtMs
+                        if (elapsed > 60_000L) {
+                            viewModel.lockPortalSession()
+                        }
+                        backgroundedAtMs = 0L
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(profileGate) {
         val gate = profileGate
@@ -530,7 +577,9 @@ private fun AuthenticatedPortalShell(
                         context = appCtx,
                         uid = gate.profile.uid,
                         role = gate.profile.role,
-                        canAccessExecChat = UserRoles.canAccessExecutiveChat(gate.profile)
+                        canAccessExecChat = UserRoles.canAccessExecutiveChat(gate.profile),
+                        serviceDepartment = gate.profile.serviceDepartment,
+                        department = gate.profile.department
                     )
                 }
                 is ProfileGateState.Visitor -> {
@@ -539,7 +588,9 @@ private fun AuthenticatedPortalShell(
                         context = appCtx,
                         uid = gate.profile.uid,
                         role = gate.profile.role,
-                        canAccessExecChat = false
+                        canAccessExecChat = false,
+                        serviceDepartment = gate.profile.serviceDepartment,
+                        department = gate.profile.department
                     )
                 }
                 is ProfileGateState.PendingApproval -> themePrefs.saveCachedUserProfile(gate.profile)
@@ -629,27 +680,47 @@ private fun AuthenticatedPortalShell(
             )
         }
         is ProfileGateState.Visitor -> {
-            val settings by viewModel.settings.collectAsStateWithLifecycle()
-            val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
-            val accessRequests by viewModel.accessRequests.collectAsStateWithLifecycle()
-            com.example.ui.components.AutoAppUpdatePromptHost(settings = settings)
-            VisitorPortalScreen(
-                profile = gate.profile,
-                fiscalYear = settings.fiscalYear,
-                customLogoBase64 = settings.customLogoBase64,
-                isBusy = isBusy,
-                myRequests = accessRequests,
-                snackbarHostState = snackbarHostState,
-                darkTheme = darkTheme,
-                onToggleTheme = onToggleTheme,
-                onUpdateProfile = { fullName, phone, sex, idNumber, yenesehaAbat ->
-                    viewModel.updateMyPersonalProfile(fullName, phone, sex, idNumber, yenesehaAbat)
-                },
-                onSubmitInquiry = { type, details ->
-                    viewModel.submitAccessInquiry(gate.profile.displayName, type, details)
-                },
-                onSignOut = performSignOut
-            )
+            val requiresPasswordUnlock = gate.profile.portalPasswordHash.isNotBlank() &&
+                unlockedPasswordHash != gate.profile.portalPasswordHash
+            if (requiresPasswordUnlock) {
+                PortalPasswordLockScreen(
+                    profile = gate.profile,
+                    customLogoBase64 = shellSettings.customLogoBase64,
+                    snackbarHostState = snackbarHostState,
+                    onVerifyPassword = { entered, onResult ->
+                        viewModel.verifyAndUnlockPortalPassword(
+                            entered,
+                            gate.profile.portalPasswordHash,
+                            onResult
+                        )
+                    },
+                    onSubmitForgotPasswordRequest = { details ->
+                        viewModel.submitAccessInquiry(gate.profile.displayName, "password_reset", details)
+                    },
+                    onSignOut = performSignOut
+                )
+            } else {
+                val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+                val accessRequests by viewModel.accessRequests.collectAsStateWithLifecycle()
+                com.example.ui.components.AutoAppUpdatePromptHost(settings = shellSettings)
+                VisitorPortalScreen(
+                    profile = gate.profile,
+                    fiscalYear = shellSettings.fiscalYear,
+                    customLogoBase64 = shellSettings.customLogoBase64,
+                    isBusy = isBusy,
+                    myRequests = accessRequests,
+                    snackbarHostState = snackbarHostState,
+                    darkTheme = darkTheme,
+                    onToggleTheme = onToggleTheme,
+                    onUpdateProfile = { fullName, phone, sex, idNumber, yenesehaAbat ->
+                        viewModel.updateMyPersonalProfile(fullName, phone, sex, idNumber, yenesehaAbat)
+                    },
+                    onSubmitInquiry = { type, details ->
+                        viewModel.submitAccessInquiry(gate.profile.displayName, type, details)
+                    },
+                    onSignOut = performSignOut
+                )
+            }
         }
         is ProfileGateState.PendingApproval -> {
             val accessRequests by viewModel.accessRequests.collectAsStateWithLifecycle()
@@ -692,16 +763,37 @@ private fun AuthenticatedPortalShell(
             }
         }
         is ProfileGateState.Approved -> {
-            ApprovedPortalWorkspace(
-                profile = gate.profile,
-                viewModel = viewModel,
-                snackbarHostState = snackbarHostState,
-                darkTheme = darkTheme,
-                onToggleTheme = onToggleTheme,
-                pendingRoute = pendingRoute,
-                onConsumePendingRoute = onConsumePendingRoute,
-                onSignOut = performSignOut
-            )
+            val requiresPasswordUnlock = gate.profile.portalPasswordHash.isNotBlank() &&
+                unlockedPasswordHash != gate.profile.portalPasswordHash
+            if (requiresPasswordUnlock) {
+                PortalPasswordLockScreen(
+                    profile = gate.profile,
+                    customLogoBase64 = shellSettings.customLogoBase64,
+                    snackbarHostState = snackbarHostState,
+                    onVerifyPassword = { entered, onResult ->
+                        viewModel.verifyAndUnlockPortalPassword(
+                            entered,
+                            gate.profile.portalPasswordHash,
+                            onResult
+                        )
+                    },
+                    onSubmitForgotPasswordRequest = { details ->
+                        viewModel.submitAccessInquiry(gate.profile.displayName, "password_reset", details)
+                    },
+                    onSignOut = performSignOut
+                )
+            } else {
+                ApprovedPortalWorkspace(
+                    profile = gate.profile,
+                    viewModel = viewModel,
+                    snackbarHostState = snackbarHostState,
+                    darkTheme = darkTheme,
+                    onToggleTheme = onToggleTheme,
+                    pendingRoute = pendingRoute,
+                    onConsumePendingRoute = onConsumePendingRoute,
+                    onSignOut = performSignOut
+                )
+            }
         }
     }
 }
@@ -755,7 +847,7 @@ private fun ApprovedPortalWorkspace(
             PortalNotificationEngine.ensureChannels(appCtx)
             com.example.utils.SpiritualTeachingNotifier.ensureChannel(appCtx)
             com.example.utils.DeadlineReminderManager.ensureChannel(appCtx)
-            if (isOwnerOrAdmin) {
+            if (isOwnerOrAdmin || profile.role == UserRoles.MAEKEL || profile.role == UserRoles.SIRA_ASFETSAMI) {
                 com.example.utils.DeadlineReminderWorker.schedulePeriodic(appCtx)
                 com.example.utils.DeadlineReminderWorker.enqueueImmediateCheck(appCtx)
             }
@@ -807,13 +899,14 @@ private fun ApprovedPortalWorkspace(
     }
 
     val unreadNotifCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
-    val allowedRoutes = remember(profile.role) {
+    val allowedRoutes = remember(profile.role, isOwner) {
         val base = when (profile.role) {
             UserRoles.OWNER, UserRoles.ADMIN -> portalDestinations.map { it.route }.toSet()
             UserRoles.AUDITOR -> setOf("dashboard", "departments", "audit", "team", "profile")
             else -> setOf("dashboard", "departments", "audit", "bread", "team", "profile")
         }
-        base + setOf("notifications", "notification_settings")
+        if (isOwner) base + setOf("notifications", "notification_settings")
+        else base + setOf("notifications")
     }
 
     val navigateToDirect: (String) -> Unit = { route ->
@@ -975,7 +1068,8 @@ private fun ApprovedPortalWorkspace(
                                 onSeedOfficialTemplates = {
                                     viewModel.seedWorkspaceNow(profile.role == UserRoles.OWNER)
                                 },
-                                onSaveMissionVisionPlan = viewModel::updateMissionVisionPlan
+                                onSaveMissionVisionPlan = viewModel::updateMissionVisionPlan,
+                                onUpdateScheduledPlanTasks = viewModel::updateScheduledPlanTasks
                             )
                         }
                         composable("departments") {
@@ -1278,18 +1372,26 @@ private fun ApprovedPortalWorkspace(
                                 onOwnerUpdateUserProfile = viewModel::ownerUpdateUserProfile,
                                 onDeleteUser = viewModel::deleteUserProfile,
                                 onChangeMyPassword = viewModel::setMyPortalPassword,
-                                onOpenNotificationSettings = { navigateTo("notification_settings") },
+                                onOpenNotificationSettings = if (isOwner) {
+                                    { navigateTo("notification_settings") }
+                                } else null,
+                                onLockApp = { viewModel.lockPortalSession() },
                                 onSignOut = onSignOut
                             )
                         }
                         composable("notifications") {
                             val notifications by viewModel.myNotifications.collectAsStateWithLifecycle()
-                            val notifPrefs by viewModel.notificationPreferences.collectAsStateWithLifecycle()
+                            val rawNotifPrefs by viewModel.notificationPreferences.collectAsStateWithLifecycle()
+                            val effectiveNotifPrefs = remember(rawNotifPrefs, profile.role) {
+                                NotificationPreferencesStore.effectiveForRole(rawNotifPrefs, profile.role)
+                            }
                             NotificationsCenterScreen(
                                 notifications = notifications,
-                                preferences = notifPrefs,
+                                preferences = effectiveNotifPrefs,
                                 onBack = { navigateTo("dashboard") },
-                                onOpenSettings = { navigateTo("notification_settings") },
+                                onOpenSettings = if (isOwner) {
+                                    { navigateTo("notification_settings") }
+                                } else null,
                                 onMarkRead = { item -> viewModel.markNotificationRead(item, workspaceContext) },
                                 onMarkAllRead = viewModel::markAllNotificationsRead,
                                 onDelete = viewModel::deleteNotification,
@@ -1299,17 +1401,21 @@ private fun ApprovedPortalWorkspace(
                             )
                         }
                         composable("notification_settings") {
-                            val notifPrefs by viewModel.notificationPreferences.collectAsStateWithLifecycle()
-                            NotificationSettingsScreen(
-                                preferences = notifPrefs,
-                                onUpdatePreferences = { updated ->
-                                    viewModel.updateNotificationPreferences(workspaceContext, updated)
-                                },
-                                onUnmuteThread = { threadKey ->
-                                    viewModel.unmuteNotificationThread(workspaceContext, threadKey)
-                                },
-                                onBack = { navigateTo("notifications") }
-                            )
+                            if (!isOwner) {
+                                LaunchedEffect(Unit) { navigateTo("notifications") }
+                            } else {
+                                val notifPrefs by viewModel.notificationPreferences.collectAsStateWithLifecycle()
+                                NotificationSettingsScreen(
+                                    preferences = notifPrefs,
+                                    onUpdatePreferences = { updated ->
+                                        viewModel.updateNotificationPreferences(workspaceContext, updated)
+                                    },
+                                    onUnmuteThread = { threadKey ->
+                                        viewModel.unmuteNotificationThread(workspaceContext, threadKey)
+                                    },
+                                    onBack = { navigateTo("notifications") }
+                                )
+                            }
                         }
                     }
                 }
@@ -1628,6 +1734,7 @@ private fun WorkspaceBackgroundMonitors(
     val reminderTrainings by viewModel.trainingReports.collectAsStateWithLifecycle()
     val allUsers by viewModel.allUsers.collectAsStateWithLifecycle()
     val teamRosters by viewModel.teamRosters.collectAsStateWithLifecycle()
+    val reminderAnnualDocs by viewModel.departmentAnnualDocuments.collectAsStateWithLifecycle()
 
     // Owner mirrors approved Sira Asfetsami & Maekel users into team_rosters so they see their colleagues
     LaunchedEffect(isOwner, allUsers, teamRosters) {
@@ -1662,6 +1769,37 @@ private fun WorkspaceBackgroundMonitors(
                     inspectionReports = reminderInspections,
                     courseInspectionReports = reminderCourses,
                     trainingReports = reminderTrainings
+                )
+            }
+        }
+    }
+
+    // 1b. Annual Plan Scheduled Workflow Notifications
+    //     - Sira Asfetsami: ONLY their matched department's due/overdue tasks
+    //     - Owner, Admin, Maekel: ALL 10 departments' workflows
+    LaunchedEffect(
+        reminderAnnualDocs,
+        reminderDepartments,
+        profile.role,
+        profile.serviceDepartment,
+        profile.department,
+        notifPermissionGranted
+    ) {
+        val eligible = profile.role in setOf(
+            UserRoles.OWNER,
+            UserRoles.ADMIN,
+            UserRoles.MAEKEL,
+            UserRoles.SIRA_ASFETSAMI
+        )
+        if (notifPermissionGranted && eligible && reminderAnnualDocs.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                com.example.utils.DeadlineReminderManager.evaluateAndNotifyAnnualPlanSchedule(
+                    context = workspaceContext,
+                    annualDocuments = reminderAnnualDocs,
+                    departments = reminderDepartments,
+                    currentUserRole = profile.role,
+                    userServiceDepartment = profile.serviceDepartment,
+                    userDepartment = profile.department
                 )
             }
         }

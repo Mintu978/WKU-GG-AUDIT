@@ -104,6 +104,7 @@
         "budgetFileName": { "type": "string" },
         "budgetIntendedAim": { "type": "string" },
         "budgetFileSummary": { "type": "string" },
+        "workDescription": { "type": "string" },
         "sortOrder": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -549,6 +550,8 @@
         "extractedPlan": { "type": "string" },
         "extractedBudget": { "type": "string" },
         "allocatedBudgetBirr": { "type": "number" },
+        "workDescription": { "type": "string" },
+        "scheduledTasksJson": { "type": "string" },
         "uploadedByName": { "type": "string" },
         "createdBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },

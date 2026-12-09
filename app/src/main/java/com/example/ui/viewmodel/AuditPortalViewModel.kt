@@ -93,6 +93,29 @@ class AuditPortalViewModel(
         OfflineFormSyncManager.clearAllPendingWrites()
     }
 
+    private val _unlockedPasswordHash = MutableStateFlow<String?>(null)
+    val unlockedPasswordHash: StateFlow<String?> = _unlockedPasswordHash.asStateFlow()
+
+    fun verifyAndUnlockPortalPassword(
+        enteredPassword: String,
+        expectedHash: String,
+        onResult: (Boolean) -> Unit
+    ) {
+        viewModelScope.launch {
+            val ok = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                com.example.utils.PasswordSecurityUtils.verifyPassword(enteredPassword, expectedHash)
+            }
+            if (ok) {
+                _unlockedPasswordHash.value = expectedHash
+            }
+            onResult(ok)
+        }
+    }
+
+    fun lockPortalSession() {
+        _unlockedPasswordHash.value = null
+    }
+
     val notificationPreferences: StateFlow<NotificationPreferences> =
         NotificationPreferencesStore.preferences
 
@@ -101,7 +124,11 @@ class AuditPortalViewModel(
             .safeStateIn(emptyList(), "user_notifications")
 
     val unreadNotificationCount: StateFlow<Int> = combine(myNotifications, notificationPreferences) { list, prefs ->
-        list.count { !it.read && NotificationPreferencesStore.isInAppEnabledForCategory(prefs, it.category) }
+        val role = (profileGate.value as? ProfileGateState.Approved)?.profile?.role
+            ?: initialCachedProfile?.role
+            ?: UserRoles.VISITOR
+        val effective = NotificationPreferencesStore.effectiveForRole(prefs, role)
+        list.count { !it.read && NotificationPreferencesStore.isInAppEnabledForCategory(effective, it.category) }
     }.stateIn(viewModelScope, SharingStarted.Lazily, 0)
 
     fun registerFcmTokenAndSyncQueue() {
@@ -627,7 +654,8 @@ class AuditPortalViewModel(
             val result = auditRepo.setMyPortalPassword(newPassword)
             _isBusy.value = false
             result.fold(
-                onSuccess = {
+                onSuccess = { newHash ->
+                    _unlockedPasswordHash.value = newHash
                     _snackbarMessage.tryEmit("የይለፍ ቃልዎ በተሳካ ሁኔታ ተቀይሯል")
                     viewModelScope.launch(Dispatchers.IO) {
                         notificationRepo?.createNotification(
@@ -1198,8 +1226,14 @@ class AuditPortalViewModel(
     }
 
     fun addDepartmentAnnualDocument(doc: DepartmentAnnualDocument) {
-        runMutation("የዓመቱ ተግባርና በጀት ሰነድ በተናጠል ተመዝግቧል") {
+        runMutation("የዓመቱ ተግባርና በጀት ሰነድ ተተንትኖ የክፍሉ መግለጫ ተዘምኗል") {
             auditRepo.addDepartmentAnnualDocument(doc)
+        }
+    }
+
+    fun updateScheduledPlanTasks(docId: String, scheduledTasksJson: String) {
+        runMutation("የዕቅድ ክንውን ሁኔታ ተዘምኗል") {
+            auditRepo.updateDepartmentAnnualScheduleJson(docId, scheduledTasksJson)
         }
     }
 

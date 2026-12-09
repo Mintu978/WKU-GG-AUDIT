@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -30,7 +31,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -865,3 +869,275 @@ private fun GoogleLogoMark(modifier: Modifier = Modifier) {
         )
     }
 }
+
+@Composable
+fun PortalPasswordLockScreen(
+    profile: UserProfile,
+    customLogoBase64: String,
+    snackbarHostState: SnackbarHostState,
+    onVerifyPassword: (enteredPassword: String, onResult: (Boolean) -> Unit) -> Unit,
+    onSubmitForgotPasswordRequest: (details: String) -> Unit,
+    onSignOut: () -> Unit
+) {
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var isVerifying by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var resetRequestSent by remember { mutableStateOf(false) }
+
+    val tryUnlock: () -> Unit = {
+        val candidate = password.trim()
+        when {
+            candidate.isBlank() -> errorText = "እባክዎ የይለፍ ቃልዎን ያስገቡ።"
+            !isVerifying -> {
+                isVerifying = true
+                errorText = null
+                onVerifyPassword(candidate) { ok ->
+                    isVerifying = false
+                    if (!ok) {
+                        errorText = "ያስገቡት የይለፍ ቃል ትክክል አይደለም። እባክዎ ደግመው ይሞክሩ።"
+                    }
+                }
+            }
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        containerColor = LoginCanvasLight
+    ) { padding ->
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 28.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = LoginCardSurface,
+                border = BorderStroke(1.dp, LoginCardBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 430.dp)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 28.dp)
+                ) {
+                    FellowshipLogoImage(customLogoBase64 = customLogoBase64, size = 82.dp)
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = LoginBrandIndigo,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        color = LoginBrandIndigo.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = LoginBrandIndigo,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "የመተግበሪያ መቆለፊያ (የይለፍ ቃል)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = LoginBrandIndigo
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = profile.displayName.ifBlank { profile.email },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = LoginTextPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    if (profile.email.isNotBlank()) {
+                        Text(
+                            text = profile.email,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LoginTextMuted,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "መለያዎ በየይለፍ ቃል ተቆልፏል። ለመቀጠል የይለፍ ቃልዎን ያስገቡ።",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LoginTextMuted,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(18.dp))
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = {
+                            password = it
+                            errorText = null
+                        },
+                        label = { Text("የይለፍ ቃል") },
+                        singleLine = true,
+                        enabled = !isVerifying,
+                        isError = errorText != null,
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Key,
+                                contentDescription = null,
+                                tint = LoginBrandIndigo
+                            )
+                        },
+                        trailingIcon = {
+                            TextButton(onClick = { showPassword = !showPassword }) {
+                                Text(
+                                    text = if (showPassword) "ደብቅ" else "አሳይ",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        },
+                        visualTransformation = if (showPassword) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { tryUnlock() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("portal_lock_password_input")
+                    )
+
+                    if (errorText != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            color = AlertCrimson.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.25f)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = AlertCrimson,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = errorText.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AlertCrimson
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Button(
+                        onClick = tryUnlock,
+                        enabled = !isVerifying && password.isNotBlank(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .testTag("portal_lock_unlock_button")
+                    ) {
+                        if (isVerifying) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = Color.White,
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("በማረጋገጥ ላይ...")
+                        } else {
+                            Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("ክፈት", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    if (resetRequestSent) {
+                        Surface(
+                            color = ComplianceEmerald.copy(alpha = 0.1f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "የይለፍ ቃል የማደስ ጥያቄዎ ለባለቤቱ ተልኳል።",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ComplianceEmerald,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                resetRequestSent = true
+                                onSubmitForgotPasswordRequest(
+                                    "ተጠቃሚው (${profile.displayName.ifBlank { profile.email }}) የመተግበሪያ መቆለፊያ የይለፍ ቃላቸውን ስለረሱ ዳግም እንዲያስተካክሉላቸው ጠይቀዋል።"
+                                )
+                            },
+                            enabled = !resetRequestSent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("portal_lock_forgot_btn")
+                        ) {
+                            Text(
+                                text = "የይለፍ ቃል ረሳሁ",
+                                style = MaterialTheme.typography.labelMedium,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onSignOut,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertCrimson),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("portal_lock_signout_btn")
+                        ) {
+                            Text(
+                                text = "ከመለያ ውጣ",
+                                style = MaterialTheme.typography.labelMedium,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

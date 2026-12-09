@@ -420,7 +420,7 @@ class AuditRepository(
         }
     }
 
-    suspend fun setMyPortalPassword(newPassword: String): Result<Unit> {
+    suspend fun setMyPortalPassword(newPassword: String): Result<String> {
         val uid = auth.currentUser?.uid
             ?: return Result.failure(IllegalStateException("እባክዎ መጀመሪያ ይግቡ።"))
         val cleanPassword = newPassword.trim()
@@ -441,7 +441,7 @@ class AuditRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
-            Result.success(Unit)
+            Result.success(passwordHash)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1835,6 +1835,21 @@ class AuditRepository(
         var path = "department_annual_documents"
         return try {
             val uid = requireUid()
+            val cleanPlan = doc.extractedPlan.trim().take(10000)
+            val fallbackAnalysis = com.example.utils.AnnualPlanAnalyzer.analyzeRawText(
+                fileName = doc.fileName.ifBlank { doc.documentTitle },
+                rawText = cleanPlan
+            )
+            val finalWorkDesc = doc.workDescription.trim()
+                .ifBlank { fallbackAnalysis.workDescription }
+                .take(4000)
+            val finalScheduleJson = doc.scheduledTasksJson.trim()
+                .takeIf { it.isNotBlank() && it != "[]" }
+                ?: fallbackAnalysis.scheduledTasksJson
+            val cleanBudget = doc.extractedBudget.trim().take(10000)
+            val cleanFileName = doc.fileName.trim().ifBlank { "annual_plan_budget.txt" }.take(240)
+            val cleanDocTitle = doc.documentTitle.trim().ifBlank { cleanFileName }.take(200)
+
             val docRef = db.collection("department_annual_documents").document()
             path = docRef.path
             OfflineFormSyncManager.setDocument(
@@ -1846,10 +1861,12 @@ class AuditRepository(
                     "departmentId" to doc.departmentId.trim().take(80),
                     "departmentName" to doc.departmentName.trim().take(160),
                     "fiscalYear" to doc.fiscalYear.trim().ifBlank { "2019 ዓ.ም" }.take(40),
-                    "documentTitle" to doc.documentTitle.trim().ifBlank { doc.fileName }.take(200),
-                    "fileName" to doc.fileName.trim().ifBlank { "annual_plan_budget.txt" }.take(240),
-                    "extractedPlan" to doc.extractedPlan.trim().take(10000),
-                    "extractedBudget" to doc.extractedBudget.trim().take(10000),
+                    "documentTitle" to cleanDocTitle,
+                    "fileName" to cleanFileName,
+                    "extractedPlan" to cleanPlan,
+                    "extractedBudget" to cleanBudget,
+                    "workDescription" to finalWorkDesc,
+                    "scheduledTasksJson" to finalScheduleJson.take(16000),
                     "allocatedBudgetBirr" to doc.allocatedBudgetBirr.coerceAtLeast(0.0),
                     "uploadedByName" to doc.uploadedByName.trim().ifBlank { "Audit Admin" }.take(120),
                     "createdBy" to uid,
@@ -1858,11 +1875,101 @@ class AuditRepository(
                 ),
                 labelAmharic = "የዓመቱ ተግባርና በጀት ሰነድ"
             )
+
+            // Automatically analyze and update the target department's work description & plan aim
+            val deptId = doc.departmentId.trim()
+            if (deptId.isNotBlank() && finalWorkDesc.isNotBlank()) {
+                val deptRef = db.collection("gibi_gubae_departments").document(deptId)
+                val deptExists = runCatching { deptRef.get().await().exists() }.getOrDefault(false)
+                val descSummary = cleanPlan.ifBlank { finalWorkDesc }.take(2000)
+                val aimText = finalWorkDesc.take(1000)
+
+                if (deptExists) {
+                    val deptUpdates = mutableMapOf<String, Any>(
+                        "workDescription" to finalWorkDesc,
+                        "budgetFileName" to cleanFileName.take(200),
+                        "budgetIntendedAim" to aimText,
+                        "budgetFileSummary" to descSummary,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (doc.allocatedBudgetBirr > 0.0) {
+                        deptUpdates["allocatedBudget"] = doc.allocatedBudgetBirr
+                    }
+                    runCatching {
+                        OfflineFormSyncManager.updateDocument(
+                            db = db,
+                            collection = "gibi_gubae_departments",
+                            documentId = deptId,
+                            updates = deptUpdates,
+                            labelAmharic = "የክፍሉ የሥራ መግለጫ ዝመና"
+                        )
+                    }
+                } else if (deptId == ExecutiveOfficeIds.SECRETARIAT_ID) {
+                    val sec = SeedData.officialSecretariatOffice()
+                    val fullPayload = mapOf<String, Any>(
+                        "workspaceId" to WORKSPACE_ID,
+                        "code" to sec.code,
+                        "amharicName" to sec.amharicName,
+                        "englishName" to sec.englishName,
+                        "subDivisions" to sec.subDivisions,
+                        "sectors" to sec.sectors,
+                        "leaderNamePlaceholder" to sec.leaderNamePlaceholder,
+                        "secretaryNamePlaceholder" to sec.secretaryNamePlaceholder,
+                        "bylawMandates" to sec.bylawMandates,
+                        "allocatedBudget" to doc.allocatedBudgetBirr.coerceAtLeast(0.0),
+                        "spentBudget" to 0.0,
+                        "executionPercent" to 0.0,
+                        "budgetFileName" to cleanFileName.take(200),
+                        "budgetIntendedAim" to aimText,
+                        "budgetFileSummary" to descSummary,
+                        "workDescription" to finalWorkDesc,
+                        "sortOrder" to sec.sortOrder,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    runCatching {
+                        OfflineFormSyncManager.setDocument(
+                            db = db,
+                            collection = "gibi_gubae_departments",
+                            documentId = deptId,
+                            payload = fullPayload,
+                            labelAmharic = "የጽሕፈት ቤት የሥራ መግለጫ ዝመና"
+                        )
+                    }
+                }
+            }
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateDepartmentAnnualScheduleJson(
+        docId: String,
+        scheduledTasksJson: String
+    ): Result<Unit> {
+        val path = "department_annual_documents/$docId"
+        return try {
+            requireUid()
+            OfflineFormSyncManager.updateDocument(
+                db = db,
+                collection = "department_annual_documents",
+                documentId = docId,
+                updates = mapOf(
+                    "scheduledTasksJson" to scheduledTasksJson.take(16000),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                labelAmharic = "የዓመታዊ ዕቅድ ክንውን ዝመና"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
