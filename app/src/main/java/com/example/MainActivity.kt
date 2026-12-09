@@ -1328,6 +1328,7 @@ private fun ApprovedPortalWorkspace(
                                 },
                                 onOwnerUpdateUserProfile = viewModel::ownerUpdateUserProfile,
                                 onOwnerResetUserPassword = viewModel::ownerResetUserPassword,
+                                onOwnerClearUserPassword = viewModel::ownerClearUserPassword,
                                 onSaveAdminCandidate = viewModel::saveAdminCandidate,
                                 onDeleteAdminCandidate = viewModel::deleteAdminCandidate,
                                 onResolveAccessRequest = viewModel::resolveAccessInquiry,
@@ -1372,6 +1373,7 @@ private fun ApprovedPortalWorkspace(
                                 onOwnerUpdateUserProfile = viewModel::ownerUpdateUserProfile,
                                 onDeleteUser = viewModel::deleteUserProfile,
                                 onChangeMyPassword = viewModel::setMyPortalPassword,
+                                onClearMyPassword = viewModel::clearMyPortalPassword,
                                 onOpenNotificationSettings = if (isOwner) {
                                     { navigateTo("notification_settings") }
                                 } else null,

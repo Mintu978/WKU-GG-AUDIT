@@ -444,6 +444,15 @@ fun LazyListScope.ownerDatabaseItems(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+                if (user.portalPasswordHash.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "የይለፍ ቃል መቆለፊያ ተዘጋጅቷል",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AuditSapphire,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(
@@ -581,7 +590,12 @@ fun OwnerResetPasswordDialog(
         newPassword: String,
         onSaved: () -> Unit,
         onError: (String) -> Unit
-    ) -> Unit
+    ) -> Unit,
+    onClearPassword: (
+        targetUid: String,
+        onCleared: () -> Unit,
+        onError: (String) -> Unit
+    ) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val resolvedTargetUid = remember(targetUser.uid, targetUser.id) {
@@ -590,8 +604,39 @@ fun OwnerResetPasswordDialog(
     var newPassword by remember(resolvedTargetUid) { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(true) }
     var savedPasswordToShare by remember(resolvedTargetUid) { mutableStateOf<String?>(null) }
+    var passwordCleared by remember(resolvedTargetUid) { mutableStateOf(false) }
     var errorMessage by remember(resolvedTargetUid) { mutableStateOf<String?>(null) }
     var copiedFeedback by remember { mutableStateOf(false) }
+
+    if (passwordCleared) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = ComplianceEmerald,
+                    modifier = Modifier.size(32.dp)
+                )
+            },
+            title = { Text("የይለፍ ቃል ተነስቷል") },
+            text = {
+                Text(
+                    text = "ለ${targetUser.displayName} (${targetUser.email}) የነበረው የይለፍ ቃል ተጠርጓል። ተጠቃሚው ያለ የይለፍ ቃል መግባት ይችላል።",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("done_clear_password_button")
+                ) {
+                    Text("ተጠናቀቀ")
+                }
+            }
+        )
+        return
+    }
 
     if (savedPasswordToShare != null) {
         val shareText = "የወልቂጤ ዩኒቨርሲቲ ግቢ ጉባኤ ኦዲት ፖርታል የይለፍ ቃል ለውጥ\nኢሜይል፡ ${targetUser.email}\nአዲስ የይለፍ ቃል፡ $savedPasswordToShare"
@@ -729,6 +774,27 @@ fun OwnerResetPasswordDialog(
                     Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("ጠንካራ የይለፍ ቃል ፍጠር")
+                }
+                if (targetUser.portalPasswordHash.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            errorMessage = null
+                            onClearPassword(
+                                resolvedTargetUid,
+                                { passwordCleared = true },
+                                { err -> errorMessage = err }
+                            )
+                        },
+                        enabled = !isBusy,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertCrimson),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("owner_clear_password_button")
+                    ) {
+                        Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("የይለፍ ቃል አጽዳ / አስወግድ")
+                    }
                 }
                 if (newPassword.isNotEmpty() && !PasswordSecurityUtils.isValidNewPassword(newPassword)) {
                     Text(

@@ -85,6 +85,7 @@ fun UserProfileScreen(
     ) -> Unit,
     onDeleteUser: (targetUid: String) -> Unit = {},
     onChangeMyPassword: (newPassword: String, onSaved: () -> Unit, onError: (String) -> Unit) -> Unit = { _, _, _ -> },
+    onClearMyPassword: (onCleared: () -> Unit, onError: (String) -> Unit) -> Unit = { _, _ -> },
     onOpenNotificationSettings: (() -> Unit)? = null,
     onLockApp: (() -> Unit)? = null,
     onSignOut: () -> Unit
@@ -131,6 +132,7 @@ fun UserProfileScreen(
                 isBusy = isBusy,
                 onSave = onUpdateMyProfile,
                 onChangeMyPassword = onChangeMyPassword,
+                onClearMyPassword = onClearMyPassword,
                 onOpenNotificationSettings = onOpenNotificationSettings,
                 onLockApp = onLockApp,
                 onSignOut = onSignOut
@@ -202,6 +204,7 @@ private fun MyProfileEditorContent(
         responsibility: String
     ) -> Unit,
     onChangeMyPassword: (newPassword: String, onSaved: () -> Unit, onError: (String) -> Unit) -> Unit = { _, _, _ -> },
+    onClearMyPassword: (onCleared: () -> Unit, onError: (String) -> Unit) -> Unit = { _, _ -> },
     onOpenNotificationSettings: (() -> Unit)? = null,
     onLockApp: (() -> Unit)? = null,
     onSignOut: () -> Unit
@@ -691,8 +694,11 @@ private fun MyProfileEditorContent(
                 }
             }
 
-            // 2.5 Change Own Portal Password & Notification Settings Cards
+            // 2.5 Change / Clear Own Portal Password & Notification Settings Cards
             var showChangePasswordDialog by remember { mutableStateOf(false) }
+            var showClearPasswordConfirm by remember { mutableStateOf(false) }
+            var isClearingPassword by remember { mutableStateOf(false) }
+            val hasPortalPassword = profile.portalPasswordHash.isNotBlank()
             PortalCard(accentColor = AuditSapphire) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -707,10 +713,10 @@ private fun MyProfileEditorContent(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (onOpenNotificationSettings != null) {
-                                "የይለፍ ቃልዎን ይቀይሩ ወይም የማሳወቂያ ቅንብሮችን ያስተካክሉ"
-                            } else {
-                                "የይለፍ ቃልዎን ያዘጋጁ ወይም ይቀይሩ፤ መተግበሪያው ሲከፈት መቆለፊያ እንዲጠይቅ ያድርጉ"
+                            text = when {
+                                hasPortalPassword -> "የመተግበሪያ መቆለፊያ (የይለፍ ቃል) በርቷል፤ መቀየር ወይም ማጽዳት ይችላሉ"
+                                onOpenNotificationSettings != null -> "የይለፍ ቃል ያዘጋጁ ወይም የማሳወቂያ ቅንብሮችን ያስተካክሉ"
+                                else -> "የይለፍ ቃልዎን ያዘጋጁ፤ መተግበሪያው ሲከፈት መቆለፊያ እንዲጠይቅ ያድርጉ"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -731,7 +737,11 @@ private fun MyProfileEditorContent(
                     ) {
                         Icon(Icons.Filled.LockReset, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("የይለፍ ቃል ቀይር", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = if (hasPortalPassword) "የይለፍ ቃል ቀይር" else "የይለፍ ቃል አዘጋጅ",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     if (onOpenNotificationSettings != null) {
                         OutlinedButton(
@@ -745,7 +755,7 @@ private fun MyProfileEditorContent(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("ማሳወቂያ ቅንብር", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                    } else if (profile.portalPasswordHash.isNotBlank() && onLockApp != null) {
+                    } else if (hasPortalPassword && onLockApp != null) {
                         OutlinedButton(
                             onClick = onLockApp,
                             modifier = Modifier
@@ -759,27 +769,85 @@ private fun MyProfileEditorContent(
                         }
                     }
                 }
-                if (onOpenNotificationSettings != null && profile.portalPasswordHash.isNotBlank() && onLockApp != null) {
+                if (hasPortalPassword) {
+                    if (onOpenNotificationSettings != null && onLockApp != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onLockApp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("profile_lock_app_owner_btn")
+                        ) {
+                            Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("መተግበሪያውን ቆልፍ")
+                        }
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
-                        onClick = onLockApp,
+                        onClick = { showClearPasswordConfirm = true },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertCrimson),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .testTag("profile_lock_app_owner_btn")
+                            .testTag("profile_clear_password_btn")
                     ) {
-                        Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("መተግበሪያውን ቆልፍ")
+                        Text("የይለፍ ቃል አጽዳ / አስወግድ")
                     }
                 }
             }
 
+            if (showClearPasswordConfirm) {
+                AlertDialog(
+                    onDismissRequest = { if (!isClearingPassword) showClearPasswordConfirm = false },
+                    icon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = AlertCrimson) },
+                    title = { Text("የይለፍ ቃል ይጽዳ?", fontWeight = FontWeight.Bold) },
+                    text = {
+                        Text("የተቀመጠው የይለፍ ቃል ይጠፋል፤ መተግበሪያው ሲከፈት ከዚህ በኋላ የይለፍ ቃል አይጠይቅም።")
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                isClearingPassword = true
+                                onClearMyPassword(
+                                    {
+                                        isClearingPassword = false
+                                        showClearPasswordConfirm = false
+                                    },
+                                    {
+                                        isClearingPassword = false
+                                        showClearPasswordConfirm = false
+                                    }
+                                )
+                            },
+                            enabled = !isClearingPassword,
+                            colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson),
+                            modifier = Modifier.testTag("profile_confirm_clear_password_btn")
+                        ) {
+                            Text(if (isClearingPassword) "በማጽዳት ላይ..." else "አጽዳ / አስወግድ")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = { showClearPasswordConfirm = false },
+                            enabled = !isClearingPassword
+                        ) { Text("ይቅር") }
+                    }
+                )
+            }
+
             if (showChangePasswordDialog) {
                 SelfChangePasswordDialog(
+                    hasExistingPassword = hasPortalPassword,
                     onDismiss = { showChangePasswordDialog = false },
                     onSave = { newPw, onSaved, onError ->
                         onChangeMyPassword(newPw, onSaved, onError)
+                    },
+                    onClearPassword = { onCleared, onError ->
+                        onClearMyPassword(onCleared, onError)
                     }
                 )
             }
@@ -1263,8 +1331,10 @@ fun OwnerEditUserProfileDialog(
 
 @Composable
 private fun SelfChangePasswordDialog(
+    hasExistingPassword: Boolean,
     onDismiss: () -> Unit,
-    onSave: (newPassword: String, onSaved: () -> Unit, onError: (String) -> Unit) -> Unit
+    onSave: (newPassword: String, onSaved: () -> Unit, onError: (String) -> Unit) -> Unit,
+    onClearPassword: (onCleared: () -> Unit, onError: (String) -> Unit) -> Unit
 ) {
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
@@ -1275,11 +1345,20 @@ private fun SelfChangePasswordDialog(
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
         icon = { Icon(Icons.Filled.LockReset, contentDescription = null, tint = AuditSapphire) },
-        title = { Text("የይለፍ ቃል ቀይር", fontWeight = FontWeight.Bold) },
+        title = {
+            Text(
+                text = if (hasExistingPassword) "የይለፍ ቃል ቀይር / አጽዳ" else "የይለፍ ቃል አዘጋጅ",
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "ቢያንስ 6 ፊደላት ወይም ቁጥሮች ያሉት አዲስ የይለፍ ቃል ያስገቡ።",
+                    text = if (hasExistingPassword) {
+                        "ቢያንስ 6 ፊደላት ወይም ቁጥሮች ያሉት አዲስ የይለፍ ቃል ያስገቡ ወይም የተቀመጠውን የይለፍ ቃል ያጽዱ።"
+                    } else {
+                        "ቢያንስ 6 ፊደላት ወይም ቁጥሮች ያሉት አዲስ የይለፍ ቃል ያስገቡ።"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1317,6 +1396,33 @@ private fun SelfChangePasswordDialog(
                         .fillMaxWidth()
                         .testTag("self_confirm_password_input")
                 )
+                if (hasExistingPassword) {
+                    OutlinedButton(
+                        onClick = {
+                            isSaving = true
+                            errorMessage = null
+                            onClearPassword(
+                                {
+                                    isSaving = false
+                                    onDismiss()
+                                },
+                                { err ->
+                                    isSaving = false
+                                    errorMessage = err
+                                }
+                            )
+                        },
+                        enabled = !isSaving,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertCrimson),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("self_clear_password_btn")
+                    ) {
+                        Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("የይለፍ ቃል አጽዳ / አስወግድ")
+                    }
+                }
                 errorMessage?.let { err ->
                     Text(
                         text = err,

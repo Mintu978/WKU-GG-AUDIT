@@ -1749,6 +1749,35 @@ test("Password change fast-path works for Owner and Self even on legacy user doc
       updatedAt: pastDate(500),
     })
   );
+
+  // Self CAN clear own portal password
+  await assertSucceeds(
+    legacyDb.collection("users").doc(LEGACY_UID).update({
+      portalPasswordHash: "",
+      passwordUpdatedAt: pastDate(400),
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Owner CAN clear any user's portal password
+  await assertSucceeds(
+    ownerDb.collection("users").doc(LEGACY_UID).update({
+      portalPasswordHash: "",
+      passwordResetBy: OWNER_UID,
+      passwordUpdatedAt: pastDate(300),
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Admin CANNOT clear another user's portal password
+  await assertFails(
+    adminDb.collection("users").doc(LEGACY_UID).update({
+      portalPasswordHash: "",
+      passwordResetBy: ADMIN_UID,
+      passwordUpdatedAt: pastDate(200),
+      updatedAt: pastDate(200),
+    })
+  );
 });
 
 test("User Notifications & FCM Device Tokens enforce strict per-recipient and per-device isolation", async () => {

@@ -69,6 +69,11 @@ fun AdminGovernanceScreen(
         onSaved: () -> Unit,
         onError: (String) -> Unit
     ) -> Unit,
+    onOwnerClearUserPassword: (
+        targetUid: String,
+        onCleared: () -> Unit,
+        onError: (String) -> Unit
+    ) -> Unit = { _, _, _ -> },
     onSaveAdminCandidate: (AdminCandidate) -> Unit,
     onDeleteAdminCandidate: (String) -> Unit,
     onResolveAccessRequest: (id: String, status: String) -> Unit,
@@ -700,6 +705,9 @@ fun AdminGovernanceScreen(
                 onDismiss = { resetPasswordTarget = null },
                 onSaveNewPassword = { uid, newPw, onSaved, onError ->
                     onOwnerResetUserPassword(uid, newPw, onSaved, onError)
+                },
+                onClearPassword = { uid, onCleared, onError ->
+                    onOwnerClearUserPassword(uid, onCleared, onError)
                 }
             )
         }

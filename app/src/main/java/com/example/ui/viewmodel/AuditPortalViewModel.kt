@@ -714,6 +714,74 @@ class AuditPortalViewModel(
         }
     }
 
+    fun clearMyPortalPassword(
+        onCleared: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = auditRepo.clearMyPortalPassword()
+            _isBusy.value = false
+            result.fold(
+                onSuccess = {
+                    _unlockedPasswordHash.value = null
+                    _snackbarMessage.tryEmit("የይለፍ ቃልዎ ተነስቷል (ተጠርጓል)")
+                    viewModelScope.launch(Dispatchers.IO) {
+                        notificationRepo?.createNotification(
+                            recipientUid = currentUserId,
+                            category = NotificationCategories.SYSTEM_SECURITY,
+                            title = "የይለፍ ቃል ተነስቷል",
+                            body = "የመለያዎ የመተግበሪያ መቆለፊያ የይለፍ ቃል ተጠርጓል / ተነስቷል።",
+                            senderName = "የደህንነት ሲስተም",
+                            senderUid = currentUserId,
+                            deepLinkRoute = "profile"
+                        )
+                    }
+                    onCleared()
+                },
+                onFailure = { err ->
+                    val msg = err.localizedMessage ?: "የይለፍ ቃል ማጽዳት አልተቻለም"
+                    _snackbarMessage.tryEmit(msg)
+                    onError(msg)
+                }
+            )
+        }
+    }
+
+    fun ownerClearUserPassword(
+        targetUid: String,
+        onCleared: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = auditRepo.ownerClearUserPassword(targetUid)
+            _isBusy.value = false
+            result.fold(
+                onSuccess = {
+                    _snackbarMessage.tryEmit("የተጠቃሚው የይለፍ ቃል ተነስቷል (ተጠርጓል)")
+                    viewModelScope.launch(Dispatchers.IO) {
+                        notificationRepo?.createNotification(
+                            recipientUid = targetUid,
+                            category = NotificationCategories.SYSTEM_SECURITY,
+                            title = "የይለፍ ቃልዎ በኃላፊ ተነስቷል",
+                            body = "የመተግበሪያው ባለቤት የመግቢያ የይለፍ ቃልዎን አጽድተዋል (አንስተዋል)።",
+                            senderName = "የኦዲት ክፍል ባለቤት",
+                            senderUid = currentUserId,
+                            deepLinkRoute = "profile"
+                        )
+                    }
+                    onCleared()
+                },
+                onFailure = { err ->
+                    val msg = err.localizedMessage ?: "የይለፍ ቃል ማጽዳት አልተቻለም"
+                    _snackbarMessage.tryEmit(msg)
+                    onError(msg)
+                }
+            )
+        }
+    }
+
     fun approveOrRejectUser(
         uid: String,
         status: String,

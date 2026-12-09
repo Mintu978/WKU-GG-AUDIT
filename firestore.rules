@@ -771,11 +771,10 @@ service cloud.firestore {
       allow update: if isSignedIn() &&
         isValidId(userId) &&
         (
-          // Fast-path 1: Signed-in user changing their own portal password
+          // Fast-path 1: Signed-in user changing or clearing their own portal password
           (request.auth.uid == userId &&
             incoming().diff(existing()).affectedKeys().hasOnly(['portalPasswordHash', 'passwordUpdatedAt', 'updatedAt']) &&
             incoming().portalPasswordHash is string &&
-            incoming().portalPasswordHash.size() >= 1 &&
             incoming().portalPasswordHash.size() <= 256 &&
             isValidTimestamp(incoming().passwordUpdatedAt) &&
             isValidTimestamp(incoming().updatedAt)) ||
@@ -788,10 +787,9 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'department', 'batch', 'serviceDepartment', 'responsibility', 'phone', 'sex', 'idNumber', 'yenesehaAbat', 'portalPasswordHash', 'passwordUpdatedAt', 'updatedAt'])) ||
           // Single Owner-guarded block (evaluates isOwner() at most once to stay well under the expression limit)
           (isOwner() && (
-            // Fast-path 2: Owner resetting any user's portal password (immune to legacy profile field variations)
+            // Fast-path 2: Owner resetting or clearing any user's portal password (immune to legacy profile field variations)
             (incoming().diff(existing()).affectedKeys().hasOnly(['portalPasswordHash', 'passwordResetBy', 'passwordUpdatedAt', 'updatedAt']) &&
               incoming().portalPasswordHash is string &&
-              incoming().portalPasswordHash.size() >= 1 &&
               incoming().portalPasswordHash.size() <= 256 &&
               isValidOptionalString(incoming(), 'passwordResetBy', 128) &&
               isValidTimestamp(incoming().passwordUpdatedAt) &&

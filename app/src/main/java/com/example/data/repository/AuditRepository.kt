@@ -489,6 +489,53 @@ class AuditRepository(
         }
     }
 
+    suspend fun clearMyPortalPassword(): Result<Unit> {
+        val uid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("እባክዎ መጀመሪያ ይግቡ።"))
+        val path = "users/$uid"
+        return try {
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "portalPasswordHash" to "",
+                    "passwordUpdatedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(IllegalStateException(e.localizedMessage ?: "የይለፍ ቃል ማጽዳት አልተቻለም።"))
+        }
+    }
+
+    suspend fun ownerClearUserPassword(targetUid: String): Result<Unit> {
+        val ownerUid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("እባክዎ መጀመሪያ ይግቡ።"))
+        val cleanTargetUid = targetUid.trim()
+        if (cleanTargetUid.isBlank()) {
+            return Result.failure(IllegalArgumentException("የተጠቃሚው መለያ አልተገኘም።"))
+        }
+        val path = "users/$cleanTargetUid"
+        return try {
+            db.collection("users").document(cleanTargetUid).update(
+                mapOf(
+                    "portalPasswordHash" to "",
+                    "passwordResetBy" to ownerUid,
+                    "passwordUpdatedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(IllegalStateException("የይለፍ ቃል ማጽዳት አልተቻለም፦ ${e.localizedMessage ?: "የዳታቤዝ ስህተት"}"))
+        }
+    }
+
     suspend fun updateUserApproval(
         targetUid: String,
         newStatus: String,
