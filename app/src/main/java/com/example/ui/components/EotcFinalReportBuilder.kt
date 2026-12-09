@@ -216,7 +216,7 @@ object MkReportTextDefaults {
         "2. የክፍሉ ዕቅድ አፈጻጸም",
         "3. የ10ሩ ክፍላት ዕቅድና ኢንስፔክሽን",
         "4. የፋይናንስና በጀት ሪፖርት",
-        "5. አስተያየት፣ ፊርማና መዝጊያ"
+        "5. አስተያየት፣ ማረጋገጫና መዝጊያ"
     )
 
     val METHODOLOGY_ITEMS = listOf(
@@ -1252,7 +1252,7 @@ fun buildMkEotcFinalPdfSections(
         "የበጀት ዓመት፡ ${settings.fiscalYear} • የሪፖርት ጊዜ፡ $reportDateWindow",
         "የሰነድ ቁጥር፡ $docRefNo • ቃለ ጉባኤ ቁጥር፡ $minutesRef",
         "ያዘጋጀው፡ ${profile.displayName} ($roleAmharic)",
-        "የሪፖርቱ ይዘት፡ 1. መግቢያና አጠቃላይ የግቢ ጉባኤው የሥራ ግምገማ • 1.2 የክፍላት ዓመታዊ ዕቅድና በጀት ዝርዝር • 2. የኦዲት ክፍል ዕቅድ አፈጻጸም • 3. የጽ/ቤትና የ10ሩ ክፍላት ዕቅድ ተፈጻሚነት ከኢንስፔክሽን ፎርሞች፣ ኮርስ፣ ወርሃዊ ዕቅድ${if (hasTrainingData) "ና ስልጠና" else ""} ትንተና • 4. የፋይናንስ፣ በጀት፣ ንብረት${if (hasBreadData) "ና የጾም ዳቦ" else ""} ሪፖርት • 5. አስተያየት፣ ፊርማና መዝጊያ"
+        "የሪፖርቱ ይዘት፡ 1. መግቢያና አጠቃላይ የግቢ ጉባኤው የሥራ ግምገማ • 1.2 የክፍላት ዓመታዊ ዕቅድና በጀት ዝርዝር • 2. የኦዲት ክፍል ዕቅድ አፈጻጸም • 3. የጽ/ቤትና የ10ሩ ክፍላት ዕቅድ ተፈጻሚነት ከኢንስፔክሽን ፎርሞች፣ ኮርስ፣ ወርሃዊ ዕቅድ${if (hasTrainingData) "ና ስልጠና" else ""} ትንተና • 4. የፋይናንስ፣ በጀት፣ ንብረት${if (hasBreadData) "ና የጾም ዳቦ" else ""} ሪፖርት • 5. አስተያየት፣ ማረጋገጫና መዝጊያ"
     )
 
     val part1Intro = mutableListOf<String>()
@@ -1596,7 +1596,7 @@ fun buildMkEotcFinalPdfSections(
     part4Finance.add("   • ኢንቨስትመንት/ቁጠባ፡ ${MediaAndExportUtils.formatBirr(balanceSheet.investmentSavings)} • ተሰብሳቢ ሒሳብ፡ ${MediaAndExportUtils.formatBirr(balanceSheet.receivables)} • ቋሚ ንብረት ዋጋ፡ ${MediaAndExportUtils.formatBirr(balanceSheet.fixedAssetBookValue)}")
     part4Finance.add("   • ጠቅላላ ሀብት፡ ${MediaAndExportUtils.formatBirr(balanceSheet.totalAssets)}")
     part4Finance.add("   • ተከፋይ ዕዳ፡ ${MediaAndExportUtils.formatBirr(balanceSheet.payables)} • የዞረ ካፒታል፡ ${MediaAndExportUtils.formatBirr(balanceSheet.openingCapital)} • የተጣራ ካፒታል፡ ${MediaAndExportUtils.formatBirr(balanceSheet.netCapital(metrics.netFinanceBalance))} • አጠቃላይ ዕዳና ካፒታል፡ ${MediaAndExportUtils.formatBirr(balanceSheet.totalLiabilitiesAndCapital(metrics.netFinanceBalance))}")
-    part4Finance.add("   • ቋሚ ንብረት ቆጠራ፡ ${fixedAssets.size} መዛግብት ($totalAssetUnits ብዛት) • ርክክብ ፊርማ፡ $handoverSignedAssets • የዓመት መጨረሻ ርክክብ፡ $yearEndHandoverAssets")
+    part4Finance.add("   • ቋሚ ንብረት ቆጠራ፡ ${fixedAssets.size} መዛግብት ($totalAssetUnits ብዛት) • ርክክብ ማረጋገጫ፡ $handoverSignedAssets • የዓመት መጨረሻ ርክክብ፡ $yearEndHandoverAssets")
     part4Finance.add("   • የክፍላት ንብረት ቆጠራ፡ ${developmentAssets.size} መዛግብት • ግምታዊ ዋጋ ${MediaAndExportUtils.formatBirr(devAssetsValue)} • የተጎዱ/የጠፉ $damagedOrMissingDevAssets")
     part4Finance.add("$findingsNum መስተካከል ያለባቸው የፋይናንስ ጉዳዮች፡")
     part4Finance.add(
@@ -1611,10 +1611,10 @@ fun buildMkEotcFinalPdfSections(
     )
     part5SignOff.addAll(recommendations.lines().filter { it.isNotBlank() })
     part5SignOff.add("")
-    part5SignOff.add("የማረጋገጫ ፊርማዎች፡")
-    part5SignOff.add("• የኢንስፔክሽን ንዑስ ክፍል ተጠሪ፡ ${inspectionLeadName.ifBlank { "_______________________" }}   ፊርማ፡ ____________")
-    part5SignOff.add("• የፋይናንስ ኦዲት ንዑስ ክፍል ተጠሪ፡ ${financeLeadName.ifBlank { "_______________________" }}   ፊርማ፡ ____________")
-    part5SignOff.add("• ${settings.leaderTitle}፡ ${deptHeadName.ifBlank { settings.leaderNamePlaceholder }}   ፊርማ፡ ____________   ማኅተም፡ [    ]")
+    part5SignOff.add("ማረጋገጫ፡")
+    part5SignOff.add("• የኢንስፔክሽን ንዑስ ክፍል ተጠሪ፡ ${inspectionLeadName.ifBlank { "_______________________" }}")
+    part5SignOff.add("• የፋይናንስ ኦዲት ንዑስ ክፍል ተጠሪ፡ ${financeLeadName.ifBlank { "_______________________" }}")
+    part5SignOff.add("• ${settings.leaderTitle}፡ ${deptHeadName.ifBlank { settings.leaderNamePlaceholder }}")
     part5SignOff.add("")
     part5SignOff.add(MkReportTextDefaults.CLOSING_BLESSING)
 
@@ -1631,7 +1631,7 @@ fun buildMkEotcFinalPdfSections(
         "ክፍል ፪፡ የኦዲት አገልግሎት ክፍል ዕቅድ አፈጻጸም ሪፖርት" to part2Plan,
         "ክፍል ፫፡ የጽ/ቤትና የ10ሩ ክፍላት ዕቅድ ተፈጻሚነት፣ ወርሃዊ ድርጊት እና ኢንስፔክሽን ሪፖርት" to part3Depts,
         part4Title to part4Finance,
-        "ክፍል ፭፡ የኦዲት አስተያየት፣ ምክረ ሀሳቦች፣ ማረጋገጫ ፊርማና መዝጊያ" to part5SignOff
+        "ክፍል ፭፡ የኦዲት አስተያየት፣ ምክረ ሀሳቦች፣ ማረጋገጫና መዝጊያ" to part5SignOff
     )
 }
 

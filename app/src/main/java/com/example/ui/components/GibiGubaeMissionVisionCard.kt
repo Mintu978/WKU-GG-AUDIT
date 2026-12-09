@@ -3,7 +3,9 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -21,13 +23,16 @@ import com.example.ui.theme.ComplianceEmerald
 import com.example.ui.theme.HeritageGold
 
 /**
- * Read-only Dashboard card visible to ALL users (Owner, Admin, Auditor, Sira Asfetsami, Maekel, Visitor).
- * Displays the Gibi Gubae Purpose, Vision, Mission, and Plan (የግቢ ጉባኤው ዓላማ፣ ራዕይ እና ዕቅድ).
+ * Dashboard card visible to ALL users (Owner, Admin, Auditor, Sira Asfetsami, Maekel, Visitor).
+ * Displays the Gibi Gubae Purpose, Vision, Mission, and Plan (የግቢ ጉባኤው ዓላማ፣ ራዕይ እና ተልዕኮ).
+ * Editable exclusively by the Owner (ባለቤት).
  */
 @Composable
 fun GibiGubaeMissionVisionCard(
     annualDocuments: List<DepartmentAnnualDocument>,
     settings: SystemSettings = SystemSettings(),
+    isOwner: Boolean = false,
+    onSaveMissionVisionPlan: ((vision: String, mission: String, objectives: String, plan: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val planDocs = remember(annualDocuments) {
@@ -48,6 +53,7 @@ fun GibiGubaeMissionVisionCard(
     var showFullEotcCharter by remember(planDocs.isNotEmpty(), ownerPlanText.isNotBlank()) {
         mutableStateOf(planDocs.isEmpty() && ownerPlanText.isBlank())
     }
+    var showEditDialog by remember { mutableStateOf(false) }
 
     PortalCard(
         accentColor = AuditSapphire,
@@ -66,7 +72,7 @@ fun GibiGubaeMissionVisionCard(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "የግቢ ጉባኤው ዓላማ፣ ራዕይ እና ዕቅድ",
+                    text = "የግቢ ጉባኤው ዓላማ፣ ራዕይ እና ተልዕኮ",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = AuditSapphire
@@ -76,6 +82,20 @@ fun GibiGubaeMissionVisionCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            if (isOwner && onSaveMissionVisionPlan != null) {
+                FilledTonalIconButton(
+                    onClick = { showEditDialog = true },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("edit_mission_vision_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = "ዓላማ፣ ራዕይ እና ተልዕኮ አስተካክል",
+                        tint = AuditSapphire
+                    )
+                }
             }
         }
 
@@ -219,6 +239,118 @@ fun GibiGubaeMissionVisionCard(
             }
         }
     }
+
+    if (showEditDialog && isOwner && onSaveMissionVisionPlan != null) {
+        EditMissionVisionDialog(
+            initialVision = effectiveVision,
+            initialMission = effectiveMission,
+            initialObjectives = effectiveObjectives.joinToString("\n"),
+            initialPlan = ownerPlanText,
+            onDismiss = { showEditDialog = false },
+            onSave = { v, m, obj, p ->
+                onSaveMissionVisionPlan(v, m, obj, p)
+                showEditDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun EditMissionVisionDialog(
+    initialVision: String,
+    initialMission: String,
+    initialObjectives: String,
+    initialPlan: String,
+    onDismiss: () -> Unit,
+    onSave: (vision: String, mission: String, objectives: String, plan: String) -> Unit
+) {
+    var vision by remember { mutableStateOf(initialVision) }
+    var mission by remember { mutableStateOf(initialMission) }
+    var objectives by remember { mutableStateOf(initialObjectives) }
+    var plan by remember { mutableStateOf(initialPlan) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.EditNote,
+                contentDescription = null,
+                tint = AuditSapphire
+            )
+        },
+        title = {
+            Text(
+                text = "የግቢ ጉባኤው ዓላማ፣ ራዕይ እና ተልዕኮ ማስተካከያ",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                OutlinedTextField(
+                    value = vision,
+                    onValueChange = { vision = it },
+                    label = { Text("ራዕይ") },
+                    minLines = 2,
+                    maxLines = 5,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_vision_input")
+                )
+                OutlinedTextField(
+                    value = mission,
+                    onValueChange = { mission = it },
+                    label = { Text("ተልዕኮ") },
+                    minLines = 2,
+                    maxLines = 5,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_mission_input")
+                )
+                OutlinedTextField(
+                    value = objectives,
+                    onValueChange = { objectives = it },
+                    label = { Text("ዋና ዋና ዓላማዎች (በየመስመሩ አንድ ዓላማ)") },
+                    minLines = 3,
+                    maxLines = 8,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_objectives_input")
+                )
+                OutlinedTextField(
+                    value = plan,
+                    onValueChange = { plan = it },
+                    label = { Text("የግቢ ጉባኤው ዕቅድ (አማራጭ)") },
+                    minLines = 2,
+                    maxLines = 6,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_plan_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(vision.trim(), mission.trim(), objectives.trim(), plan.trim()) },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("save_mission_vision_button")
+            ) {
+                Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("አስቀምጥ")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("ይቅር") }
+        }
+    )
 }
 
 

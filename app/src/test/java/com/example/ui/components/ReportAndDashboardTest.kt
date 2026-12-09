@@ -272,8 +272,44 @@ class ReportAndDashboardTest {
 
     @Test
     fun `unified daily bread and monthly weekly bread form titles are configured`() {
-        assertTrue(OFFICIAL_BREAD_DAILY_UNIFIED_TITLE.contains("ነጋዴ ዱቤ"))
+        assertTrue(OFFICIAL_BREAD_DAILY_UNIFIED_TITLE.contains("የዕለታዊ ዳቦ ሪፖርትና የነጋዴዎች"))
+        assertTrue(OFFICIAL_BREAD_DAILY_UNIFIED_TITLE.contains("መከታተያ ሰነድ"))
         assertTrue(OFFICIAL_BREAD_WEEKLY_TITLE.contains("ወርሃዊ"))
+    }
+
+    @Test
+    fun `merchant bread price parsing and BreadTierCodec roundtrip without signature`() {
+        val logByPriceGrade = com.example.data.model.BreadMerchantLog(
+            id = "m1",
+            merchantName = "ነጋዴ ፩",
+            grade = formatMerchantPriceStorage(12.0),
+            breadCount = 20L,
+            breadBirr = 240.0
+        )
+        assertEquals(12.0, parseMerchantBreadPriceBirr(logByPriceGrade), 0.01)
+
+        val logInferredFromTotals = com.example.data.model.BreadMerchantLog(
+            id = "m2",
+            merchantName = "ነጋዴ ፪",
+            grade = "ደረጃ 1",
+            breadCount = 10L,
+            breadBirr = 150.0
+        )
+        assertEquals(15.0, parseMerchantBreadPriceBirr(logInferredFromTotals), 0.01)
+
+        val encoded = BreadTierCodec.encode(
+            listOf(
+                BreadTierRowData(priceBirr = 9.0, count = 10L, bankDeposited = 90.0),
+                BreadTierRowData(priceBirr = 12.0, count = 20L, unpaidCreditToday = 100.0, yesterdayCreditCollected = 40.0)
+            )
+        )
+        assertFalse(encoded.contains(";SIG="))
+        val decoded = BreadTierCodec.decode(encoded)
+        assertEquals(30L, decoded.totalCount)
+        assertEquals(330.0, decoded.totalValuedBirr, 0.01)
+        assertEquals(90.0, decoded.totalBankDeposited, 0.01)
+        assertEquals(100.0, decoded.totalUnpaidCredit, 0.01)
+        assertEquals(40.0, decoded.totalYesterdayCredit, 0.01)
     }
 
     @Test
@@ -396,13 +432,19 @@ class ReportAndDashboardTest {
         val settings = SystemSettings(monthlyPlanWindowEnabled = true, monthlyPlanOpenDay = 1L, monthlyPlanDeadlineDay = 10L)
         val today = com.example.utils.EthiopianDate(2019, 3, 9, java.util.Calendar.MONDAY)
         val officialDepts = com.example.data.model.SeedData.officialDepartments()
+        val unpaidMerchant = com.example.data.model.BreadMerchantLog(
+            id = "m1",
+            merchantName = "ነጋዴ 1",
+            unpaidCreditToday = 250.0,
+            settled = false
+        )
         assertTrue(
             com.example.utils.DeadlineReminderManager.evaluateActiveReminders(
                 settings = settings,
                 departments = officialDepts,
                 monthlyPlans = emptyList(),
                 financeLedger = emptyList(),
-                breadMerchantLogs = emptyList(),
+                breadMerchantLogs = listOf(unpaidMerchant),
                 currentUserRole = UserRoles.AUDITOR,
                 today = today
             ).isEmpty()
@@ -413,7 +455,7 @@ class ReportAndDashboardTest {
                 departments = officialDepts,
                 monthlyPlans = emptyList(),
                 financeLedger = emptyList(),
-                breadMerchantLogs = emptyList(),
+                breadMerchantLogs = listOf(unpaidMerchant),
                 currentUserRole = UserRoles.SIRA_ASFETSAMI,
                 today = today
             ).isEmpty()
@@ -424,7 +466,7 @@ class ReportAndDashboardTest {
                 departments = officialDepts,
                 monthlyPlans = emptyList(),
                 financeLedger = emptyList(),
-                breadMerchantLogs = emptyList(),
+                breadMerchantLogs = listOf(unpaidMerchant),
                 currentUserRole = UserRoles.OWNER,
                 today = today
             ).isEmpty()

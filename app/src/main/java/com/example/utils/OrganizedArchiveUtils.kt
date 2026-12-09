@@ -365,7 +365,7 @@ object OrganizedArchiveUtils {
                     key = "fixed_assets",
                     titleAmharic = "ቋሚ ንብረት ቆጠራ",
                     sheetName = "ቋሚ_ንብረት",
-                    headers = listOf("ኮድ", "የንብረት ስም", "ምድብ", "ብዛት", "ሁኔታ", "ክፍል", "ርክክብ ፊርማ", "የቆጠራ ቀን", "ማስታወሻ"),
+                    headers = listOf("ኮድ", "የንብረት ስም", "ምድብ", "ብዛት", "ሁኔታ", "ክፍል", "ርክክብ ማረጋገጫ", "የቆጠራ ቀን", "ማስታወሻ"),
                     rows = fixedAssets.map { a ->
                         OrganizedRecordRow(
                             title = "${a.assetCode} — ${a.assetName}",

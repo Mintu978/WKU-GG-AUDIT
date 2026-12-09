@@ -171,20 +171,15 @@ fun BudgetTrackingScreen(
                         Text("ጽሕፈት ቤት (የበላይ አስተዳዳሪ — 3 አባላት)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         Text("ሰብሳቢ • ምክትል ሰብሳቢ • ጸሐፊ", style = MaterialTheme.typography.labelSmall, color = HeritageGold)
                     }
-                    Text(
-                        "${String.format(Locale.US, "%.0f", secUtilPct)}%",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (secUtilPct > 100.0) AlertCrimson else HeritageGold
+                    val secRemaining = secretariatOffice.allocatedBudget - secretariatOffice.spentBudget
+                    val secOver = secretariatOffice.allocatedBudget > 0.0 && secRemaining < 0.0
+                    StatusPill(
+                        text = if (secOver) "ከበጀት በላይ" else "ቀሪ: ${MediaAndExportUtils.formatBirr(secRemaining.coerceAtLeast(0.0))}",
+                        containerColor = (if (secOver) AlertCrimson else ComplianceEmerald).copy(alpha = 0.16f),
+                        contentColor = if (secOver) AlertCrimson else ComplianceEmerald
                     )
                 }
-                Spacer(modifier = Modifier.height(4.dp))
-                LinearProgressIndicator(
-                    progress = { (secUtilPct / 100.0).toFloat().coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(7.dp),
-                    color = if (secUtilPct > 100.0) AlertCrimson else HeritageGold,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant
-                )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                     Text("ድልድል: ${MediaAndExportUtils.formatBirr(secretariatOffice.allocatedBudget)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("ወጪ: ${MediaAndExportUtils.formatBirr(secretariatOffice.spentBudget)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -254,20 +249,15 @@ fun BudgetTrackingScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(dept.amharicName, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                    Text(
-                        "${String.format(Locale.US, "%.0f", utilPct)}%",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (utilPct > 100.0) AlertCrimson else HeritageGold
+                    val remaining = dept.allocatedBudget - dept.spentBudget
+                    val isOver = dept.allocatedBudget > 0.0 && remaining < 0.0
+                    StatusPill(
+                        text = if (isOver) "ከበጀት በላይ" else "ቀሪ: ${MediaAndExportUtils.formatBirr(remaining.coerceAtLeast(0.0))}",
+                        containerColor = (if (isOver) AlertCrimson else ComplianceEmerald).copy(alpha = 0.16f),
+                        contentColor = if (isOver) AlertCrimson else ComplianceEmerald
                     )
                 }
-                Spacer(modifier = Modifier.height(4.dp))
-                LinearProgressIndicator(
-                    progress = { (utilPct / 100.0).toFloat().coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(7.dp),
-                    color = if (utilPct > 100.0) AlertCrimson else ComplianceEmerald,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant
-                )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()

@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -46,11 +48,7 @@ import com.example.utils.MediaAndExportUtils
 private data class WeeklyMergedDayRow(
     val weekNumber: Long,
     val reportDate: String,
-    val dailyReport: BreadDailyReport?,
-    val merchantLogsForDate: List<BreadMerchantLog>,
-    val merchantSoldQty: Long,
-    val merchantSoldBirr: Double,
-    val merchantUnpaidDube: Double
+    val dailyReport: BreadDailyReport?
 )
 
 private val WEEK_NUMBER_REGEX = Regex("([1-9][0-9]?)\\s*ኛ")
@@ -61,7 +59,8 @@ private fun inferWeekForMerchantOnlyDate(
     merchantSheets: List<BreadMerchantSheet>
 ): Long {
     val matchingSheet = merchantSheets.firstOrNull {
-        it.dateOne.trim() == dateKey || it.dateTwo.trim() == dateKey
+        !it.sheetTitle.startsWith(WEEKLY_META_SHEET_PREFIX) &&
+            (it.dateOne.trim() == dateKey || it.dateTwo.trim() == dateKey)
     }
     if (matchingSheet != null) {
         val fromTitle = WEEK_NUMBER_REGEX.find(matchingSheet.sheetTitle)?.groupValues?.getOrNull(1)?.toLongOrNull()
@@ -71,15 +70,18 @@ private fun inferWeekForMerchantOnlyDate(
 }
 
 /**
- * Official Form 2: በጾም ወቅት የሚወጡ ዳቦዎች መከታተያና ሪፖርት ማቅረቢያ ቅጽ።
- * Automatically fetches & merges weekly transactions from BOTH:
- * 1) ዕለታዊ ቅጽ (`dailyReports`)
- * 2) የነጋዴ ዱቤ ቅጽ (`merchantLogs` & `merchantSheets`)
- * Every row (whether from Daily, Merchant Dube, or empty) and every summary cell is editable.
+ * Official Monthly / Weekly Form: በወር ውስጥ በጾም ወቅት የሚወጡ ዳቦዎች መከታተያና ወርሃዊ/ሳምንታዊ ሪፖርት
+ * - 6-column weekly table (ተ.ቁ | ቀን | የወጣ ዳቦ ብዛት | ለነዳያን የተሰጠ ዳቦ | የተሸጠ ዳቦ | የተሸጠ ዳቦ በብር)
+ * - Allows adding extra weeks (`+ ሳምንት ጨምር`) persisted to Firestore
+ * - Bottom analysis table (`የወሩ ጠቅላላ ድምር ትንታኔ ማስቀመጫ ሰንጠረዥ`):
+ *   - Keeps የወጣ ዳቦ ድምር, የተሸጠ ዳቦ ድምር, ለነደያን የተሰጠ ዳቦ ድምር
+ *   - Removes የብር ድምር
+ *   - Adds 6 manually fillable & persisted fields for Student, Individual, and Merchant bread counts & Birr totals
  */
 @Composable
 fun BreadWeeklySummaryFormTab(
     settings: SystemSettings,
+    currentUserName: String = "",
     canFillAndEdit: Boolean,
     isOwner: Boolean,
     dailyReports: List<BreadDailyReport>,
@@ -89,7 +91,8 @@ fun BreadWeeklySummaryFormTab(
     onUpdateDailyReport: (reportId: String, report: BreadDailyReport) -> Unit,
     onDeleteDailyReport: (reportId: String) -> Unit,
     onAddMerchantLog: (BreadMerchantLog) -> Unit = {},
-    onUpdateMerchantLog: (logId: String, log: BreadMerchantLog) -> Unit = { _, _ -> }
+    onUpdateMerchantLog: (logId: String, log: BreadMerchantLog) -> Unit = { _, _ -> },
+    onSaveMerchantSheet: (BreadMerchantSheet, (String) -> Unit) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
 
@@ -110,50 +113,36 @@ fun BreadWeeklySummaryFormTab(
         else merchantLogs.filter { it.reportDate.trim() in filteredDatesSet }
     }
 
-    // Merge BOTH dailyReports AND merchantLogs into unified weekly rows so no transaction is missed
     val mergedRows = remember(filteredDailyReports, filteredMerchantLogs, merchantSheets) {
         val rows = mutableListOf<WeeklyMergedDayRow>()
-        val consumedMerchantIds = mutableSetOf<String>()
+        val consumedDates = mutableSetOf<String>()
 
         filteredDailyReports.sortedWith(compareBy({ it.weekNumber }, { it.reportDate })).forEach { report ->
             val dateKey = report.reportDate.trim()
-            val matched = filteredMerchantLogs.filter { log ->
-                (log.dailyReportId.isNotBlank() && log.dailyReportId == report.id) ||
-                    (dateKey.isNotBlank() && log.reportDate.trim() == dateKey)
-            }
-            consumedMerchantIds.addAll(matched.map { it.id })
+            if (dateKey.isNotBlank()) consumedDates.add(dateKey)
             rows.add(
                 WeeklyMergedDayRow(
                     weekNumber = report.weekNumber.coerceIn(1L, 20L),
                     reportDate = report.reportDate,
-                    dailyReport = report,
-                    merchantLogsForDate = matched,
-                    merchantSoldQty = matched.sumOf { it.breadCount },
-                    merchantSoldBirr = matched.sumOf { it.breadBirr },
-                    merchantUnpaidDube = matched.filter { !it.settled && it.unpaidCreditToday > 0.0 }
-                        .sumOf { it.unpaidCreditToday }
+                    dailyReport = report
                 )
             )
         }
 
-        // Also include dates recorded ONLY in የነጋዴ ዱቤ ቅጽ (without a daily report yet!)
-        val orphanMerchantByDate = filteredMerchantLogs
-            .filter { it.id !in consumedMerchantIds && it.reportDate.isNotBlank() }
-            .groupBy { it.reportDate.trim() }
-            .toSortedMap()
+        // Include dates recorded only in merchant logs so every active day is still tracked under its week
+        val orphanMerchantDates = filteredMerchantLogs
+            .map { it.reportDate.trim() }
+            .filter { it.isNotBlank() && it !in consumedDates }
+            .distinct()
+            .sorted()
 
-        orphanMerchantByDate.entries.forEachIndexed { idx, (dateKey, logs) ->
+        orphanMerchantDates.forEachIndexed { idx, dateKey ->
             val weekNum = inferWeekForMerchantOnlyDate(dateKey, idx, merchantSheets)
             rows.add(
                 WeeklyMergedDayRow(
                     weekNumber = weekNum,
                     reportDate = dateKey,
-                    dailyReport = null,
-                    merchantLogsForDate = logs,
-                    merchantSoldQty = logs.sumOf { it.breadCount },
-                    merchantSoldBirr = logs.sumOf { it.breadBirr },
-                    merchantUnpaidDube = logs.filter { !it.settled && it.unpaidCreditToday > 0.0 }
-                        .sumOf { it.unpaidCreditToday }
+                    dailyReport = null
                 )
             )
         }
@@ -164,34 +153,99 @@ fun BreadWeeklySummaryFormTab(
     val byWeek = remember(mergedRows) {
         mergedRows.groupBy { it.weekNumber }.toSortedMap()
     }
-    val maxWeek = maxOf(4L, byWeek.keys.maxOrNull() ?: 4L)
+
+    // Persistent Weekly/Monthly metadata & manual summary fields stored safely in BreadMerchantSheet
+    val metaTitleKey = "$WEEKLY_META_SHEET_PREFIX$selectedMonth"
+    val metaSheet = remember(merchantSheets, metaTitleKey) {
+        merchantSheets.firstOrNull { it.sheetTitle == metaTitleKey }
+    }
+    var localMetaSheetId by remember(selectedMonth, metaSheet?.id) {
+        mutableStateOf(metaSheet?.id.orEmpty())
+    }
+    var addedMaxWeek by remember(selectedMonth, metaSheet?.id, metaSheet?.dateOne) {
+        mutableStateOf(metaSheet?.dateOne?.toLongOrNull()?.coerceIn(4L, 20L) ?: 4L)
+    }
+
+    val dataMaxWeek = byWeek.keys.maxOrNull() ?: 4L
+    val maxWeek = maxOf(4L, dataMaxWeek, addedMaxWeek).coerceAtMost(20L)
     val weeksToDisplay = (1L..maxWeek).toList()
 
     val autoTotalIssued = filteredDailyReports.sumOf { it.totalIssued }
     val autoTotalSold = filteredDailyReports.sumOf { it.soldCount }
     val autoTotalNeedy = filteredDailyReports.sumOf { it.givenToNeedy }
-    val autoTotalBirr = filteredDailyReports.sumOf { it.totalRevenueBirr }
-    val autoTotalMerchantQty = filteredMerchantLogs.sumOf { it.breadCount }
-    val autoTotalMerchantBirr = filteredMerchantLogs.sumOf { it.breadBirr }
     val totalBank = filteredDailyReports.sumOf { it.bankDepositedBirr }
     val totalUnpaidDube = filteredMerchantLogs.filter { !it.settled && it.unpaidCreditToday > 0.0 }.sumOf { it.unpaidCreditToday }
 
-    // Direct editable overrides for the bottom summary analysis rows
-    var issuedSummaryOverride by remember(filteredDailyReports.size, autoTotalIssued, selectedMonth) { mutableStateOf<String?>(null) }
-    var soldSummaryOverride by remember(filteredDailyReports.size, autoTotalSold, selectedMonth) { mutableStateOf<String?>(null) }
-    var needySummaryOverride by remember(filteredDailyReports.size, autoTotalNeedy, selectedMonth) { mutableStateOf<String?>(null) }
-    var birrSummaryOverride by remember(filteredDailyReports.size, autoTotalBirr, selectedMonth) { mutableStateOf<String?>(null) }
-    var merchantQtySummaryOverride by remember(filteredMerchantLogs.size, autoTotalMerchantQty, selectedMonth) { mutableStateOf<String?>(null) }
-    var merchantBirrSummaryOverride by remember(filteredMerchantLogs.size, autoTotalMerchantBirr, selectedMonth) { mutableStateOf<String?>(null) }
+    val savedNeedyFromNotes = remember(metaSheet?.notes) {
+        metaSheet?.notes?.substringAfter("needy=", "")?.takeIf { it.isNotBlank() }
+    }
+
+    // Editable overrides for auto-summed top 3 summary rows
+    var issuedSummaryOverride by remember(filteredDailyReports.size, autoTotalIssued, selectedMonth, metaSheet?.id, metaSheet?.d2RemainingBirr) {
+        mutableStateOf(metaSheet?.d2RemainingBirr?.takeIf { it.isNotBlank() })
+    }
+    var soldSummaryOverride by remember(filteredDailyReports.size, autoTotalSold, selectedMonth, metaSheet?.id, metaSheet?.d2NetIncomeBirr) {
+        mutableStateOf(metaSheet?.d2NetIncomeBirr?.takeIf { it.isNotBlank() })
+    }
+    var needySummaryOverride by remember(filteredDailyReports.size, autoTotalNeedy, selectedMonth, metaSheet?.id, savedNeedyFromNotes) {
+        mutableStateOf(savedNeedyFromNotes)
+    }
+
+    // 6 Manual fields requested for የወሩ ጠቅላላ ድምር ትንታኔ ማስቀመጫ ሰንጠረዥ
+    var studentQtyText by remember(selectedMonth, metaSheet?.id, metaSheet?.d1SoldBread) {
+        mutableStateOf(metaSheet?.d1SoldBread.orEmpty())
+    }
+    var studentBirrText by remember(selectedMonth, metaSheet?.id, metaSheet?.d1SoldBirr) {
+        mutableStateOf(metaSheet?.d1SoldBirr.orEmpty())
+    }
+    var individualQtyText by remember(selectedMonth, metaSheet?.id, metaSheet?.d2SoldBread) {
+        mutableStateOf(metaSheet?.d2SoldBread.orEmpty())
+    }
+    var individualBirrText by remember(selectedMonth, metaSheet?.id, metaSheet?.d2SoldBirr) {
+        mutableStateOf(metaSheet?.d2SoldBirr.orEmpty())
+    }
+    var merchantQtyManualText by remember(selectedMonth, metaSheet?.id, metaSheet?.d1RemainingBirr) {
+        mutableStateOf(metaSheet?.d1RemainingBirr.orEmpty())
+    }
+    var merchantBirrManualText by remember(selectedMonth, metaSheet?.id, metaSheet?.d1NetIncomeBirr) {
+        mutableStateOf(metaSheet?.d1NetIncomeBirr.orEmpty())
+    }
+
+    fun persistMonthlyMeta(targetMaxWeek: Long = maxWeek, showToast: Boolean = false) {
+        val sheetPayload = BreadMerchantSheet(
+            id = localMetaSheetId.ifBlank { metaSheet?.id.orEmpty() },
+            sheetTitle = metaTitleKey,
+            dateOne = targetMaxWeek.coerceIn(4L, 20L).toString(),
+            dateTwo = selectedMonth.take(40),
+            d1SoldBread = studentQtyText.trim().take(40),
+            d1SoldBirr = studentBirrText.trim().take(40),
+            d2SoldBread = individualQtyText.trim().take(40),
+            d2SoldBirr = individualBirrText.trim().take(40),
+            d1RemainingBirr = merchantQtyManualText.trim().take(40),
+            d1NetIncomeBirr = merchantBirrManualText.trim().take(40),
+            d2RemainingBirr = issuedSummaryOverride.orEmpty().trim().take(40),
+            d2NetIncomeBirr = soldSummaryOverride.orEmpty().trim().take(40),
+            notes = needySummaryOverride.orEmpty().trim().let { if (it.isNotEmpty()) "needy=$it" else "" },
+            savedByName = currentUserName.ifBlank { "ኦዲተር" }
+        )
+        onSaveMerchantSheet(sheetPayload) { savedId ->
+            localMetaSheetId = savedId
+            if (showToast) {
+                Toast.makeText(context, "የወሩ ትንታኔና ሳምንታት ተቀምጠዋል", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     val totalIssued = issuedSummaryOverride?.toLongOrNull() ?: autoTotalIssued
     val totalSold = soldSummaryOverride?.toLongOrNull() ?: autoTotalSold
     val totalNeedy = needySummaryOverride?.toLongOrNull() ?: autoTotalNeedy
-    val totalBirr = birrSummaryOverride?.toDoubleOrNull() ?: autoTotalBirr
-    val totalMerchantQty = merchantQtySummaryOverride?.toLongOrNull() ?: autoTotalMerchantQty
-    val totalMerchantBirr = merchantBirrSummaryOverride?.toDoubleOrNull() ?: autoTotalMerchantBirr
+    val studentQtyVal = studentQtyText.toLongOrNull() ?: 0L
+    val studentBirrVal = studentBirrText.toDoubleOrNull() ?: 0.0
+    val individualQtyVal = individualQtyText.toLongOrNull() ?: 0L
+    val individualBirrVal = individualBirrText.toDoubleOrNull() ?: 0.0
+    val merchantQtyVal = merchantQtyManualText.toLongOrNull() ?: 0L
+    val merchantBirrVal = merchantBirrManualText.toDoubleOrNull() ?: 0.0
 
-    // Tap-to-fill / tap-to-edit dialog state for weekly table rows (supports both daily + merchant data)
     var showWeeklyEntryDialog by remember { mutableStateOf(false) }
     var editingRow by remember { mutableStateOf<WeeklyMergedDayRow?>(null) }
     var dialogPresetWeek by remember { mutableStateOf(1L) }
@@ -208,7 +262,6 @@ fun BreadWeeklySummaryFormTab(
                 showInvocation = true,
                 documentTitle = OFFICIAL_BREAD_WEEKLY_TITLE
             ) {
-                // Live Auto-Fetch Sync Indicator
                 Surface(
                     color = AuditSapphire.copy(alpha = 0.1f),
                     shape = RoundedCornerShape(10.dp),
@@ -226,7 +279,7 @@ fun BreadWeeklySummaryFormTab(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "ከዕለታዊ እና ከነጋዴ ዱቤ ቅጽ (${filteredDailyReports.size} ቀናት) በራስ-ሰር የተጠቃለለ — ማንኛውንም ረድፍ ነክተው ማስተካከል ይችላሉ",
+                            text = "ከዕለታዊ ቅጽ (${filteredDailyReports.size} ቀናት) የተጠቃለለ — ማንኛውንም ረድፍ ነክተው ማስተካከልና ሳምንት መጨመር ይችላሉ",
                             style = MaterialTheme.typography.labelSmall,
                             color = AuditSapphire
                         )
@@ -259,24 +312,43 @@ fun BreadWeeklySummaryFormTab(
 
                 if (canFillAndEdit) {
                     Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
                     ) {
                         Text(
-                            text = "ጠቅላላ ሳምንታዊ መዝገቦች: ${mergedRows.size} ቀናት",
+                            text = "ሳምንታት: $maxWeek (${mergedRows.size} ቀናት)",
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f)
+                            fontWeight = FontWeight.SemiBold
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                if (maxWeek < 20L) {
+                                    val nextMax = (maxWeek + 1L).coerceAtMost(20L)
+                                    addedMaxWeek = nextMax
+                                    persistMonthlyMeta(targetMaxWeek = nextMax, showToast = false)
+                                }
+                            },
+                            enabled = maxWeek < 20L,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("weekly_add_week_btn")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("ሳምንት ጨምር")
+                        }
                         FilledTonalButton(
                             onClick = {
                                 editingRow = null
-                                dialogPresetWeek = 1L
+                                dialogPresetWeek = maxWeek
                                 showWeeklyEntryDialog = true
                             },
-                            modifier = Modifier.testTag("weekly_add_entry_btn")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("weekly_add_entry_btn")
                         ) {
                             Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
@@ -285,15 +357,13 @@ fun BreadWeeklySummaryFormTab(
                     }
                 }
 
-                // 8-Column Weekly Table (Weeks 1..4+ with Daily & Merchant Sales merged)
+                // 6-Column Weekly Table (Removed merchant qty & merchant Birr columns per request)
                 val colWeek = 78.dp
-                val colDate = 96.dp
-                val colIssued = 88.dp
-                val colNeedy = 92.dp
-                val colSold = 82.dp
-                val colBirr = 98.dp
-                val colMerchantQty = 94.dp
-                val colMerchantBirr = 104.dp
+                val colDate = 100.dp
+                val colIssued = 94.dp
+                val colNeedy = 98.dp
+                val colSold = 90.dp
+                val colBirr = 104.dp
                 val rowHeight = 40.dp
 
                 Column(
@@ -309,8 +379,6 @@ fun BreadWeeklySummaryFormTab(
                         PaperTableHeaderCell("ለነዳያን የተሰጠ ዳቦ", colNeedy, height = 54.dp)
                         PaperTableHeaderCell("የተሸጠ ዳቦ", colSold, height = 54.dp)
                         PaperTableHeaderCell("የተሸጠ ዳቦ በብር", colBirr, height = 54.dp)
-                        PaperTableHeaderCell("ለነጋዴ የተሸጠ ብዛት", colMerchantQty, height = 54.dp)
-                        PaperTableHeaderCell("ለነጋዴ የተሸጠ ዳቦ በብር", colMerchantBirr, height = 54.dp)
                     }
 
                     weeksToDisplay.forEach { weekNum ->
@@ -344,8 +412,6 @@ fun BreadWeeklySummaryFormTab(
                                 for (idx in 0 until slots) {
                                     val row = weekEntries.getOrNull(idx)
                                     val entry = row?.dailyReport
-                                    val merchQty = row?.merchantSoldQty ?: 0L
-                                    val merchBirr = row?.merchantSoldBirr ?: 0.0
                                     val canTapRow = canFillAndEdit && (entry == null || !entry.handoverConfirmed || isOwner)
                                     Row(
                                         modifier = if (canTapRow) {
@@ -369,19 +435,6 @@ fun BreadWeeklySummaryFormTab(
                                             bold = entry != null,
                                             textColor = if (entry != null) ComplianceEmerald else MaterialTheme.colorScheme.onSurface
                                         )
-                                        PaperTableDataCell(
-                                            text = if (merchQty > 0L) formatTableCount(merchQty) else "",
-                                            width = colMerchantQty,
-                                            height = rowHeight,
-                                            bold = merchQty > 0L
-                                        )
-                                        PaperTableDataCell(
-                                            text = if (merchBirr > 0.0) formatTableNumber(merchBirr) else "",
-                                            width = colMerchantBirr,
-                                            height = rowHeight,
-                                            bold = merchBirr > 0.0,
-                                            textColor = if (merchBirr > 0.0) ComplianceEmerald else MaterialTheme.colorScheme.onSurface
-                                        )
                                     }
                                 }
                             }
@@ -391,7 +444,7 @@ fun BreadWeeklySummaryFormTab(
 
                 Spacer(modifier = Modifier.height(6.dp))
 
-                // EXACT BOTTOM SUMMARY TABLE: የወሩ ጠቅላላ ድምር ትንታኔ ማስቀመጫ ሰንጠረዥ
+                // BOTTOM SUMMARY TABLE: የወሩ ጠቅላላ ድምር ትንታኔ ማስቀመጫ ሰንጠረዥ
                 Text(
                     text = if (selectedMonth == "ሁሉም") {
                         "የወሩ ጠቅላላ ድምር ትንታኔ ማስቀመጫ ሰንጠረዥ"
@@ -408,9 +461,6 @@ fun BreadWeeklySummaryFormTab(
                 val issuedSummaryText = issuedSummaryOverride ?: if (autoTotalIssued > 0L) autoTotalIssued.toString() else ""
                 val soldSummaryText = soldSummaryOverride ?: if (autoTotalSold > 0L) autoTotalSold.toString() else ""
                 val needySummaryText = needySummaryOverride ?: if (autoTotalNeedy > 0L) autoTotalNeedy.toString() else ""
-                val birrSummaryText = birrSummaryOverride ?: if (autoTotalBirr > 0.0) formatPriceNumber(autoTotalBirr) else ""
-                val merchantQtySummaryText = merchantQtySummaryOverride ?: if (autoTotalMerchantQty > 0L) autoTotalMerchantQty.toString() else ""
-                val merchantBirrSummaryText = merchantBirrSummaryOverride ?: if (autoTotalMerchantBirr > 0.0) formatPriceNumber(autoTotalMerchantBirr) else ""
 
                 Column(
                     modifier = Modifier
@@ -444,37 +494,81 @@ fun BreadWeeklySummaryFormTab(
                         backgroundColor = summaryBg,
                         tag = "weekly_summary_needy"
                     )
+                    // 6 Manual Fields: Student, Individual, Merchant (Qty & Birr) — Removed የብር ድምር
                     EditableSummaryAnalysisRow(
-                        label = "የብር ድምር",
-                        value = birrSummaryText,
-                        onValueChange = { birrSummaryOverride = it.ifEmpty { null } },
+                        label = "ለተማሪ የተሸጠ ብዛት ድምር",
+                        value = studentQtyText,
+                        onValueChange = { studentQtyText = it },
+                        decimal = false,
+                        enabled = canFillAndEdit,
+                        backgroundColor = MaterialTheme.colorScheme.surface,
+                        tag = "weekly_summary_student_qty"
+                    )
+                    EditableSummaryAnalysisRow(
+                        label = "ለተማሪ የተሸጠ ዳቦ በብር ድምር",
+                        value = studentBirrText,
+                        onValueChange = { studentBirrText = it },
                         decimal = true,
                         suffix = "ብር",
                         enabled = canFillAndEdit,
-                        backgroundColor = MaterialTheme.colorScheme.surface,
+                        backgroundColor = summaryBg,
                         valueColor = ComplianceEmerald,
-                        tag = "weekly_summary_birr"
+                        tag = "weekly_summary_student_birr"
+                    )
+                    EditableSummaryAnalysisRow(
+                        label = "ለግለሰብ የተሸጠ ብዛት ድምር",
+                        value = individualQtyText,
+                        onValueChange = { individualQtyText = it },
+                        decimal = false,
+                        enabled = canFillAndEdit,
+                        backgroundColor = MaterialTheme.colorScheme.surface,
+                        tag = "weekly_summary_individual_qty"
+                    )
+                    EditableSummaryAnalysisRow(
+                        label = "ለግለሰብ የተሸጠ ዳቦ በብር ድምር",
+                        value = individualBirrText,
+                        onValueChange = { individualBirrText = it },
+                        decimal = true,
+                        suffix = "ብር",
+                        enabled = canFillAndEdit,
+                        backgroundColor = summaryBg,
+                        valueColor = ComplianceEmerald,
+                        tag = "weekly_summary_individual_birr"
                     )
                     EditableSummaryAnalysisRow(
                         label = "ለነጋዴ የተሸጠ ብዛት ድምር",
-                        value = merchantQtySummaryText,
-                        onValueChange = { merchantQtySummaryOverride = it.ifEmpty { null } },
+                        value = merchantQtyManualText,
+                        onValueChange = { merchantQtyManualText = it },
                         decimal = false,
                         enabled = canFillAndEdit,
-                        backgroundColor = summaryBg,
+                        backgroundColor = MaterialTheme.colorScheme.surface,
                         tag = "weekly_summary_merchant_qty"
                     )
                     EditableSummaryAnalysisRow(
                         label = "ለነጋዴ የተሸጠ ዳቦ በብር ድምር",
-                        value = merchantBirrSummaryText,
-                        onValueChange = { merchantBirrSummaryOverride = it.ifEmpty { null } },
+                        value = merchantBirrManualText,
+                        onValueChange = { merchantBirrManualText = it },
                         decimal = true,
                         suffix = "ብር",
                         enabled = canFillAndEdit,
-                        backgroundColor = MaterialTheme.colorScheme.surface,
+                        backgroundColor = summaryBg,
                         valueColor = ComplianceEmerald,
                         tag = "weekly_summary_merchant_birr"
                     )
+                }
+
+                if (canFillAndEdit) {
+                    Button(
+                        onClick = { persistMonthlyMeta(targetMaxWeek = maxWeek, showToast = true) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("weekly_save_summary_btn")
+                    ) {
+                        Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("የወሩን ድምር ትንታኔ አስቀምጥ")
+                    }
                 }
 
                 // Live Bank & Credit Reconciliation Strip
@@ -510,29 +604,32 @@ fun BreadWeeklySummaryFormTab(
                     }
                 }
 
-                // Export Official Form 2 as PDF, Word, or Excel
+                // Export Official Form as PDF, Word, or Excel
                 val buildWeeklySections = {
-                    val weeklyLines = listOf("ሳምንት | ቀን | የወጣ | ለነዳያን | የተሸጠ | በብር | ለነጋዴ ብዛት | ለነጋዴ በብር") +
+                    val weeklyLines = listOf("ሳምንት | ቀን | የወጣ | ለነዳያን | የተሸጠ | በብር") +
                         weeksToDisplay.flatMap { wk ->
                             val items = byWeek[wk].orEmpty().sortedBy { it.reportDate }
                             if (items.isEmpty()) {
-                                listOf("${wk}ኛ ሳምንት | — | 0 | 0 | 0 | 0.00 ብር | 0 | 0.00 ብር")
+                                listOf("${wk}ኛ ሳምንት | — | 0 | 0 | 0 | 0.00 ብር")
                             } else {
                                 items.map { row ->
                                     val dr = row.dailyReport
-                                    "${wk}ኛ ሳምንት | ${row.reportDate} | ${dr?.totalIssued ?: 0} | ${dr?.givenToNeedy ?: 0} | ${dr?.soldCount ?: 0} | ${MediaAndExportUtils.formatBirr(dr?.totalRevenueBirr ?: 0.0)} | ${row.merchantSoldQty} | ${MediaAndExportUtils.formatBirr(row.merchantSoldBirr)}"
+                                    "${wk}ኛ ሳምንት | ${row.reportDate} | ${dr?.totalIssued ?: 0} | ${dr?.givenToNeedy ?: 0} | ${dr?.soldCount ?: 0} | ${MediaAndExportUtils.formatBirr(dr?.totalRevenueBirr ?: 0.0)}"
                                 }
                             }
                         }
                     listOf(
-                        "ሳምንታዊ ዝርዝር (ከዕለታዊ እና ከነጋዴ ዱቤ ቅጾች)" to weeklyLines,
-                        "የጠቅላላ ድምር ትንታኔ ማስቀመጫ ሰንጠረዥ" to listOf(
+                        "ሳምንታዊ ዝርዝር" to weeklyLines,
+                        "የወሩ ጠቅላላ ድምር ትንታኔ ማስቀመጫ ሰንጠረዥ" to listOf(
                             "የወጣ ዳቦ ድምር፡ $totalIssued",
                             "የተሸጠ ዳቦ ድምር፡ $totalSold",
                             "ለነደያን የተሰጠ ዳቦ ድምር፡ $totalNeedy",
-                            "የብር ድምር፡ ${MediaAndExportUtils.formatBirr(totalBirr)}",
-                            "ለነጋዴ የተሸጠ ብዛት ድምር፡ $totalMerchantQty",
-                            "ለነጋዴ የተሸጠ ዳቦ በብር ድምር፡ ${MediaAndExportUtils.formatBirr(totalMerchantBirr)}",
+                            "ለተማሪ የተሸጠ ብዛት ድምር፡ $studentQtyVal",
+                            "ለተማሪ የተሸጠ ዳቦ በብር ድምር፡ ${MediaAndExportUtils.formatBirr(studentBirrVal)}",
+                            "ለግለሰብ የተሸጠ ብዛት ድምር፡ $individualQtyVal",
+                            "ለግለሰብ የተሸጠ ዳቦ በብር ድምር፡ ${MediaAndExportUtils.formatBirr(individualBirrVal)}",
+                            "ለነጋዴ የተሸጠ ብዛት ድምር፡ $merchantQtyVal",
+                            "ለነጋዴ የተሸጠ ዳቦ በብር ድምር፡ ${MediaAndExportUtils.formatBirr(merchantBirrVal)}",
                             "ባንክ የገባ ገንዘብ፡ ${MediaAndExportUtils.formatBirr(totalBank)}",
                             "ያልተሰበሰበ ዱቤ፡ ${MediaAndExportUtils.formatBirr(totalUnpaidDube)}"
                         )
@@ -583,7 +680,7 @@ fun BreadWeeklySummaryFormTab(
                         onClick = {
                             MediaAndExportUtils.exportTextSectionsAsPdf(
                                 context = context,
-                                fileName = "WKU_Fasting_Bread_Weekly_Form",
+                                fileName = "WKU_Fasting_Bread_Monthly_Form",
                                 reportTitle = OFFICIAL_BREAD_WEEKLY_TITLE,
                                 fiscalYear = settings.fiscalYear,
                                 leaderTitle = settings.leaderTitle,
@@ -606,7 +703,7 @@ fun BreadWeeklySummaryFormTab(
                         onClick = {
                             MediaAndExportUtils.exportTextSectionsAsDocx(
                                 context = context,
-                                fileName = "WKU_Fasting_Bread_Weekly_Form",
+                                fileName = "WKU_Fasting_Bread_Monthly_Form",
                                 reportTitle = OFFICIAL_BREAD_WEEKLY_TITLE,
                                 fiscalYear = settings.fiscalYear,
                                 leaderTitle = settings.leaderTitle,
@@ -629,8 +726,8 @@ fun BreadWeeklySummaryFormTab(
                         onClick = {
                             MediaAndExportUtils.exportCsvAndShare(
                                 context = context,
-                                fileName = "WKU_Fasting_Bread_Weekly_Report",
-                                headers = listOf("ሳምንት", "ቀን", "የወጣ ዳቦ", "ለነዳያን", "የተሸጠ", "የተሸጠ በብር", "ለነጋዴ ብዛት", "ለነጋዴ በብር", "ባንክ የገባ", "ኦዲተር"),
+                                fileName = "WKU_Fasting_Bread_Monthly_Report",
+                                headers = listOf("ሳምንት", "ቀን", "የወጣ ዳቦ", "ለነዳያን", "የተሸጠ", "የተሸጠ በብር", "ባንክ የገባ", "ኦዲተር"),
                                 rows = mergedRows.map { row ->
                                     val dr = row.dailyReport
                                     listOf(
@@ -640,13 +737,11 @@ fun BreadWeeklySummaryFormTab(
                                         (dr?.givenToNeedy ?: 0L).toString(),
                                         (dr?.soldCount ?: 0L).toString(),
                                         (dr?.totalRevenueBirr ?: 0.0).toString(),
-                                        row.merchantSoldQty.toString(),
-                                        row.merchantSoldBirr.toString(),
                                         (dr?.bankDepositedBirr ?: 0.0).toString(),
                                         dr?.auditorOnDuty.orEmpty()
                                     )
                                 },
-                                shareTitle = "የጾም ዳቦ ሳምንታዊ ሪፖርት",
+                                shareTitle = "የጾም ዳቦ ወርሃዊ/ሳምንታዊ ሪፖርት",
                                 reportTitle = OFFICIAL_BREAD_WEEKLY_TITLE,
                                 fiscalYear = settings.fiscalYear
                             )
@@ -668,17 +763,13 @@ fun BreadWeeklySummaryFormTab(
     if (showWeeklyEntryDialog) {
         val currentRow = editingRow
         val current = currentRow?.dailyReport
-        val existingMerchantQty = currentRow?.merchantSoldQty ?: 0L
-        val existingMerchantBirr = currentRow?.merchantSoldBirr ?: 0.0
-        var date by remember(currentRow, dialogPresetWeek) { mutableStateOf(currentRow?.reportDate ?: "2019-06-01") }
+        var date by remember(currentRow, dialogPresetWeek) { mutableStateOf(currentRow?.reportDate ?: com.example.utils.EthiopianCalendarUtils.todayFormatted()) }
         var weekText by remember(currentRow, dialogPresetWeek) { mutableStateOf((currentRow?.weekNumber ?: dialogPresetWeek).toString()) }
         var issuedText by remember(currentRow) { mutableStateOf(current?.totalIssued?.takeIf { it > 0L }?.toString() ?: "") }
         var needyText by remember(currentRow) { mutableStateOf(current?.givenToNeedy?.takeIf { it > 0L }?.toString() ?: "") }
         var soldText by remember(currentRow) { mutableStateOf(current?.soldCount?.takeIf { it > 0L }?.toString() ?: "") }
         var birrText by remember(currentRow) { mutableStateOf(current?.totalRevenueBirr?.takeIf { it > 0.0 }?.let { formatPriceNumber(it) } ?: "") }
         var bankText by remember(currentRow) { mutableStateOf(current?.bankDepositedBirr?.takeIf { it > 0.0 }?.let { formatPriceNumber(it) } ?: "") }
-        var merchQtyText by remember(currentRow) { mutableStateOf(existingMerchantQty.takeIf { it > 0L }?.toString() ?: "") }
-        var merchBirrText by remember(currentRow) { mutableStateOf(existingMerchantBirr.takeIf { it > 0.0 }?.let { formatPriceNumber(it) } ?: "") }
         var auditor by remember(currentRow) { mutableStateOf(current?.auditorOnDuty ?: "") }
 
         AlertDialog(
@@ -747,31 +838,6 @@ fun BreadWeeklySummaryFormTab(
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    HorizontalDivider()
-                    Text(
-                        text = "ለነጋዴ የተሸጠ (ከየነጋዴ ዱቤ ቅጽ ጋር የተገናኘ)",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AuditSapphire
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(
-                            value = merchQtyText,
-                            onValueChange = { merchQtyText = it.filter(Char::isDigit) },
-                            label = { Text("ለነጋዴ ብዛት") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = merchBirrText,
-                            onValueChange = { merchBirrText = filterDecimalInput(it) },
-                            label = { Text("ለነጋዴ በብር") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
                     OutlinedTextField(
                         value = bankText,
                         onValueChange = { bankText = filterDecimalInput(it) },
@@ -813,16 +879,19 @@ fun BreadWeeklySummaryFormTab(
                         val effIssued = if (issuedVal > 0L) issuedVal else (soldVal + needyVal)
                         val birrVal = birrText.toDoubleOrNull() ?: 0.0
                         val bankVal = bankText.toDoubleOrNull() ?: 0.0
-                        val newMerchQty = merchQtyText.toLongOrNull() ?: 0L
-                        val newMerchBirr = merchBirrText.toDoubleOrNull() ?: 0.0
+                        val targetWeek = (weekText.toLongOrNull() ?: dialogPresetWeek).coerceIn(1L, 20L)
+                        if (targetWeek > maxWeek) {
+                            addedMaxWeek = targetWeek
+                        }
 
                         val hasDailyChanges = current != null || effIssued > 0L || soldVal > 0L || birrVal > 0.0 || bankVal > 0.0
                         if (hasDailyChanges) {
                             val payload = BreadDailyReport(
                                 id = current?.id.orEmpty(),
                                 reportDate = date.trim(),
-                                weekNumber = (weekText.toLongOrNull() ?: dialogPresetWeek).coerceIn(1L, 20L),
-                                monthLabel = current?.monthLabel?.ifBlank { "የካቲት" } ?: "የካቲት",
+                                weekNumber = targetWeek,
+                                monthLabel = current?.monthLabel?.ifBlank { "የካቲት" }
+                                    ?: com.example.utils.EthiopianCalendarUtils.currentMonthAmharic(),
                                 totalIssued = effIssued,
                                 givenToNeedy = needyVal,
                                 soldCount = soldVal,
@@ -840,45 +909,6 @@ fun BreadWeeklySummaryFormTab(
                             }
                         }
 
-                        // Sync edits to merchant sales back to bread_merchant_logs if changed
-                        val merchChanged = newMerchQty != existingMerchantQty || newMerchBirr != existingMerchantBirr
-                        if (merchChanged && (newMerchQty > 0L || newMerchBirr > 0.0)) {
-                            val existingLogs = currentRow?.merchantLogsForDate.orEmpty()
-                            if (existingLogs.size == 1) {
-                                val onlyLog = existingLogs.first()
-                                onUpdateMerchantLog(
-                                    onlyLog.id,
-                                    onlyLog.copy(
-                                        reportDate = date.trim(),
-                                        breadCount = newMerchQty,
-                                        breadBirr = newMerchBirr
-                                    )
-                                )
-                            } else if (existingLogs.isEmpty()) {
-                                onAddMerchantLog(
-                                    BreadMerchantLog(
-                                        dailyReportId = current?.id?.ifBlank { "standalone" } ?: "standalone",
-                                        reportDate = date.trim(),
-                                        merchantName = "የዕለቱ ነጋዴዎች ጠቅላላ",
-                                        grade = "ጠቅላላ",
-                                        breadCount = newMerchQty,
-                                        breadBirr = newMerchBirr
-                                    )
-                                )
-                            } else {
-                                val deltaQty = (newMerchQty - existingMerchantQty)
-                                val deltaBirr = (newMerchBirr - existingMerchantBirr)
-                                val firstLog = existingLogs.first()
-                                onUpdateMerchantLog(
-                                    firstLog.id,
-                                    firstLog.copy(
-                                        breadCount = (firstLog.breadCount + deltaQty).coerceAtLeast(0L),
-                                        breadBirr = (firstLog.breadBirr + deltaBirr).coerceAtLeast(0.0)
-                                    )
-                                )
-                            }
-                        }
-
                         showWeeklyEntryDialog = false
                         editingRow = null
                     },
@@ -886,9 +916,7 @@ fun BreadWeeklySummaryFormTab(
                         currentRow != null ||
                             (issuedText.toLongOrNull() ?: 0L) > 0L ||
                             (soldText.toLongOrNull() ?: 0L) > 0L ||
-                            (birrText.toDoubleOrNull() ?: 0.0) > 0.0 ||
-                            (merchQtyText.toLongOrNull() ?: 0L) > 0L ||
-                            (merchBirrText.toDoubleOrNull() ?: 0.0) > 0.0
+                            (birrText.toDoubleOrNull() ?: 0.0) > 0.0
                         )
                 ) { Text(if (currentRow != null) "ለውጥ አስቀምጥ" else "መዝግብ") }
             },

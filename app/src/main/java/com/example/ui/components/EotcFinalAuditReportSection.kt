@@ -996,13 +996,13 @@ fun EotcFinalAuditReportTab(
             )
         }
 
-        // Item 6: PART 5 — የኦዲት አስተያየት፣ ምክረ ሀሳቦች፣ ማረጋገጫ ፊርማና መዝጊያ
+        // Item 6: PART 5 — የኦዲት አስተያየት፣ ምክረ ሀሳቦች፣ ማረጋገጫና መዝጊያ
         item {
             PortalCard(accentColor = MaterialTheme.colorScheme.primary) {
                 ReportSectionHeader(
                     icon = Icons.Filled.VerifiedUser,
-                    title = "ክፍል ፭፡ የኦዲት አስተያየት፣ ምክረ ሀሳቦች፣ ማረጋገጫ ፊርማና መዝጊያ",
-                    subtitle = "የኦዲት አስተያየት፣ ምክረ ሀሳቦች፣ ፊርማ እና መዝጊያ",
+                    title = "ክፍል ፭፡ የኦዲት አስተያየት፣ ምክረ ሀሳቦች፣ ማረጋገጫና መዝጊያ",
+                    subtitle = "የኦዲት አስተያየት፣ ምክረ ሀሳቦች፣ ማረጋገጫ እና መዝጊያ",
                     color = MaterialTheme.colorScheme.primary
                 )
                 Spacer(modifier = Modifier.height(10.dp))
@@ -1060,7 +1060,7 @@ fun EotcFinalAuditReportTab(
 
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "የማረጋገጫ ፊርማዎች",
+                    text = "የኦዲት ማረጋገጫ",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )

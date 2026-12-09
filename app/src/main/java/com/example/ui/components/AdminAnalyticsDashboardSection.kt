@@ -282,12 +282,6 @@ fun AdminAnalyticsDashboardSection(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
-                            LinearProgressIndicator(
-                                progress = { progressFraction },
-                                color = barColor,
-                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.fillMaxWidth().height(7.dp)
-                            )
                         }
                     }
                 }

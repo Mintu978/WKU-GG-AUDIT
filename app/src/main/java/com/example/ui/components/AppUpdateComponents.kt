@@ -391,7 +391,7 @@ fun AppUpdateStatusBanner(settings: SystemSettings) {
                     modifier = Modifier.padding(12.dp)
                 ) {
                     Text(
-                        text = "የፊርማ ቁልፍ ልዩነት ተገኝቷል",
+                        text = "የመተግበሪያው የደህንነት ቁልፍ ልዩነት ተገኝቷል",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = AlertCrimson

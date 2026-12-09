@@ -126,78 +126,7 @@ object DeadlineReminderManager {
         val isAuditor = false
 
         val reminders = mutableListOf<ActiveDeadlineReminder>()
-        val monthAmharic = if (today.month <= 12) today.monthAmharic else "ነሐሴ"
-        val windowStatus = EthiopianCalendarUtils.monthlyPlanWindowStatus(settings, today)
         val remainingDaysInMonth = EthiopianCalendarUtils.daysRemainingInMonth(today)
-
-        // 1. Monthly Action Plan Due Date / Missing Submissions (10 Departments + ጽሕፈት ቤት)
-        //    Sent ONLY to Owner, Admin, and Sira Asfetsami (ሥራ አስፈጻሚ)
-        val canReceivePlanReminder = isOwnerOrAdmin || isSiraAsfetsami
-        if (canReceivePlanReminder) {
-            val expectedUnits = buildList {
-                val nonSec = departments.filterNot { ExecutiveOfficeIds.isExecutiveOffice(it) }
-                if (nonSec.isNotEmpty()) {
-                    addAll(nonSec.map { it.id to it.amharicName })
-                }
-                val sec = departments.firstOrNull { ExecutiveOfficeIds.isExecutiveOffice(it) }
-                if (sec != null) {
-                    add(sec.id to sec.amharicName)
-                } else {
-                    add(ExecutiveOfficeIds.SECRETARIAT_ID to "ጽሕፈት ቤት")
-                }
-            }
-            val currentMonthPlans = monthlyPlans.filter { it.monthAmharic.trim() == monthAmharic }
-            val submittedIds = currentMonthPlans.map { it.departmentId }.toSet()
-            val submittedNames = currentMonthPlans.map { it.departmentName.trim() }.toSet()
-            val missingUnits = expectedUnits.filter { (id, name) ->
-                id !in submittedIds && name.trim() !in submittedNames
-            }
-
-            if (expectedUnits.isNotEmpty() && missingUnits.isNotEmpty()) {
-                when {
-                    windowStatus.isDueSoon -> {
-                        val daysText = if (windowStatus.daysUntilClose == 0) {
-                            "ዛሬ የመጨረሻ ቀን ነው ($monthAmharic ${windowStatus.deadlineDay})!"
-                        } else {
-                            "የመዝጊያ ቀን ${windowStatus.daysUntilClose} ቀን ብቻ ቀርቷል (እስከ $monthAmharic ${windowStatus.deadlineDay})።"
-                        }
-                        reminders.add(
-                            ActiveDeadlineReminder(
-                                id = "monthly_plan_due_${today.dayKey()}",
-                                titleAmharic = "የወርሐዊ ዕቅድ ጊዜ ገደብ ማስታወሻ ($monthAmharic)",
-                                messageAmharic = "$daysText ገና ያላስገቡ ${missingUnits.size}/${expectedUnits.size} ክፍላት/ጽሕፈት ቤት አሉ። እባክዎ ወርሐዊ ዕቅድ ያስገቡ።",
-                                targetRoute = "audit",
-                                isUrgent = windowStatus.daysUntilClose <= 1
-                            )
-                        )
-                    }
-                    !windowStatus.isOpen && windowStatus.isWindowEnabled && !windowStatus.isForceClosed &&
-                        today.month <= 12 && today.day > windowStatus.deadlineDay -> {
-                        reminders.add(
-                            ActiveDeadlineReminder(
-                                id = "monthly_plan_overdue_${today.dayKey()}",
-                                titleAmharic = "ያልገባ የ$monthAmharic ወርሐዊ ዕቅድ (ጊዜው አልፏል)",
-                                messageAmharic = "የ$monthAmharic መሙያ ጊዜ (${windowStatus.openDay}–${windowStatus.deadlineDay}) አልፏል፤ ${missingUnits.size} ክፍላት/ጽሕፈት ቤት ገና አላስገቡም።",
-                                targetRoute = "audit",
-                                isUrgent = true
-                            )
-                        )
-                    }
-                    windowStatus.isOpen && isSiraAsfetsami -> {
-                        // Gently remind Sira Asfetsami while the monthly plan window is actively open
-                        reminders.add(
-                            ActiveDeadlineReminder(
-                                id = "monthly_plan_open_${today.dayKey()}",
-                                titleAmharic = "የ$monthAmharic ወርሐዊ ዕቅድ መሙያ ክፍት ነው",
-                                messageAmharic = "እስከ $monthAmharic ${windowStatus.deadlineDay} ድረስ ወርሐዊ ዕቅድ ማስገባት ይችላሉ (${missingUnits.size}/${expectedUnits.size} ቀሪ)።",
-                                targetRoute = "audit",
-                                isUrgent = false
-                            )
-                        )
-                    }
-                }
-            }
-        }
 
         // 2. Inspection, Course Inspection, and Training Report Deadline Notifications
         //    Sent ONLY to Owner, Admin, and Auditor (ኦዲተር)

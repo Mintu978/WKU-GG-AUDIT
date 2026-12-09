@@ -24,10 +24,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.viewmodel.ExecutiveMetrics
-import com.example.utils.AppUpdateManager
-import com.example.utils.AppUpdateUiState
 import com.example.utils.MediaAndExportUtils
 import com.example.utils.OrganizedArchiveBundle
 import com.example.utils.PasswordSecurityUtils
@@ -66,7 +63,12 @@ fun AdminGovernanceScreen(
         serviceDepartment: String,
         responsibility: String
     ) -> Unit,
-    onOwnerResetUserPassword: (targetUid: String, newPassword: String, onSaved: () -> Unit) -> Unit,
+    onOwnerResetUserPassword: (
+        targetUid: String,
+        newPassword: String,
+        onSaved: () -> Unit,
+        onError: (String) -> Unit
+    ) -> Unit,
     onSaveAdminCandidate: (AdminCandidate) -> Unit,
     onDeleteAdminCandidate: (String) -> Unit,
     onResolveAccessRequest: (id: String, status: String) -> Unit,
@@ -108,7 +110,6 @@ fun AdminGovernanceScreen(
     val tabs = if (isOwner) {
         listOf(
             "ዳሽቦርድ",
-            "ፍቃድ",
             "ዕጩዎች",
             "ዳታቤዝ",
             "ቅንብር",
@@ -138,10 +139,17 @@ fun AdminGovernanceScreen(
         }
 
         // Section mapping:
-        // 0 = Analytics Dashboard, 1 = Approvals/Requests, 2 = Owner Admin Candidates,
-        // 3 = Owner-Only DB, 4 = Owner Settings, 5 = Owner Oversight, 6 = Forms
+        // 0 = Analytics Dashboard, 1 = Admin Requests, 2 = Owner Admin Candidates,
+        // 3 = Owner-Only DB (includes Approvals & Requests), 4 = Owner Settings, 5 = Owner Oversight, 6 = Forms
         val effectiveSection = when {
-            isOwner -> activeTab
+            isOwner -> when (activeTab) {
+                0 -> 0
+                1 -> 2
+                2 -> 3
+                3 -> 4
+                4 -> 5
+                else -> 6
+            }
             isAdminOrOwner -> when (activeTab) {
                 0 -> 0
                 1 -> 1
@@ -421,6 +429,7 @@ fun AdminGovernanceScreen(
                             onOpenAssignRole = { target -> assignRoleTarget = target },
                             onOpenEditProfile = { target -> editProfileTarget = target },
                             onOpenResetPassword = { target -> resetPasswordTarget = target },
+                            onApproveOrRejectUser = onApproveOrRejectUser,
                             onDeleteUserRequest = { target -> deleteUserTarget = target },
                             onResolveTicket = onResolveAccessRequest,
                             onExportUsersXlsx = {
@@ -689,8 +698,8 @@ fun AdminGovernanceScreen(
                 targetUser = target,
                 isBusy = isBusy,
                 onDismiss = { resetPasswordTarget = null },
-                onSaveNewPassword = { uid, newPw, onSaved ->
-                    onOwnerResetUserPassword(uid, newPw, onSaved)
+                onSaveNewPassword = { uid, newPw, onSaved, onError ->
+                    onOwnerResetUserPassword(uid, newPw, onSaved, onError)
                 }
             )
         }
@@ -846,24 +855,7 @@ private fun OwnerSettingsPanel(
     var pointsTarget by remember(settings) { mutableStateOf(settings.totalPlanPointsTarget.toString()) }
     var breadTiers by remember(settings) { mutableStateOf(settings.breadPriceTiers) }
     var customLogo by remember(settings) { mutableStateOf(settings.customLogoBase64) }
-    var planWindowEnabled by remember(settings) { mutableStateOf(settings.monthlyPlanWindowEnabled) }
-    var planOpenDayStr by remember(settings) { mutableStateOf(settings.monthlyPlanOpenDay.toString()) }
-    var planDeadlineDayStr by remember(settings) { mutableStateOf(settings.monthlyPlanDeadlineDay.toString()) }
-    var planForceClosed by remember(settings) { mutableStateOf(settings.monthlyPlanForceClosed) }
     var showOwnershipTransferDialog by remember { mutableStateOf(false) }
-
-    val previewWindowStatus = remember(planWindowEnabled, planOpenDayStr, planDeadlineDayStr, planForceClosed) {
-        val openD = (planOpenDayStr.toIntOrNull() ?: 1).coerceIn(1, 30)
-        val closeD = (planDeadlineDayStr.toIntOrNull() ?: 10).coerceIn(openD, 30)
-        com.example.utils.EthiopianCalendarUtils.monthlyPlanWindowStatus(
-            settings.copy(
-                monthlyPlanWindowEnabled = planWindowEnabled,
-                monthlyPlanOpenDay = openD.toLong(),
-                monthlyPlanDeadlineDay = closeD.toLong(),
-                monthlyPlanForceClosed = planForceClosed
-            )
-        )
-    }
 
     val eligibleRecipients = remember(allUsers, profile.uid) {
         allUsers.filter {
@@ -888,100 +880,6 @@ private fun OwnerSettingsPanel(
             OutlinedTextField(value = gaMinutes, onValueChange = { gaMinutes = it }, label = { Text("የጠቅላላ ጉባኤ ቃለ ጉባኤ ቁጥር") }, modifier = Modifier.fillMaxWidth())
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(value = breadTiers, onValueChange = { breadTiers = it }, label = { Text("የጾም ዳቦ ዋጋ ደረጃዎች (ለምሳሌ 9,10,11,12,15)") }, modifier = Modifier.fillMaxWidth())
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Executive Monthly Action Plan Submission Window (10 Depts + ጽሕፈት ቤት)
-            Surface(
-                color = AuditSapphire.copy(alpha = 0.07f),
-                border = BorderStroke(1.dp, AuditSapphire.copy(alpha = 0.35f)),
-                shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "የወርሐዊ ዕቅድ መሙያ ጊዜ ገደብ (ለሥራ አስፈጻሚ)",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = AuditSapphire
-                            )
-                            Text(
-                                text = "ዛሬ (ኢት.)፡ ${com.example.utils.EthiopianCalendarUtils.todayWithDayOfWeek()}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        StatusPill(
-                            text = if (previewWindowStatus.isOpen) "ክፍት ነው" else "ተዘግቷል",
-                            containerColor = if (previewWindowStatus.isOpen) ComplianceEmerald.copy(alpha = 0.16f) else AlertCrimson.copy(alpha = 0.16f),
-                            contentColor = if (previewWindowStatus.isOpen) ComplianceEmerald else AlertCrimson
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "በየወሩ በተወሰነ ቀን ገደብ ብቻ ይክፈት",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Switch(
-                            checked = planWindowEnabled,
-                            onCheckedChange = { planWindowEnabled = it }
-                        )
-                    }
-                    if (planWindowEnabled) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedTextField(
-                                value = planOpenDayStr,
-                                onValueChange = { raw -> planOpenDayStr = raw.filter { it.isDigit() }.take(2) },
-                                label = { Text("መክፈቻ ቀን (1-30)") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedTextField(
-                                value = planDeadlineDayStr,
-                                onValueChange = { raw -> planDeadlineDayStr = raw.filter { it.isDigit() }.take(2) },
-                                label = { Text("መዝጊያ ቀን (1-30)") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "አሁኑኑ በባለቤት ትዕዛዝ ዝጋ (Force Close)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (planForceClosed) AlertCrimson else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Switch(
-                            checked = planForceClosed,
-                            onCheckedChange = { planForceClosed = it }
-                        )
-                    }
-                    Text(
-                        text = previewWindowStatus.statusLabelAmharic,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (previewWindowStatus.isOpen) ComplianceEmerald else AlertCrimson
-                    )
-                }
-            }
-
             Spacer(modifier = Modifier.height(10.dp))
             PhotoAttachmentPicker(
                 label = "የግቢ ጉባኤ አርማ ቀይር",
@@ -989,117 +887,10 @@ private fun OwnerSettingsPanel(
                 onImagePicked = { customLogo = it },
                 testTag = "custom_logo_picker"
             )
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Automatic GitHub Update Availability Status (Zero manual setup)
-            Surface(
-                color = ComplianceEmerald.copy(alpha = 0.06f),
-                border = BorderStroke(1.dp, ComplianceEmerald.copy(alpha = 0.35f)),
-                shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                val updateCtx = LocalContext.current
-                val updateState by AppUpdateManager.uiState.collectAsStateWithLifecycle()
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "ራስ-ሰር የመተግበሪያ ማዘመኛ",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = ComplianceEmerald
-                            )
-                            Text(
-                                text = "አሁን ያለው ስሪት፡ v${AppUpdateManager.installedVersionName()}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        when (updateState) {
-                            is AppUpdateUiState.UpdateAvailable,
-                            is AppUpdateUiState.ReadyToInstall -> StatusPill(
-                                text = "አዲስ ስሪት አለ",
-                                containerColor = ComplianceEmerald.copy(alpha = 0.16f),
-                                contentColor = ComplianceEmerald
-                            )
-                            is AppUpdateUiState.Downloading -> StatusPill(
-                                text = "በመውረድ ላይ",
-                                containerColor = AuditSapphire.copy(alpha = 0.16f),
-                                contentColor = AuditSapphire
-                            )
-                            else -> StatusPill(
-                                text = "ወቅታዊ",
-                                containerColor = ComplianceEmerald.copy(alpha = 0.12f),
-                                contentColor = ComplianceEmerald
-                            )
-                        }
-                    }
-                    when (val st = updateState) {
-                        is AppUpdateUiState.UpdateAvailable -> {
-                            Text(
-                                text = "አዲስ ማዘመኛ ዝግጁ ነው፡ v${st.info.versionName}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ComplianceEmerald,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Button(
-                                onClick = { AppUpdateManager.startDownloadAndInstall(updateCtx, st.info) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                            ) {
-                                Text("v${st.info.versionName} አዘምን (ሳይሰረዝ)")
-                            }
-                        }
-                        is AppUpdateUiState.UpToDate -> Text(
-                            text = "መተግበሪያው ወቅታዊ ነው (v${st.versionName} • ${st.checkedAt})",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        is AppUpdateUiState.Error -> Text(
-                            text = st.message,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = AlertCrimson
-                        )
-                        else -> Unit
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            AppUpdateManager.checkForUpdates(
-                                context = updateCtx,
-                                settings = settings,
-                                manual = true,
-                                autoInstallIfPermitted = true
-                            )
-                        },
-                        enabled = updateState !is AppUpdateUiState.Checking && updateState !is AppUpdateUiState.Downloading,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("owner_check_github_update_btn")
-                    ) {
-                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            if (updateState is AppUpdateUiState.Checking) "በመፈተሽ ላይ..."
-                            else "ማዘመኛ ፈትሽ"
-                        )
-                    }
-                }
-            }
 
             Spacer(modifier = Modifier.height(14.dp))
             Button(
                 onClick = {
-                    val safeOpenDay = (planOpenDayStr.toIntOrNull() ?: 1).coerceIn(1, 30)
-                    val safeDeadlineDay = (planDeadlineDayStr.toIntOrNull() ?: 10).coerceIn(safeOpenDay, 30)
                     val updatedSettings = settings.copy(
                         fiscalYear = fiscalYear,
                         leaderTitle = leaderTitle,
@@ -1109,10 +900,7 @@ private fun OwnerSettingsPanel(
                         totalPlanPointsTarget = pointsTarget.toDoubleOrNull() ?: 100.0,
                         breadPriceTiers = breadTiers,
                         customLogoBase64 = customLogo,
-                        monthlyPlanWindowEnabled = planWindowEnabled,
-                        monthlyPlanOpenDay = safeOpenDay.toLong(),
-                        monthlyPlanDeadlineDay = safeDeadlineDay.toLong(),
-                        monthlyPlanForceClosed = planForceClosed
+                        monthlyPlanWindowEnabled = false
                     )
                     onSave(updatedSettings)
                 },

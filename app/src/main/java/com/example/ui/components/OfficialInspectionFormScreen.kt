@@ -170,7 +170,7 @@ fun parseInspectionCorrectiveRows(raw: String): List<CorrectiveActionRow> {
  * ፫. የስብሰባው ሂደት ግምገማ (ሀ, ለ, ሐ)
  * ፬. የመንስኤ ትንተናና የስጋት ደረጃ ምዘና (ሀ/ መንስኤ፣ ለ/ ዝቅተኛ/መካከለኛ/ከፍተኛ ስጋት)
  * ፭. የማሻሻያ እርምጃዎች (3-column table: ተ.ቁ | የታየ ክፍተት | የማሻሻያ እርምጃ)
- * ፮. ማረጋገጫና ፊርማ (ኦዲተር እና የክፍሉ ኃላፊ)
+ * ፮. ማረጋገጫ (ኦዲተር እና የክፍሉ ኃላፊ)
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -249,7 +249,7 @@ fun OfficialInspectionFormScreen(
     }
     val actionRows = remember { mutableStateListOf<CorrectiveActionRow>().apply { addAll(initialRows) } }
 
-    // Section ፮: ማረጋገጫና ፊርማ
+    // Section ፮: ማረጋገጫ
     var auditorName by remember {
         mutableStateOf(existingReport?.auditorNamePlaceholder?.ifBlank { profile.displayName } ?: profile.displayName)
     }
@@ -465,7 +465,7 @@ fun OfficialInspectionFormScreen(
                 }
             }
 
-            // Document metadata block (የሰነድ መለያ ቁጥር • ቀን • የኦዲት መጀመሪያ ሰዓት)
+            // Document metadata block (የሰነድ መለያ ቁጥር • ቀን • ስብሰባው ተጀምሮ ያለቀበት ሰዓት)
             InspectionSectionCard(title = "የሰነድ መለያ መረጃ") {
                 OutlinedTextField(
                     value = documentRefNo,
@@ -492,8 +492,8 @@ fun OfficialInspectionFormScreen(
                     OutlinedTextField(
                         value = auditTime,
                         onValueChange = { auditTime = it },
-                        label = { Text("የኦዲት መጀመሪያ ሰዓት") },
-                        placeholder = { Text("ምሳሌ፡ 10:30") },
+                        label = { Text("ስብሰባው ተጀምሮ ያለቀበት ሰዓት") },
+                        placeholder = { Text("ምሳሌ፡ 10:00 – 11:30") },
                         singleLine = true,
                         modifier = Modifier
                             .weight(1f)
@@ -511,11 +511,11 @@ fun OfficialInspectionFormScreen(
                 )
                 if (departments.isNotEmpty()) {
                     val quickUnits = remember(departments) {
-                        val ordered = departments.sortedBy { it.sortOrder }
-                        ordered.map { dept ->
-                            if (ExecutiveOfficeIds.isExecutiveOffice(dept)) "ጽሕፈት ቤት (ሥራ አስፈጻሚ)"
-                            else dept.amharicName
-                        }.distinct()
+                        departments
+                            .filterNot { isExcludedFromMonthlyAuditSummary(it) }
+                            .sortedBy { it.sortOrder }
+                            .map { it.amharicName }
+                            .distinct()
                     }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -915,8 +915,8 @@ fun OfficialInspectionFormScreen(
                 }
             }
 
-            // ፮. ማረጋገጫና ፊርማ
-            InspectionSectionCard(title = "፮. ማረጋገጫና ፊርማ") {
+            // ፮. ማረጋገጫ
+            InspectionSectionCard(title = "፮. ማረጋገጫ") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -963,7 +963,7 @@ fun OfficialInspectionFormScreen(
                         OutlinedTextField(
                             value = deptHeadSignatureNote,
                             onValueChange = { deptHeadSignatureNote = it },
-                            label = { Text("ፊርማ / ማረጋገጫ") },
+                            label = { Text("ማረጋገጫ") },
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1063,7 +1063,7 @@ fun buildOfficialInspectionSections(
             "የኢትዮጵያ ኦርቶዶክስ ተዋሕዶ ቤተ ክርስቲያን",
             "በሰ/ት/ቤቶች ማ/መምሪያ ማኅበረ ቅዱሳን ወልቂጤ ማዕከል",
             "የውስጥ ኦዲትና ቁጥጥር አገልግሎት ክፍል",
-            "የሰነድ መለያ ቁጥር፡ ${rep.documentRefNo.ifBlank { "—" }} • ቀን፡ ${rep.meetingDate.ifBlank { "—" }} • የኦዲት መጀመሪያ ሰዓት፡ ${rep.auditTime.ifBlank { "—" }}"
+            "የሰነድ መለያ ቁጥር፡ ${rep.documentRefNo.ifBlank { "—" }} • ቀን፡ ${rep.meetingDate.ifBlank { "—" }} • ስብሰባው ተጀምሮ ያለቀበት ሰዓት፡ ${rep.auditTime.ifBlank { "—" }}"
         ),
         "፩. አጠቃላይ መረጃ" to listOf(
             "• ኦዲት የተደረገበት ክፍል ስም፡ ${rep.auditedDepartment.ifBlank { rep.meetingTitle }}",
@@ -1082,9 +1082,9 @@ fun buildOfficialInspectionSections(
             "ለ/ የስጋት ደረጃ ምዘና፡ ${riskLines.joinToString("   ")}"
         ),
         "፭. የማሻሻያ እርምጃዎች" to capLines,
-        "፮. ማረጋገጫና ፊርማ" to listOf(
+        "፮. ማረጋገጫ" to listOf(
             "ኦዲት ያደረገው/የታዘበው ኦዲተር — ስም፡ ${rep.auditorNamePlaceholder.ifBlank { "_______________________" }}",
-            "ሪፖርቱን ያረጋገጠው የክፍሉ ኃላፊ — ስም፡ ${rep.chairpersonNamePlaceholder.ifBlank { "_______________________" }}   ፊርማ፡ ${rep.approverTitle.ifBlank { "_______________" }}"
+            "ሪፖርቱን ያረጋገጠው የክፍሉ ኃላፊ — ስም፡ ${rep.chairpersonNamePlaceholder.ifBlank { "_______________________" }}   ማረጋገጫ፡ ${rep.approverTitle.ifBlank { "_______________" }}"
         )
     )
 }

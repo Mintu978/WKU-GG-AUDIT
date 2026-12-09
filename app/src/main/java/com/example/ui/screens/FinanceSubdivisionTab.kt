@@ -388,7 +388,7 @@ fun FinanceSubdivisionTab(
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))
-                                val assetHeaders = listOf("ኮድ", "የንብረት ስም", "ምድብ", "ብዛት", "ሁኔታ", "ክፍል", "የቆጠራ ቀን", "ርክክብ ፊርማ", "የማዕከል ርክክብ", "ማስታወሻ")
+                                val assetHeaders = listOf("ኮድ", "የንብረት ስም", "ምድብ", "ብዛት", "ሁኔታ", "ክፍል", "የቆጠራ ቀን", "ርክክብ ማረጋገጫ", "የማዕከል ርክክብ", "ማስታወሻ")
                                 val assetRows = assets.map { a ->
                                     listOf(
                                         a.assetCode,
@@ -536,7 +536,7 @@ fun FinanceSubdivisionTab(
                                         FilterChip(
                                             selected = asset.handoverSigned,
                                             onClick = { onUpdateAsset(asset.id, asset.condition, !asset.handoverSigned, asset.trimesterCountDate, asset.yearEndCenterHandover) },
-                                            label = { Text("ርክክብ ፊርማ") }
+                                            label = { Text("ርክክብ ማረጋገጫ") }
                                         )
                                         FilterChip(
                                             selected = asset.yearEndCenterHandover,
@@ -545,7 +545,7 @@ fun FinanceSubdivisionTab(
                                         )
                                     } else {
                                         StatusPill(
-                                            text = if (asset.handoverSigned) "ርክክብ ፊርማ ✓" else "ርክክብ ያልተፈረመ",
+                                            text = if (asset.handoverSigned) "ርክክብ ተረጋግጧል ✓" else "ርክክብ ያልተረጋገጠ",
                                             containerColor = (if (asset.handoverSigned) ComplianceEmerald else HeritageGold).copy(alpha = 0.2f),
                                             contentColor = if (asset.handoverSigned) ComplianceEmerald else HeritageGold
                                         )
@@ -647,9 +647,9 @@ fun FinanceSubdivisionTab(
                                                 "${idx + 1} | ${a.itemName} | ${a.unit} | ${a.currentBalanceQty} | ${MediaAndExportUtils.formatBirr(a.unitValueBirr)} | ${MediaAndExportUtils.formatBirr(a.totalValueBirr)} | ${assetConditionLabel(a.condition)}"
                                             }
                                         ),
-                                    "ፊርማዎችና የወርሃዊ ፍተሻ ማረጋገጫ" to listOf(
-                                        "የተረካቢው ስምና ፊርማ፡ ${primary?.receiverName.orEmpty()} ${primary?.receiverSignature.orEmpty()}",
-                                        "የአስረካቢ ስምና ፊርማ፡ ${primary?.giverName.orEmpty()} ${primary?.giverSignature.orEmpty()}",
+                                    "ማረጋገጫዎችና የወርሃዊ ፍተሻ ሁኔታ" to listOf(
+                                        "የተረካቢው ስምና ማረጋገጫ፡ ${primary?.receiverName.orEmpty()} ${primary?.receiverSignature.orEmpty()}",
+                                        "የአስረካቢ ስምና ማረጋገጫ፡ ${primary?.giverName.orEmpty()} ${primary?.giverSignature.orEmpty()}",
                                         "ታዛቢ 1፡ ${primary?.observerOne?.ifBlank { "—" } ?: "—"} | ታዛቢ 2፡ ${primary?.observerTwo?.ifBlank { "—" } ?: "—"}",
                                         "የኃላፊ ወርሃዊ ፍተሻ ሁኔታ፡ ${monthlyStatusLabel(primary?.monthlyCheckStatus.orEmpty())} (${primary?.monthlyCheckedDate?.ifBlank { "—" } ?: "—"})",
                                         "ማስታወሻ፡- ንብረቱ ቢጠፋ ወይም ቢበላሽ በዕለቱ ለንብረት ክፍል/ ለሚመለከተው አካል እንዲያሳውቁ እንዲሁም ከንብረት ክፍል ፈቃድ ውጭ ለሌላ ተጠቃሚ ማስተላለፍ የተከለከለ ነው፡፡"
@@ -664,7 +664,7 @@ fun FinanceSubdivisionTab(
                                 fileName = "WKU_Dept_Property_Handover_$monthLabel",
                                 reportTitle = "ቋሚ ንብረት መረከቢያ ቅጽ — $deptTitle ($monthLabel)",
                                 fiscalYear = settings.fiscalYear,
-                                headers = listOf("ተ.ቁ", "የዕቃው ዓይነት", "ፋብሪካ ቁ.", "ምዝገባ ቁ.", "መለኪያ", "ብዛት", "ያንዱ ዋጋ", "ጠቅላላ ዋጋ", "ሁኔታ", "ፊርማ"),
+                                headers = listOf("ተ.ቁ", "የዕቃው ዓይነት", "ፋብሪካ ቁ.", "ምዝገባ ቁ.", "መለኪያ", "ብዛት", "ያንዱ ዋጋ", "ጠቅላላ ዋጋ", "ሁኔታ", "ማረጋገጫ"),
                                 rows = list.mapIndexed { idx, a ->
                                     listOf(
                                         (idx + 1).toString(),
@@ -676,7 +676,7 @@ fun FinanceSubdivisionTab(
                                         MediaAndExportUtils.formatBirr(a.unitValueBirr),
                                         MediaAndExportUtils.formatBirr(a.totalValueBirr),
                                         assetConditionLabel(a.condition),
-                                        a.receiverSignature.ifBlank { if (a.handoverSigned) "ተፈርሟል" else "—" }
+                                        a.receiverSignature.ifBlank { if (a.handoverSigned) "ተረጋግጧል" else "—" }
                                     )
                                 },
                                 summaryLines = listOf(
@@ -698,7 +698,7 @@ fun FinanceSubdivisionTab(
                                     "ተ.ቁ", "ክፍል", "ወር", "ቀን", "የዕቃው ዓይነት",
                                     "የፋብሪካ ቁጥር", "የምዝገባ ቁጥር", "መለኪያ", "ብዛት",
                                     "ያንዱ ዋጋ", "ጠቅላላ ዋጋ", "ሁኔታ", "የተረካቢ ስም",
-                                    "የተረካቢ ፊርማ", "የአስረካቢ ስም", "የአስረካቢ ክፍል",
+                                    "የተረካቢ ማረጋገጫ", "የአስረካቢ ስም", "የአስረካቢ ክፍል",
                                     "የሥራ መደብ", "ንብረት ክፍል", "ታዛቢ 1", "ታዛቢ 2",
                                     "የወርሃዊ ፍተሻ ሁኔታ", "የፍተሻ ቀን", "የፍተሻ ማስታወሻ", "ማስታወሻ"
                                 ),
@@ -894,7 +894,7 @@ fun FinanceSubdivisionTab(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = handoverSigned, onCheckedChange = { handoverSigned = it })
-                            Text("ርክክብ ፊርማ ተረጋግጧል", style = MaterialTheme.typography.bodySmall)
+                            Text("ርክክብ ተረጋግጧል", style = MaterialTheme.typography.bodySmall)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = yearEnd, onCheckedChange = { yearEnd = it })
@@ -1042,7 +1042,7 @@ fun FinanceSubdivisionTab(
                     Text("3. አጠቃላይ ወጪ: ${MediaAndExportUtils.formatBirr(metrics.totalExpense)}", color = AlertCrimson)
                     Text("4. የተጣራ ቀሪ ሒሳብ: ${MediaAndExportUtils.formatBirr(metrics.netFinanceBalance)}", fontWeight = FontWeight.Bold)
                     Text("5. የጾም ዳቦ ገቢ: ${MediaAndExportUtils.formatBirr(metrics.breadNetRevenue)}")
-                    Text("6. የዕቅድ አፈጻጸም: ${String.format(Locale.US, "%.1f", metrics.planExecutionPercent)}%")
+                    Text("6. የዕቅድ አፈጻጸም፡ በተጨባጭ ሥራና ሪፖርት የተረጋገጠ", color = MaterialTheme.colorScheme.primary)
                     Text("ያቀረበው: ${settings.leaderTitle} (${settings.leaderNamePlaceholder})", style = MaterialTheme.typography.bodySmall)
                 }
             },

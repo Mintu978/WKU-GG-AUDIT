@@ -399,6 +399,8 @@ class FinanceBreadRepository(
             val uid = requireUid()
             val docRef = db.collection("bread_merchant_logs").document()
             path = docRef.path
+            val effectiveUnpaid = if (log.settled) 0.0 else log.unpaidCreditToday.coerceAtLeast(0.0)
+            val effectiveSettled = log.settled || effectiveUnpaid <= 0.0
             val payload = mapOf(
                 "workspaceId" to WORKSPACE_ID,
                 "dailyReportId" to log.dailyReportId.ifBlank { "standalone" }.take(128),
@@ -407,9 +409,9 @@ class FinanceBreadRepository(
                 "grade" to log.grade.trim().take(60),
                 "breadCount" to log.breadCount.coerceAtLeast(0L),
                 "breadBirr" to log.breadBirr.coerceAtLeast(0.0),
-                "unpaidCreditToday" to log.unpaidCreditToday.coerceAtLeast(0.0),
+                "unpaidCreditToday" to effectiveUnpaid,
                 "yesterdayCreditCollected" to log.yesterdayCreditCollected.coerceAtLeast(0.0),
-                "settled" to (log.unpaidCreditToday <= 0.0),
+                "settled" to effectiveSettled,
                 "createdBy" to uid,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -434,6 +436,8 @@ class FinanceBreadRepository(
         val path = "bread_merchant_logs/$logId"
         return try {
             requireUid()
+            val effectiveUnpaid = if (log.settled) 0.0 else log.unpaidCreditToday.coerceAtLeast(0.0)
+            val effectiveSettled = log.settled || effectiveUnpaid <= 0.0
             OfflineFormSyncManager.updateDocument(
                 db = db,
                 collection = "bread_merchant_logs",
@@ -444,9 +448,9 @@ class FinanceBreadRepository(
                     "grade" to log.grade.trim().take(60),
                     "breadCount" to log.breadCount.coerceAtLeast(0L),
                     "breadBirr" to log.breadBirr.coerceAtLeast(0.0),
-                    "unpaidCreditToday" to log.unpaidCreditToday.coerceAtLeast(0.0),
+                    "unpaidCreditToday" to effectiveUnpaid,
                     "yesterdayCreditCollected" to log.yesterdayCreditCollected.coerceAtLeast(0.0),
-                    "settled" to (log.unpaidCreditToday <= 0.0),
+                    "settled" to effectiveSettled,
                     "updatedAt" to FieldValue.serverTimestamp()
                 ),
                 labelAmharic = "የነጋዴ መዝገብ ማስተካከያ"
@@ -489,7 +493,6 @@ class FinanceBreadRepository(
                 documentId = logId,
                 updates = mapOf(
                     "unpaidCreditToday" to 0.0,
-                    "yesterdayCreditCollected" to collectedAmount.coerceAtLeast(0.0),
                     "settled" to true,
                     "updatedAt" to FieldValue.serverTimestamp()
                 ),

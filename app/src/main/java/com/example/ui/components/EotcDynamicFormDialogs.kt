@@ -61,7 +61,7 @@ private val EOTC_FIELD_TYPES = listOf(
     EotcFieldTypeOption("date", "ቀን"),
     EotcFieldTypeOption("checkbox", "አዎ/አይ"),
     EotcFieldTypeOption("photo", "ፎቶ ማስረጃ"),
-    EotcFieldTypeOption("signature", "ፊርማ")
+    EotcFieldTypeOption("signature", "ማረጋገጫ")
 )
 
 private val EOTC_QUICK_FIELDS = listOf(
@@ -72,7 +72,7 @@ private val EOTC_QUICK_FIELDS = listOf(
     "የቃለ ዓዋዲ ተገዢነት" to "checkbox",
     "የማስተካከያ ሀሳብ" to "multiline",
     "የማስረጃ ፎቶ" to "photo",
-    "የኦዲተር ፊርማ" to "signature"
+    "የኦዲተር ማረጋገጫ" to "signature"
 )
 
 private val EOTC_PRESETS = listOf(
@@ -89,7 +89,7 @@ private val EOTC_PRESETS = listOf(
             "ዋና ዋና ግኝቶችና ጥንካሬዎች|multiline|req",
             "የማስተካከያ ሀሳብ (CAP)|multiline|opt",
             "የማስረጃ ፎቶ|photo|opt",
-            "የኦዲተር ስምና ፊርማ|signature|req"
+            "የኦዲተር ስምና ማረጋገጫ|signature|req"
         )
     ),
     EotcPresetTemplate(
@@ -102,9 +102,9 @@ private val EOTC_PRESETS = listOf(
             "ክፍል / ፕሮግራም|text|req",
             "የደረሰኝ ቁጥር|text|req",
             "የገንዘብ መጠን (ብር)|currency|req",
-            "ህጋዊ ደረሰኝና ፊርማ አለው?|checkbox|opt",
+            "ህጋዊ ደረሰኝና ማረጋገጫ አለው?|checkbox|opt",
             "የደረሰኝ ፎቶ|photo|opt",
-            "የፋይናንስ ኦዲተር ፊርማ|signature|req"
+            "የፋይናንስ ኦዲተር ማረጋገጫ|signature|req"
         )
     ),
     EotcPresetTemplate(
@@ -117,9 +117,9 @@ private val EOTC_PRESETS = listOf(
             "የንብረቱ ስምና ኮድ|text|req",
             "የተቆጠረ ብዛት|number|req",
             "የንብረቱ ሁኔታ (ጥሩ/ጉዳት)|text|req",
-            "የርክክብ ፊርማ ተሟልቷል?|checkbox|opt",
+            "የርክክብ ማረጋገጫ ተሟልቷል?|checkbox|opt",
             "የንብረት ፎቶ|photo|opt",
-            "የተረካቢና ኦዲተር ፊርማ|signature|req"
+            "የተረካቢና ኦዲተር ማረጋገጫ|signature|req"
         )
     )
 )
@@ -706,7 +706,7 @@ fun EotcFillDynamicFormDialog(
                                     value = values[label].orEmpty(),
                                     onValueChange = { values[label] = it },
                                     label = { Text(displayLabel) },
-                                    supportingText = { Text("ስምና ዲጂታል ፊርማ ማረጋገጫ") },
+                                    supportingText = { Text("ስምና ዲጂታል ማረጋገጫ") },
                                     leadingIcon = {
                                         Icon(Icons.Filled.VerifiedUser, contentDescription = null)
                                     },

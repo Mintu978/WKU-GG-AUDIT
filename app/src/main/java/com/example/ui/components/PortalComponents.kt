@@ -149,6 +149,9 @@ fun OfficialInstitutionalHeader(
     onOpenProfile: (() -> Unit)? = null,
     onOpenAdmin: (() -> Unit)? = null,
     isAdminSelected: Boolean = false,
+    unreadNotificationCount: Int = 0,
+    onOpenNotifications: (() -> Unit)? = null,
+    isNotificationsSelected: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -203,6 +206,40 @@ fun OfficialInstitutionalHeader(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp)
                     )
+                }
+
+                // Notification Center Bell with live unread badge (48dp touch target)
+                if (onOpenNotifications != null) {
+                    IconButton(
+                        onClick = onOpenNotifications,
+                        modifier = Modifier.testTag("header_open_notifications_button")
+                    ) {
+                        BadgedBox(
+                            badge = {
+                                if (unreadNotificationCount > 0) {
+                                    Badge(
+                                        containerColor = AlertCrimson,
+                                        contentColor = Color.White
+                                    ) {
+                                        Text(
+                                            text = if (unreadNotificationCount > 99) "99+" else unreadNotificationCount.toString(),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Notifications,
+                                contentDescription = "ማሳወቂያዎች",
+                                tint = if (isNotificationsSelected || unreadNotificationCount > 0) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
                 }
 
                 // Theme Toggle Button (48dp touch target)

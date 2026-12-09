@@ -125,7 +125,7 @@ fun EotcFinalReportFinancialCard(
         FinMetricLine("በጠቅላላ ጉባኤ የጸደቀ በጀት", MediaAndExportUtils.formatBirr(settings.gaApprovedBudget), HeritageGold)
         FinMetricLine(
             "ድልድል / የወጣ ወጪ",
-            "${MediaAndExportUtils.formatBirr(metrics.totalAllocatedBudget)} / ${MediaAndExportUtils.formatBirr(metrics.totalSpentBudget)} (${String.format(Locale.US, "%.1f", budgetUtilPct)}%)"
+            "${MediaAndExportUtils.formatBirr(metrics.totalAllocatedBudget)} / ${MediaAndExportUtils.formatBirr(metrics.totalSpentBudget)}"
         )
         FinMetricLine("ቀሪ በጀት", MediaAndExportUtils.formatBirr(metrics.remainingBudget))
 
@@ -259,7 +259,7 @@ fun EotcFinalReportFinancialCard(
         )
         FinMetricLine(
             "ቋሚ ንብረት ቆጠራ (${fixedAssets.size} መዛግብት)",
-            "ብዛት: $totalAssetUnits • ርክክብ ፊርማ: $handoverSignedAssets • የማዕከል ርክክብ: $yearEndHandoverAssets"
+            "ብዛት: $totalAssetUnits • ርክክብ ማረጋገጫ: $handoverSignedAssets • የማዕከል ርክክብ: $yearEndHandoverAssets"
         )
         FinMetricLine(
             "የክፍላት ንብረት ቆጠራ (${developmentAssets.size} መዛግብት)",
@@ -326,16 +326,16 @@ fun EotcFinalReportFinancialCard(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "ተሰብሳቢ ሒሳብ ከጠቅላላ ሀብት: ${String.format(Locale.US, "%.1f", balanceSheet.receivableToAssetsPct)}%",
+                        text = "ተሰብሳቢ ሒሳብ፡ ${MediaAndExportUtils.formatBirr(balanceSheet.receivables)}",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = recRiskColor
                     )
                     Text(
                         text = if (balanceSheet.isReceivableHighRisk) {
-                            "ማስጠንቀቂያ (የማኅበረ ቅዱሳን መስፈርት)፡ ተሰብሳቢ ሒሳብ ከጠቅላላ ሀብት 20% እና በላይ በመድረሱ አስቸኳይ የመሰብሰብ እርምጃ ያስፈልጋል።"
+                            "ማስጠንቀቂያ (የማኅበረ ቅዱሳን መስፈርት)፡ ተሰብሳቢ ሒሳብ ከፍተኛ ደረጃ ላይ በመድረሱ አስቸኳይ የመሰብሰብ እርምጃ ያስፈልጋል።"
                         } else {
-                            "ተሰብሳቢ ሒሳብ ከጠቅላላ ሀብት ከ20% በታች በመሆኑ በጤናማ ክትትል ሥር ይገኛል።"
+                            "ተሰብሳቢ ሒሳብ በጤናማ የቁጥጥር ደረጃ ላይ ይገኛል።"
                         },
                         style = MaterialTheme.typography.bodySmall
                     )

@@ -690,6 +690,43 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["workspaceId", "documentRefNo", "trainingTitle", "trainingDate", "overallRating", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AppNotificationItem": {
+      "title": "AppNotificationItem",
+      "description": "In-app and push notification record synced across user devices with category, deep link, thread grouping, and read status.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "category": { "type": "string", "enum": ["direct_message", "social_interaction", "system_security", "digest"] },
+        "title": { "type": "string", "maxLength": 160 },
+        "body": { "type": "string", "maxLength": 600 },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "threadKey": { "type": "string", "maxLength": 100 },
+        "deepLinkRoute": { "type": "string", "maxLength": 60 },
+        "deepLinkChannel": { "type": "string", "maxLength": 80 },
+        "deepLinkTargetId": { "type": "string", "maxLength": 100 },
+        "imageBase64": { "type": "string", "maxLength": 120000 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "recipientUid", "category", "title", "body", "read", "createdAt", "updatedAt"]
+    },
+    "UserDeviceToken": {
+      "title": "UserDeviceToken",
+      "description": "Firebase Cloud Messaging (FCM) device token registered for push notification delivery and cleared on logout.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "token": { "type": "string", "maxLength": 512 },
+        "platform": { "type": "string", "enum": ["android", "ios", "web"] },
+        "appVersion": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "uid", "token", "platform", "updatedAt"]
     }
   },
   "firestore": {
@@ -800,6 +837,14 @@
     "/training_reports/{reportId}": {
       "schema": { "$ref": "#/entities/TrainingReport" },
       "description": "Training reports inside Operations Audit (የስልጠና ሪፖርት)."
+    },
+    "/user_notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AppNotificationItem" },
+      "description": "Per-user in-app and push notification feed synced across devices."
+    },
+    "/user_device_tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/UserDeviceToken" },
+      "description": "Per-user Firebase Cloud Messaging device tokens."
     }
   }
 }

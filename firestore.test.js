@@ -1629,8 +1629,216 @@ test("Monthly Consolidated Audit Summaries & Course Inspection Reports enforce R
   await assertSucceeds(ownerDb.collection("course_inspection_reports").doc("ci_1").delete());
 });
 
+test("Strategic Plan Tasks (ኦዲት ክፍል ዕቅድ) are strictly Owner-only for create, update, and delete", async () => {
+  await seedApprovedUsers();
+  const ts = pastDate(5000);
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const auditorDb = testEnv.authenticatedContext(AUDITOR_UID).firestore();
 
+  const taskPayload = {
+    workspaceId: WORKSPACE_ID,
+    divisionCode: "DIV1_MAIN",
+    taskCode: "SP-01",
+    departmentId: "dept_audit",
+    titleAmharic: "የ10ሩ ክፍላት ዓመታዊ ዕቅድ ክትትል",
+    kpiMetric: "የተከናወኑ ኢንስፔክሽኖች",
+    weightPoints: 20,
+    targetCount: 10,
+    q1Done: 2,
+    q2Done: 0,
+    q3Done: 0,
+    q4Done: 0,
+    status: "in_progress",
+    notes: "Q1 started",
+    createdBy: OWNER_UID,
+    createdAt: ts,
+    updatedAt: ts,
+  };
 
+  // Admin & Auditor CANNOT create strategic plan tasks
+  await assertFails(
+    adminDb.collection("strategic_plan_tasks").doc("sp_1").set({ ...taskPayload, createdBy: ADMIN_UID })
+  );
+  await assertFails(
+    auditorDb.collection("strategic_plan_tasks").doc("sp_1").set({ ...taskPayload, createdBy: AUDITOR_UID })
+  );
 
+  // Owner CAN create, update, and delete strategic plan tasks
+  await assertSucceeds(ownerDb.collection("strategic_plan_tasks").doc("sp_1").set(taskPayload));
+  await assertSucceeds(auditorDb.collection("strategic_plan_tasks").where("workspaceId", "==", WORKSPACE_ID).get());
 
+  // Admin CANNOT update strategic plan tasks anymore
+  await assertFails(
+    adminDb.collection("strategic_plan_tasks").doc("sp_1").update({
+      q1Done: 5,
+      status: "completed",
+      updatedAt: pastDate(2000),
+    })
+  );
 
+  // Owner CAN update and delete
+  await assertSucceeds(
+    ownerDb.collection("strategic_plan_tasks").doc("sp_1").update({
+      q1Done: 4,
+      status: "in_progress",
+      updatedAt: pastDate(1500),
+    })
+  );
+  await assertFails(adminDb.collection("strategic_plan_tasks").doc("sp_1").delete());
+  await assertSucceeds(ownerDb.collection("strategic_plan_tasks").doc("sp_1").delete());
+});
+
+test("Password change fast-path works for Owner and Self even on legacy user docs, and denies non-owner resets", async () => {
+  await seedApprovedUsers();
+  const LEGACY_UID = "legacy_user_77";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(LEGACY_UID).set({
+      uid: LEGACY_UID,
+      workspaceId: WORKSPACE_ID,
+      displayName: "Legacy Member",
+      email: "legacy@example.com",
+      requestedRole: "auditor",
+      role: "auditor",
+      status: "approved",
+      responsibility: "x".repeat(95), // Legacy >60 chars field
+      createdAt: pastDate(10000),
+      updatedAt: pastDate(10000),
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const legacyDb = testEnv.authenticatedContext(LEGACY_UID).firestore();
+
+  // Owner CAN reset legacy user's password via fast-path
+  await assertSucceeds(
+    ownerDb.collection("users").doc(LEGACY_UID).update({
+      portalPasswordHash: "pbkdf2_v1$c2FsdDE=$aGFzaDE=",
+      passwordResetBy: OWNER_UID,
+      passwordUpdatedAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Self CAN change own password via fast-path
+  await assertSucceeds(
+    legacyDb.collection("users").doc(LEGACY_UID).update({
+      portalPasswordHash: "pbkdf2_v1$c2FsdDI=$aGFzaDI=",
+      passwordUpdatedAt: pastDate(1500),
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  // Admin CANNOT reset another user's password
+  await assertFails(
+    adminDb.collection("users").doc(LEGACY_UID).update({
+      portalPasswordHash: "pbkdf2_v1$c2FsdDM=$aGFzaDM=",
+      passwordResetBy: ADMIN_UID,
+      passwordUpdatedAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Self CANNOT piggyback role escalation onto password fast-path
+  await assertFails(
+    legacyDb.collection("users").doc(LEGACY_UID).update({
+      portalPasswordHash: "pbkdf2_v1$c2FsdDQ=$aGFzaDQ=",
+      role: "owner",
+      passwordUpdatedAt: pastDate(500),
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+test("User Notifications & FCM Device Tokens enforce strict per-recipient and per-device isolation", async () => {
+  await seedApprovedUsers();
+  const ts = pastDate(4000);
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const auditorDb = testEnv.authenticatedContext(AUDITOR_UID).firestore();
+
+  const notifPayload = {
+    workspaceId: WORKSPACE_ID,
+    recipientUid: AUDITOR_UID,
+    category: "system_security",
+    title: "የይለፍ ቃል ተቀይሯል",
+    body: "የመግቢያ የይለፍ ቃልዎ በኃላፊ ታድሷል።",
+    senderName: "Department Owner",
+    senderUid: OWNER_UID,
+    threadKey: "security_password",
+    deepLinkRoute: "profile",
+    deepLinkChannel: "",
+    deepLinkTargetId: "",
+    imageBase64: "",
+    read: false,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Owner can create a notification for Auditor
+  await assertSucceeds(ownerDb.collection("user_notifications").doc("notif_1").set(notifPayload));
+
+  // Invalid category rejected
+  await assertFails(
+    ownerDb.collection("user_notifications").doc("notif_bad_cat").set({
+      ...notifPayload,
+      category: "spam_blast",
+    })
+  );
+
+  // Recipient (Auditor) CAN list, read, and mark own notification as read
+  await assertSucceeds(
+    auditorDb.collection("user_notifications")
+      .where("workspaceId", "==", WORKSPACE_ID)
+      .where("recipientUid", "==", AUDITOR_UID)
+      .get()
+  );
+  await assertSucceeds(
+    auditorDb.collection("user_notifications").doc("notif_1").update({
+      read: true,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Another user (Admin) CANNOT read or mark Auditor's notifications
+  await assertFails(adminDb.collection("user_notifications").doc("notif_1").get());
+  await assertFails(
+    adminDb.collection("user_notifications").doc("notif_1").update({
+      read: false,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Recipient CAN delete own notification
+  await assertSucceeds(auditorDb.collection("user_notifications").doc("notif_1").delete());
+
+  // FCM Device Tokens: strictly per-user isolation
+  const tokenPayload = {
+    workspaceId: WORKSPACE_ID,
+    uid: AUDITOR_UID,
+    token: "fcm_sample_device_token_1234567890abcdef",
+    platform: "android",
+    appVersion: "1.0.0",
+    updatedAt: ts,
+  };
+  await assertSucceeds(auditorDb.collection("user_device_tokens").doc("auditor_tok_1").set(tokenPayload));
+  await assertSucceeds(
+    auditorDb.collection("user_device_tokens").doc("auditor_tok_1").update({
+      token: "fcm_sample_device_token_refreshed_987654321",
+      updatedAt: pastDate(1000),
+    })
+  );
+  // Another user (even Owner/Admin) CANNOT read, spoof, or delete Auditor's device token
+  await assertFails(adminDb.collection("user_device_tokens").doc("auditor_tok_1").get());
+  await assertFails(ownerDb.collection("user_device_tokens").doc("auditor_tok_1").get());
+  await assertFails(
+    adminDb.collection("user_device_tokens").doc("spoof_tok").set({
+      ...tokenPayload,
+      uid: AUDITOR_UID,
+    })
+  );
+  await assertFails(adminDb.collection("user_device_tokens").doc("auditor_tok_1").delete());
+  // Token owner CAN delete own token on logout
+  await assertSucceeds(auditorDb.collection("user_device_tokens").doc("auditor_tok_1").delete());
+});

@@ -718,6 +718,33 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidAppNotification(data) {
+      return isWorkspaceDoc(data) &&
+        data.recipientUid is string && data.recipientUid.size() >= 1 && data.recipientUid.size() <= 128 &&
+        data.category in ['direct_message', 'social_interaction', 'system_security', 'digest'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.body is string && data.body.size() <= 600 &&
+        isValidOptionalString(data, 'senderName', 120) &&
+        isValidOptionalString(data, 'senderUid', 128) &&
+        isValidOptionalString(data, 'threadKey', 100) &&
+        isValidOptionalString(data, 'deepLinkRoute', 60) &&
+        isValidOptionalString(data, 'deepLinkChannel', 80) &&
+        isValidOptionalString(data, 'deepLinkTargetId', 100) &&
+        isValidOptionalString(data, 'imageBase64', 120000) &&
+        data.read is bool &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUserDeviceToken(data) {
+      return isWorkspaceDoc(data) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.token is string && data.token.size() >= 10 && data.token.size() <= 512 &&
+        data.platform in ['android', 'ios', 'web'] &&
+        isValidOptionalString(data, 'appVersion', 40) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     // --- COLLECTION RULES ---
 
     // 1. Users & RBAC Approval Gate (Strict Owner-Only Database Isolation)
@@ -740,39 +767,59 @@ service cloud.firestore {
 
       allow update: if isSignedIn() &&
         isValidId(userId) &&
-        isValidUserProfile(incoming()) &&
-        incoming().uid == existing().uid &&
-        incoming().workspaceId == existing().workspaceId &&
-        incoming().createdAt == existing().createdAt &&
         (
-          // Single Owner: exclusive approval, promotion (visitor/auditor/admin/sira_asfetsami/maekel ONLY for others), group assignment, profile editing, and password reset control
-          (isOwner() &&
-            (
-              (request.auth.uid != userId && incoming().role in ['visitor', 'auditor', 'admin', 'sira_asfetsami', 'maekel']) ||
-              (request.auth.uid == userId && incoming().role == 'owner' && incoming().status == 'approved')
-            ) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'requestedRole', 'role', 'status', 'department', 'batch', 'serviceDepartment', 'responsibility', 'phone', 'sex', 'idNumber', 'yenesehaAbat', 'assignedGroup', 'portalPasswordHash', 'passwordResetBy', 'passwordUpdatedAt', 'updatedAt'])) ||
-          // Atomic Ownership Transfer (target becomes owner while current owner atomically becomes admin & system_settings/global records ownerUid)
-          (isOwner() &&
-            request.auth.uid != userId &&
-            existing().status == 'approved' &&
-            incoming().role == 'owner' &&
-            incoming().status == 'approved' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'assignedGroup', 'updatedAt']) &&
-            getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' &&
-            getAfter(/databases/$(database)/documents/system_settings/global).data.ownerUid == userId) ||
-          (isOwner() &&
-            request.auth.uid == userId &&
-            incoming().role == 'admin' &&
-            incoming().status == 'approved' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'assignedGroup', 'updatedAt']) &&
-            getAfter(/databases/$(database)/documents/system_settings/global).data.ownerUid is string &&
-            getAfter(/databases/$(database)/documents/system_settings/global).data.ownerUid.size() > 0 &&
-            getAfter(/databases/$(database)/documents/system_settings/global).data.ownerUid != request.auth.uid &&
-            getAfter(/databases/$(database)/documents/users/$(getAfter(/databases/$(database)/documents/system_settings/global).data.ownerUid)).data.role == 'owner') ||
+          // Fast-path 1: Signed-in user changing their own portal password
+          (request.auth.uid == userId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['portalPasswordHash', 'passwordUpdatedAt', 'updatedAt']) &&
+            incoming().portalPasswordHash is string &&
+            incoming().portalPasswordHash.size() >= 1 &&
+            incoming().portalPasswordHash.size() <= 256 &&
+            isValidTimestamp(incoming().passwordUpdatedAt) &&
+            isValidTimestamp(incoming().updatedAt)) ||
           // Self: edit personal profile metadata or own portal password hash (never role, status, assignedGroup, or passwordResetBy)
           (request.auth.uid == userId &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'department', 'batch', 'serviceDepartment', 'responsibility', 'phone', 'sex', 'idNumber', 'yenesehaAbat', 'portalPasswordHash', 'passwordUpdatedAt', 'updatedAt']))
+            isValidUserProfile(incoming()) &&
+            incoming().uid == existing().uid &&
+            incoming().workspaceId == existing().workspaceId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'department', 'batch', 'serviceDepartment', 'responsibility', 'phone', 'sex', 'idNumber', 'yenesehaAbat', 'portalPasswordHash', 'passwordUpdatedAt', 'updatedAt'])) ||
+          // Single Owner-guarded block (evaluates isOwner() at most once to stay well under the expression limit)
+          (isOwner() && (
+            // Fast-path 2: Owner resetting any user's portal password (immune to legacy profile field variations)
+            (incoming().diff(existing()).affectedKeys().hasOnly(['portalPasswordHash', 'passwordResetBy', 'passwordUpdatedAt', 'updatedAt']) &&
+              incoming().portalPasswordHash is string &&
+              incoming().portalPasswordHash.size() >= 1 &&
+              incoming().portalPasswordHash.size() <= 256 &&
+              isValidOptionalString(incoming(), 'passwordResetBy', 128) &&
+              isValidTimestamp(incoming().passwordUpdatedAt) &&
+              isValidTimestamp(incoming().updatedAt)) ||
+            (isValidUserProfile(incoming()) &&
+              incoming().uid == existing().uid &&
+              incoming().workspaceId == existing().workspaceId &&
+              incoming().createdAt == existing().createdAt &&
+              (
+                // Single Owner: exclusive approval, promotion (visitor/auditor/admin/sira_asfetsami/maekel ONLY for others), group assignment, profile editing, and password reset control
+                (((request.auth.uid != userId && incoming().role in ['visitor', 'auditor', 'admin', 'sira_asfetsami', 'maekel']) ||
+                  (request.auth.uid == userId && incoming().role == 'owner' && incoming().status == 'approved')) &&
+                  incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'requestedRole', 'role', 'status', 'department', 'batch', 'serviceDepartment', 'responsibility', 'phone', 'sex', 'idNumber', 'yenesehaAbat', 'assignedGroup', 'portalPasswordHash', 'passwordResetBy', 'passwordUpdatedAt', 'updatedAt'])) ||
+                // Atomic Ownership Transfer (target becomes owner while current owner atomically becomes admin & system_settings/global records ownerUid)
+                (request.auth.uid != userId &&
+                  existing().status == 'approved' &&
+                  incoming().role == 'owner' &&
+                  incoming().status == 'approved' &&
+                  incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'assignedGroup', 'updatedAt']) &&
+                  getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' &&
+                  getAfter(/databases/$(database)/documents/system_settings/global).data.ownerUid == userId) ||
+                (request.auth.uid == userId &&
+                  incoming().role == 'admin' &&
+                  incoming().status == 'approved' &&
+                  incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'assignedGroup', 'updatedAt']) &&
+                  getAfter(/databases/$(database)/documents/system_settings/global).data.ownerUid is string &&
+                  getAfter(/databases/$(database)/documents/system_settings/global).data.ownerUid.size() > 0 &&
+                  getAfter(/databases/$(database)/documents/system_settings/global).data.ownerUid != request.auth.uid &&
+                  getAfter(/databases/$(database)/documents/users/$(getAfter(/databases/$(database)/documents/system_settings/global).data.ownerUid)).data.role == 'owner')
+              ))
+          ))
         );
 
       allow delete: if isOwner() && isValidId(userId) && request.auth.uid != userId;
@@ -852,27 +899,24 @@ service cloud.firestore {
       allow delete: if isOwner() && isValidId(deptId);
     }
 
-    // 5. Strategic Plan Tasks & Annual Goals (Admin/Owner Write; Approved Members & Visitors Read-Only)
+    // 5. Strategic Plan Tasks & Annual Goals (Strictly Owner-Only Write; Approved Members & Visitors Read-Only)
     match /strategic_plan_tasks/{taskId} {
       allow get: if (isApprovedMember() || isVisitor()) && isValidId(taskId);
       allow list: if (isApprovedMember() || isVisitor()) && existing().workspaceId == 'wku_audit_main';
 
-      allow create: if isAdminOrOwner() &&
+      allow create: if isOwner() &&
         isValidId(taskId) &&
         incoming().createdBy == request.auth.uid &&
         incoming().keys().hasAll(['workspaceId', 'divisionCode', 'taskCode', 'departmentId', 'titleAmharic', 'kpiMetric', 'weightPoints', 'targetCount', 'q1Done', 'q2Done', 'q3Done', 'q4Done', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['workspaceId', 'divisionCode', 'taskCode', 'departmentId', 'titleAmharic', 'kpiMetric', 'weightPoints', 'targetCount', 'q1Done', 'q2Done', 'q3Done', 'q4Done', 'status', 'notes', 'createdBy', 'createdAt', 'updatedAt']) &&
         isValidStrategicPlanTask(incoming());
 
-      allow update: if isAdminOrOwner() &&
+      allow update: if isOwner() &&
         isValidId(taskId) &&
         isValidStrategicPlanTask(incoming()) &&
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt &&
-        (
-          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['divisionCode', 'taskCode', 'departmentId', 'titleAmharic', 'kpiMetric', 'weightPoints', 'targetCount', 'q1Done', 'q2Done', 'q3Done', 'q4Done', 'status', 'notes', 'updatedAt'])) ||
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['q1Done', 'q2Done', 'q3Done', 'q4Done', 'status', 'notes', 'updatedAt']))
-        );
+        incoming().diff(existing()).affectedKeys().hasOnly(['divisionCode', 'taskCode', 'departmentId', 'titleAmharic', 'kpiMetric', 'weightPoints', 'targetCount', 'q1Done', 'q2Done', 'q3Done', 'q4Done', 'status', 'notes', 'updatedAt']);
 
       allow delete: if isOwner() && isValidId(taskId);
     }
@@ -1374,6 +1418,62 @@ service cloud.firestore {
         );
 
       allow delete: if isOwner() && isValidId(reportId);
+    }
+
+    // 28. Per-User In-App & Push Notifications (Recipient-scoped read/mark-read/delete; workspace-scoped create)
+    match /user_notifications/{notificationId} {
+      allow get: if isSignedIn() && isValidId(notificationId) && existing().recipientUid == request.auth.uid;
+      allow list: if isSignedIn() &&
+        existing().workspaceId == 'wku_audit_main' &&
+        existing().recipientUid == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+        isValidId(notificationId) &&
+        (
+          isApprovedMember() ||
+          (isVisitor() && incoming().recipientUid == request.auth.uid)
+        ) &&
+        incoming().keys().hasAll(['workspaceId', 'recipientUid', 'category', 'title', 'body', 'read', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'recipientUid', 'category', 'title', 'body', 'senderName', 'senderUid', 'threadKey', 'deepLinkRoute', 'deepLinkChannel', 'deepLinkTargetId', 'imageBase64', 'read', 'createdAt', 'updatedAt']) &&
+        isValidAppNotification(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(notificationId) &&
+        existing().recipientUid == request.auth.uid &&
+        incoming().recipientUid == existing().recipientUid &&
+        incoming().workspaceId == existing().workspaceId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']) &&
+        incoming().read is bool &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow delete: if isSignedIn() && isValidId(notificationId) && (existing().recipientUid == request.auth.uid || isOwner());
+    }
+
+    // 29. Per-User FCM Device Tokens (Strictly owner-of-device read/write/delete)
+    match /user_device_tokens/{tokenId} {
+      allow get: if isSignedIn() && isValidId(tokenId) && existing().uid == request.auth.uid;
+      allow list: if isSignedIn() &&
+        existing().workspaceId == 'wku_audit_main' &&
+        existing().uid == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+        isValidId(tokenId) &&
+        incoming().uid == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'uid', 'token', 'platform', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'uid', 'token', 'platform', 'appVersion', 'updatedAt']) &&
+        isValidUserDeviceToken(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(tokenId) &&
+        existing().uid == request.auth.uid &&
+        incoming().uid == request.auth.uid &&
+        incoming().workspaceId == existing().workspaceId &&
+        incoming().keys().hasAll(['workspaceId', 'uid', 'token', 'platform', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'uid', 'token', 'platform', 'appVersion', 'updatedAt']) &&
+        isValidUserDeviceToken(incoming());
+
+      allow delete: if isSignedIn() && isValidId(tokenId) && existing().uid == request.auth.uid;
     }
   }
 }

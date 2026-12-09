@@ -416,7 +416,7 @@ fun OfficialCourseInspectionFormScreen(
 
             // Section ፭
             PortalCard {
-                Text("፭. ማረጋገጫና ፊርማ", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = HeritageGold)
+                Text("፭. ማረጋገጫ", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = HeritageGold)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text("ኦዲት ያደረገው/የታዘበው ባለሙያ", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -519,7 +519,7 @@ private fun buildCourseInspectionSections(
             "2. ያጋጠሙ ተደራራቢ ወይም ዋና ዋና ችግሮች/ክፍተቶች፡ ${rep.feedbackGaps.ifBlank { "—" }}",
             "3. ለቀጣይ ማሻሻያ የሚሰጡ ተጨማሪ የሙያ አስተያየቶችና ምክረ-ሐሳቦች፡ ${rep.feedbackRecommendations.ifBlank { "—" }}"
         ),
-        "፭. ማረጋገጫና ፊርማ" to listOf(
+        "፭. ማረጋገጫ" to listOf(
             "ኦዲት ያደረገው/የታዘበው ባለሙያ፡ ${rep.auditorName.ifBlank { "—" }} • ቀን፡ ${rep.auditorDate.ifBlank { "—" }}",
             "ሪፖርቱን ያረጋገጠው የክፍሉ ኃላፊ፡ ${com.example.data.model.resolveOwnerHeadName(rep.approverName, ownerHeadName).ifBlank { "—" }} • ቀን፡ ${rep.approverDate.ifBlank { "—" }}"
         )

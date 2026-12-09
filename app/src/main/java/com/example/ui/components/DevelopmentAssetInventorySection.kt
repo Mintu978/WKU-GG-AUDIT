@@ -529,7 +529,7 @@ private fun OfficialDepartmentHandoverFormCard(
                     FormTableCell("ያንዱ ዋጋ", 82.dp, isHeader = true, borderColor = borderColor)
                     FormTableCell("ጠቅላላ ዋጋ", 92.dp, isHeader = true, borderColor = borderColor)
                     FormTableCell("ንብረቱ ያለበት ሁኔታ", 108.dp, isHeader = true, borderColor = borderColor)
-                    FormTableCell("የተረካቢ ፊርማ", 96.dp, isHeader = true, borderColor = borderColor)
+                    FormTableCell("የተረካቢ ማረጋገጫ", 96.dp, isHeader = true, borderColor = borderColor)
                     if (canManage) {
                         FormTableCell("ድርጊት", 90.dp, isHeader = true, borderColor = borderColor)
                     }
@@ -577,7 +577,7 @@ private fun OfficialDepartmentHandoverFormCard(
                             )
                             FormTableCell(assetConditionLabel(item.condition), 108.dp, borderColor = borderColor, alignCenter = true)
                             FormTableCell(
-                                item.receiverSignature.ifBlank { if (item.handoverSigned) "ተፈርሟል ✓" else "—" },
+                                item.receiverSignature.ifBlank { if (item.handoverSigned) "ተረጋግጧል ✓" else "—" },
                                 96.dp,
                                 borderColor = borderColor,
                                 alignCenter = true
@@ -645,19 +645,19 @@ private fun OfficialDepartmentHandoverFormCard(
             // Exact Bottom Signatures from the photo
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 MetadataPairRow(
-                    leftLabel = "የተረካቢው ስም ፊርማ",
+                    leftLabel = "የተረካቢው ስም / ማረጋገጫ",
                     leftVal = listOfNotNull(
                         primary?.receiverName?.takeIf { it.isNotBlank() },
                         primary?.receiverSignature?.takeIf { it.isNotBlank() }
                     ).joinToString(" / "),
-                    rightLabel = "የአስረካቢ ስምና ፊርማ",
+                    rightLabel = "የአስረካቢ ስም / ማረጋገጫ",
                     rightVal = listOfNotNull(
                         primary?.giverName?.takeIf { it.isNotBlank() },
                         primary?.giverSignature?.takeIf { it.isNotBlank() }
                     ).joinToString(" / ")
                 )
                 Text(
-                    text = "ታዛቢ ስምና ፊርማ 1. ${primary?.observerOne?.ifBlank { "________________" } ?: "________________"}   2. ${primary?.observerTwo?.ifBlank { "________________" } ?: "________________"}",
+                    text = "ታዛቢ 1. ${primary?.observerOne?.ifBlank { "________________" } ?: "________________"}   2. ${primary?.observerTwo?.ifBlank { "________________" } ?: "________________"}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -920,7 +920,7 @@ fun DevelopmentAssetEditorDialog(
                 }
 
                 HorizontalDivider()
-                Text("የርክክብ ዝርዝርና ፊርማዎች", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Text("የርክክብ ዝርዝርና ማረጋገጫዎች", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(
                         value = receiverName,
@@ -964,14 +964,14 @@ fun DevelopmentAssetEditorDialog(
                     OutlinedTextField(
                         value = receiverSignature,
                         onValueChange = { receiverSignature = it },
-                        label = { Text("የተረካቢ ፊርማ") },
+                        label = { Text("የተረካቢ ማረጋገጫ") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
                         value = giverSignature,
                         onValueChange = { giverSignature = it },
-                        label = { Text("የአስረካቢ ፊርማ") },
+                        label = { Text("የአስረካቢ ማረጋገጫ") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -980,21 +980,21 @@ fun DevelopmentAssetEditorDialog(
                     OutlinedTextField(
                         value = observerOne,
                         onValueChange = { observerOne = it },
-                        label = { Text("ታዛቢ 1 ስምና ፊርማ") },
+                        label = { Text("ታዛቢ 1 ስምና ማረጋገጫ") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
                         value = observerTwo,
                         onValueChange = { observerTwo = it },
-                        label = { Text("ታዛቢ 2 ስምና ፊርማ") },
+                        label = { Text("ታዛቢ 2 ስምና ማረጋገጫ") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = handoverSigned, onCheckedChange = { handoverSigned = it })
-                    Text("የንብረት ርክክብ ፊርማ ተረጋግጧል", style = MaterialTheme.typography.bodySmall)
+                    Text("የንብረት ርክክብ ተረጋግጧል", style = MaterialTheme.typography.bodySmall)
                 }
                 OutlinedTextField(
                     value = notes,

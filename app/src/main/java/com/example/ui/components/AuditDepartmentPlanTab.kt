@@ -68,9 +68,7 @@ fun AuditDepartmentPlanTab(
     strategicTasks: List<StrategicPlanTask>,
     onUpdateTaskProgress: (taskId: String, q1: Double, q2: Double, q3: Double, q4: Double, status: String, notes: String, weight: Double?) -> Unit
 ) {
-    val canEdit = profile.role == UserRoles.OWNER ||
-        profile.role == UserRoles.ADMIN ||
-        profile.role == UserRoles.AUDITOR
+    val canEdit = profile.role == UserRoles.OWNER
 
     var selectedDivision by remember { mutableStateOf(PlanDivisionFilter.ALL) }
     var selectedStatus by remember { mutableStateOf(PlanStatusFilter.ALL) }

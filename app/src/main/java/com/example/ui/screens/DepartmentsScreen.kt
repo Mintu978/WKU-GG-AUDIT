@@ -2,9 +2,14 @@ package com.example.ui.screens
 
 import java.util.Locale
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -12,6 +17,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,129 +101,194 @@ fun DepartmentsScreen(
             onSaveGlobalSettings = onSaveGlobalSettings
         )
     } else {
+        var searchQuery by remember { mutableStateOf("") }
+        val filteredDepartments = remember(realTenDepartments, searchQuery) {
+            val q = searchQuery.trim()
+            if (q.isBlank()) realTenDepartments
+            else realTenDepartments.filter { dept ->
+                val charter = DepartmentSubClassCatalog.findCharterForDepartment(dept)
+                dept.amharicName.contains(q, ignoreCase = true) ||
+                    dept.englishName.contains(q, ignoreCase = true) ||
+                    dept.leaderNamePlaceholder.contains(q, ignoreCase = true) ||
+                    (charter?.subClasses?.any { it.amharicName.contains(q, ignoreCase = true) } == true)
+            }
+        }
+
         LazyColumn(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            // Superior Administrative Office: ጽሕፈት ቤት (NOT counted among the 10 departments)
-            item(key = "secretariat_office_header") {
-                SectionHeader(
-                    title = "ጽሕፈት ቤት — የክፍላት የበላይ አስተዳዳሪ",
-                    subtitle = "እራሱን የቻለ ክፍል ሳይሆን የ10ሩ ክፍላት የበላይ አስተዳዳሪ (3 አባላት፡ ሰብሳቢ፣ ምክትል ሰብሳቢ እና ጸሐፊ)"
-                )
+            // Clean Header & Quick Search Bar
+            item(key = "departments_hero_search") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "የግቢ ጉባኤው መዋቅርና ክፍላት",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "ጽሕፈት ቤት እና ${realTenDepartments.size.coerceAtLeast(10)} ዋና ዋና የአገልግሎት ክፍላት",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = "${realTenDepartments.size.coerceAtLeast(10)} ክፍላት",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("ክፍል፣ ንዑስ ክፍል ወይም ኃላፊ ፈልግ...") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "ፈልግ") },
+                        trailingIcon = {
+                            if (searchQuery.isNotBlank()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "አጽዳ")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("departments_search_input")
+                    )
+                }
             }
-            item(key = "secretariat_office_card") {
-                val secDocCount = annualDocuments.count { it.departmentId == secretariatOffice.id }
-                val secMonthlyCount = monthlyPlans.count { it.departmentId == secretariatOffice.id }
-                Surface(
-                    onClick = { selectedDeptId = ExecutiveOfficeIds.SECRETARIAT_ID },
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("secretariat_office_card")
-                ) {
-                    PortalCard(accentColor = HeritageGold) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
+
+            // Superior Administrative Office: ጽሕፈት ቤት (Compact Executive Banner)
+            if (searchQuery.isBlank() ||
+                secretariatOffice.amharicName.contains(searchQuery, ignoreCase = true) ||
+                "ጽሕፈት ቤት".contains(searchQuery, ignoreCase = true)
+            ) {
+                item(key = "secretariat_office_card") {
+                    val secDocCount = annualDocuments.count { it.departmentId == secretariatOffice.id }
+                    val secMonthlyCount = monthlyPlans.count {
+                        it.departmentId == secretariatOffice.id || it.departmentName == secretariatOffice.amharicName
+                    }
+                    Surface(
+                        onClick = { selectedDeptId = ExecutiveOfficeIds.SECRETARIAT_ID },
+                        shape = RoundedCornerShape(18.dp),
+                        color = HeritageGold.copy(alpha = 0.08f),
+                        border = BorderStroke(1.2.dp, HeritageGold.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("secretariat_office_card")
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(16.dp)
                         ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                StatusPill(
-                                    text = "ጽሕፈት ቤት • የበላይ አስተዳዳሪ",
-                                    containerColor = HeritageGold.copy(alpha = 0.2f),
-                                    contentColor = HeritageGold
-                                )
-                                StatusPill(
-                                    text = "3 አባላት (ክፍል ያልሆነ)",
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                            val secMonthlyCount = monthlyPlans.count {
-                                it.departmentId == secretariatOffice.id || it.departmentName == secretariatOffice.amharicName
-                            }
-                            val secAnnualCount = annualDocuments.count {
-                                it.departmentId == secretariatOffice.id || it.departmentName == secretariatOffice.amharicName
-                            }
-                            val secPillLabel = when {
-                                secMonthlyCount > 0 -> "ወርሐዊ ዕቅድ ($secMonthlyCount)"
-                                secAnnualCount > 0 -> "ዓመታዊ ሰነድ ($secAnnualCount)"
-                                else -> "በዝግጅት ላይ"
-                            }
-                            StatusPill(
-                                text = secPillLabel,
-                                containerColor = if (secMonthlyCount > 0 || secAnnualCount > 0) ComplianceEmerald.copy(alpha = 0.2f) else HeritageGold.copy(alpha = 0.2f),
-                                contentColor = if (secMonthlyCount > 0 || secAnnualCount > 0) ComplianceEmerald else HeritageGold
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "የግቢ ጉባኤው ጽሕፈት ቤት",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Gibi Gubae Secretariat — Superior Administrative Office (Not a Department)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(
-                                text = "• ፩. ሰብሳቢ (Chairperson)  •  ፪. ምክትል ሰብሳቢ (Vice Chairperson)  •  ፫. ጸሐፊ (Secretary)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "አመራር፡ ${secretariatOffice.leaderNamePlaceholder} • ${secretariatOffice.secretaryNamePlaceholder}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "ዓመታዊ ሰነድ: $secDocCount • ወርሐዊ ዕቅድ: $secMonthlyCount",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ComplianceEmerald
-                            )
-                            if (showBudgetInfo) {
-                                Text(
-                                    text = "በጀት: ${MediaAndExportUtils.formatBirr(secretariatOffice.allocatedBudget)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = HeritageGold,
-                                    fontWeight = FontWeight.SemiBold
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(HeritageGold.copy(alpha = 0.18f))
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AccountBalance,
+                                        contentDescription = "ጽሕፈት ቤት",
+                                        tint = HeritageGold,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "የግቢ ጉባኤው ጽሕፈት ቤት",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Text(
+                                        text = "የ10ሩ ክፍላት የበላይ አስተዳዳሪ (ክፍል ያልሆነ)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Filled.KeyboardArrowRight,
+                                    contentDescription = "ክፈት",
+                                    tint = HeritageGold
                                 )
                             }
+
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("ሰብሳቢ", "ምክትል ሰብሳቢ", "ጸሐፊ").forEach { roleChip ->
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surface
+                                    ) {
+                                        Text(
+                                            text = roleChip,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = HeritageGold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = ComplianceEmerald.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = "ሰነድ: $secDocCount • ወርሐዊ ዕቅድ: $secMonthlyCount",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ComplianceEmerald,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                if (showBudgetInfo && secretariatOffice.allocatedBudget > 0.0) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                                    ) {
+                                        Text(
+                                            text = "በጀት: ${MediaAndExportUtils.formatBirr(secretariatOffice.allocatedBudget)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "ዓመታዊ ዕቅድ፣ ወርሐዊ የድርጊት መርሐ ግብር እና በጀት ለማስገባት/ለመመልከት ይንኩ →",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             }
 
-            item {
-                Spacer(modifier = Modifier.height(4.dp))
-                SectionHeader(
-                    title = "የግቢ ጉባኤ 10 ዋና ዋና ክፍላት (${realTenDepartments.size.coerceAtLeast(10)} ክፍላት)",
-                    subtitle = "እያንዳንዱን ክፍል በመንካት መዋቅር፣ ዓመታዊ ዕቅድ፣ ወርሐዊ አክሽን ፕላን እና ትንበያ ይመልከቱ"
-                )
-            }
             if (realTenDepartments.isEmpty()) {
                 item {
                     EmptyStateCard(
@@ -226,138 +299,195 @@ fun DepartmentsScreen(
                         onAction = if (canManage) onSeedOfficialTemplates else null
                     )
                 }
+            } else if (filteredDepartments.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        icon = Icons.Filled.SearchOff,
+                        title = "የሚመሳሰል ክፍል አልተገኘም",
+                        message = "ለ\"$searchQuery\" የሚመሳሰል ክፍል ወይም ንዑስ ክፍል የለም።"
+                    )
+                }
             } else {
-                items(realTenDepartments, key = { it.id }) { dept ->
+                itemsIndexed(filteredDepartments, key = { _, it -> it.id }) { index, dept ->
                     val charter = remember(dept.id, dept.code, dept.sortOrder) {
                         DepartmentSubClassCatalog.findCharterForDepartment(dept)
                     }
                     val displayAmharic = charter?.officialAmharicName?.ifBlank { dept.amharicName } ?: dept.amharicName
                     val displayEnglish = charter?.officialEnglishName?.ifBlank { dept.englishName } ?: dept.englishName
-                    val subClassSummary = remember(charter) {
-                        if (charter == null) {
-                            "${dept.subDivisions.size} ንዑሳን ክፍላት"
-                        } else {
-                            buildString {
-                                append("${charter.subClasses.size} ንዑሳን ክፍላት")
-                                if (charter.totalBranchesCount > 0) {
-                                    append(" • ${charter.totalBranchesCount} ዘርፎች")
-                                }
-                                if (charter.totalSpecialRolesCount > 0) {
-                                    append(" • ${charter.totalSpecialRolesCount} ልዩ ሚናዎች")
-                                }
-                            }
-                        }
+                    val deptPlanCount = monthlyPlans.count { it.departmentId == dept.id }
+                    val deptDocCount = annualDocuments.count { it.departmentId == dept.id }
+                    val (deptIcon, deptAccent) = remember(dept.sortOrder, index) {
+                        departmentVisualBadge(dept.sortOrder.toInt().takeIf { it > 0 } ?: (index + 1))
                     }
+                    val subClassNames = remember(charter, dept.subDivisions) {
+                        charter?.subClasses?.map { it.amharicName } ?: dept.subDivisions
+                    }
+                    val orderLabel = dept.sortOrder.toInt().takeIf { it > 0 }?.toString() ?: "${index + 1}"
 
                     Surface(
                         onClick = { selectedDeptId = dept.id },
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        shape = MaterialTheme.shapes.medium,
+                        tonalElevation = 1.dp,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("dept_card_${dept.id}")
                     ) {
-                        PortalCard {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            // Top Row: Semantic Icon + Title + Arrow
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    StatusPill(
-                                        text = charter?.pdfSectionNumber ?: dept.code,
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                    StatusPill(
-                                        text = subClassSummary,
-                                        containerColor = AuditSapphire.copy(alpha = 0.14f),
-                                        contentColor = AuditSapphire
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(13.dp))
+                                        .background(deptAccent.copy(alpha = 0.14f))
+                                ) {
+                                    Icon(
+                                        imageVector = deptIcon,
+                                        contentDescription = displayAmharic,
+                                        tint = deptAccent,
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
-                                val deptPlanCount = monthlyPlans.count { it.departmentId == dept.id }
-                                val deptDocCount = annualDocuments.count { it.departmentId == dept.id }
-                                val planStatusLabel = when {
-                                    deptPlanCount > 0 -> "ወርሐዊ ዕቅድ ቀርቧል"
-                                    deptDocCount > 0 -> "ዓመታዊ ሰነድ ቀርቧል"
-                                    else -> "በዝግጅት ላይ"
-                                }
-                                StatusPill(
-                                    text = planStatusLabel,
-                                    containerColor = if (deptPlanCount > 0) ComplianceEmerald.copy(alpha = 0.2f) else HeritageGold.copy(alpha = 0.2f),
-                                    contentColor = if (deptPlanCount > 0) ComplianceEmerald else HeritageGold
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(displayAmharic, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(
-                                displayEnglish,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (charter != null && charter.subClasses.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    charter.subClasses.forEach { sub ->
-                                        val branchHint = when {
-                                            sub.branches.isNotEmpty() -> " (${sub.branches.size} ዘርፎች)"
-                                            sub.specialHierarchy != null -> " (${sub.specialHierarchy.roles.size} ሚናዎች)"
-                                            else -> ""
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(deptAccent)
+                                        ) {
+                                            Text(
+                                                text = orderLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White
+                                            )
                                         }
                                         Text(
-                                            text = "• ${sub.code} ${sub.amharicName}$branchHint",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
+                                            text = displayAmharic,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    Text(
+                                        text = displayEnglish,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Filled.KeyboardArrowRight,
+                                    contentDescription = "ክፈት",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            // Clean Sub-Class Pills (up to 3 + overflow badge)
+                            if (subClassNames.isNotEmpty()) {
+                                @OptIn(ExperimentalLayoutApi::class)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    subClassNames.take(3).forEach { subName ->
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                        ) {
+                                            Text(
+                                                text = subName,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                    if (subClassNames.size > 3) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = deptAccent.copy(alpha = 0.14f)
+                                        ) {
+                                            Text(
+                                                text = "+${subClassNames.size - 3} ንዑሳን ክፍላት",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = deptAccent,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-                            Spacer(modifier = Modifier.height(6.dp))
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                            // Clean Footer: Leader, Status & Optional Budget
                             Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    "ኃላፊ: ${dept.leaderNamePlaceholder}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (showBudgetInfo) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Person,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
                                     Text(
-                                        "በጀት: ${MediaAndExportUtils.formatBirr(dept.allocatedBudget)}",
+                                        text = dept.leaderNamePlaceholder.ifBlank { "ኃላፊ አልተገለጸም" },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            val docCount = annualDocuments.count { it.departmentId == dept.id }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(
-                                    imageVector = if (docCount > 0 || dept.budgetFileName.isNotBlank()) Icons.Filled.Description else Icons.Filled.UploadFile,
-                                    contentDescription = null,
-                                    tint = if (docCount > 0 || dept.budgetFileName.isNotBlank()) ComplianceEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = when {
-                                        docCount > 0 -> "የዓመቱ ተግባርና በጀት ሰነዶች ($docCount) • ለመመልከት ይክፈቱ"
-                                        dept.budgetFileName.isNotBlank() && showBudgetInfo -> "የበጀት ሰነድ: ${dept.budgetFileName}"
-                                        else -> "የዓመቱ ተግባርና በጀት ሰነድ ማስገቢያ (ለመክፈት ይንኩ)"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (docCount > 0 || dept.budgetFileName.isNotBlank()) ComplianceEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    val statusText = when {
+                                        deptPlanCount > 0 -> "ዕቅድ ($deptPlanCount)"
+                                        deptDocCount > 0 -> "ሰነድ ($deptDocCount)"
+                                        else -> "በዝግጅት ላይ"
+                                    }
+                                    StatusPill(
+                                        text = statusText,
+                                        containerColor = if (deptPlanCount > 0 || deptDocCount > 0) ComplianceEmerald.copy(alpha = 0.16f) else HeritageGold.copy(alpha = 0.16f),
+                                        contentColor = if (deptPlanCount > 0 || deptDocCount > 0) ComplianceEmerald else HeritageGold
+                                    )
+                                    if (showBudgetInfo && dept.allocatedBudget > 0.0) {
+                                        StatusPill(
+                                            text = MediaAndExportUtils.formatBirr(dept.allocatedBudget),
+                                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -365,6 +495,19 @@ fun DepartmentsScreen(
             }
         }
     }
+}
+
+private fun departmentVisualBadge(order: Int): Pair<ImageVector, Color> = when (order) {
+    1 -> Icons.Filled.Description to Color(0xFF1B6B4A)
+    2 -> Icons.Filled.AutoAwesome to Color(0xFF7B3FE4)
+    3 -> Icons.Filled.Groups to Color(0xFF0E7490)
+    4 -> Icons.Filled.AccountBalanceWallet to Color(0xFFB45309)
+    5 -> Icons.Filled.Analytics to Color(0xFF047857)
+    6 -> Icons.Filled.Checklist to Color(0xFF1D4ED8)
+    7 -> Icons.Filled.PeopleOutline to Color(0xFFBE185D)
+    8 -> Icons.Filled.VolunteerActivism to Color(0xFFD97706)
+    9 -> Icons.Filled.Campaign to Color(0xFF0F766E)
+    else -> Icons.Filled.VerifiedUser to Color(0xFF334155)
 }
 
 @Composable

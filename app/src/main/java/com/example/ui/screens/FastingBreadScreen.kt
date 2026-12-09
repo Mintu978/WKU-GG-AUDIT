@@ -131,6 +131,7 @@ fun FastingBreadScreen(
             )
             BreadSubTab.WEEKLY -> BreadWeeklySummaryFormTab(
                 settings = settings,
+                currentUserName = currentUserName,
                 canFillAndEdit = effectiveCanEdit,
                 isOwner = isOwner,
                 dailyReports = dailyReports,
@@ -140,7 +141,8 @@ fun FastingBreadScreen(
                 onUpdateDailyReport = onUpdateDailyReport,
                 onDeleteDailyReport = onDeleteDailyReport,
                 onAddMerchantLog = onAddMerchantLog,
-                onUpdateMerchantLog = onUpdateMerchantLog
+                onUpdateMerchantLog = onUpdateMerchantLog,
+                onSaveMerchantSheet = onSaveMerchantSheet
             )
             BreadSubTab.PURPOSE -> VisitorBreadPurposeTab(
                 settings = settings,

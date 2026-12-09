@@ -262,8 +262,8 @@ class AuditRepository(
                 "status" to assignedStatus,
                 "department" to department.trim().take(120),
                 "batch" to batch.trim().take(60),
-                "serviceDepartment" to serviceDepartment.trim().take(120),
-                "responsibility" to responsibility.trim().take(120),
+                "serviceDepartment" to serviceDepartment.trim().take(160),
+                "responsibility" to responsibility.trim().take(60),
                 "phone" to phone.trim().take(40),
                 "sex" to sex.trim().take(30),
                 "idNumber" to idNumber.trim().uppercase().take(80),
@@ -422,15 +422,18 @@ class AuditRepository(
 
     suspend fun setMyPortalPassword(newPassword: String): Result<Unit> {
         val uid = auth.currentUser?.uid
-            ?: return Result.failure(IllegalStateException("Not signed in"))
-        if (!PasswordSecurityUtils.isValidNewPassword(newPassword)) {
+            ?: return Result.failure(IllegalStateException("እባክዎ መጀመሪያ ይግቡ።"))
+        val cleanPassword = newPassword.trim()
+        if (!PasswordSecurityUtils.isValidNewPassword(cleanPassword)) {
             return Result.failure(
-                IllegalArgumentException("Password must be at least ${PasswordSecurityUtils.MIN_PASSWORD_LENGTH} characters.")
+                IllegalArgumentException("የይለፍ ቃል ቢያንስ ${PasswordSecurityUtils.MIN_PASSWORD_LENGTH} ቁምፊ መሆን አለበት።")
             )
         }
         val path = "users/$uid"
         return try {
-            val passwordHash = PasswordSecurityUtils.hashPassword(newPassword)
+            val passwordHash = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                PasswordSecurityUtils.hashPassword(cleanPassword)
+            }
             db.collection("users").document(uid).update(
                 mapOf(
                     "portalPasswordHash" to passwordHash,
@@ -443,7 +446,7 @@ class AuditRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
+            Result.failure(IllegalStateException(e.localizedMessage ?: "የይለፍ ቃል ማስቀመጥ አልተቻለም።"))
         }
     }
 
@@ -452,16 +455,24 @@ class AuditRepository(
         newPassword: String
     ): Result<Unit> {
         val ownerUid = auth.currentUser?.uid
-            ?: return Result.failure(IllegalStateException("Not signed in"))
-        if (!PasswordSecurityUtils.isValidNewPassword(newPassword)) {
+            ?: return Result.failure(IllegalStateException("እባክዎ መጀመሪያ ይግቡ።"))
+        val cleanTargetUid = targetUid.trim()
+        if (cleanTargetUid.isBlank()) {
+            return Result.failure(IllegalArgumentException("የተጠቃሚው መለያ አልተገኘም።"))
+        }
+        val cleanPassword = newPassword.trim()
+        if (!PasswordSecurityUtils.isValidNewPassword(cleanPassword)) {
             return Result.failure(
-                IllegalArgumentException("Password must be at least ${PasswordSecurityUtils.MIN_PASSWORD_LENGTH} characters.")
+                IllegalArgumentException("የይለፍ ቃል ቢያንስ ${PasswordSecurityUtils.MIN_PASSWORD_LENGTH} ቁምፊ መሆን አለበት።")
             )
         }
-        val path = "users/$targetUid"
+        val path = "users/$cleanTargetUid"
         return try {
-            val passwordHash = PasswordSecurityUtils.hashPassword(newPassword)
-            db.collection("users").document(targetUid).update(
+            val docRef = db.collection("users").document(cleanTargetUid)
+            val passwordHash = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                PasswordSecurityUtils.hashPassword(cleanPassword)
+            }
+            docRef.update(
                 mapOf(
                     "portalPasswordHash" to passwordHash,
                     "passwordResetBy" to ownerUid,
@@ -474,7 +485,7 @@ class AuditRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
+            Result.failure(IllegalStateException("የይለፍ ቃል መቀየር አልተቻለም፦ ${e.localizedMessage ?: "የዳታቤዝ ስህተት"}"))
         }
     }
 

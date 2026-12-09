@@ -57,6 +57,9 @@ import com.example.data.offline.QueuedFirestoreWrite
 import com.example.data.prefs.ThemePreferences
 import com.example.data.repository.AuditRepository
 import com.example.data.repository.FinanceBreadRepository
+import com.example.data.repository.NotificationRepository
+import com.example.notifications.NotificationPreferencesStore
+import com.example.notifications.PortalNotificationEngine
 import com.example.ui.components.FellowshipLogoImage
 import com.example.ui.components.OfficialInstitutionalHeader
 import com.example.ui.components.OwnerDatabaseCounts
@@ -155,6 +158,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        NotificationPreferencesStore.setAppForeground(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        NotificationPreferencesStore.setAppForeground(false)
+    }
+
     override fun onResume() {
         super.onResume()
         val appCtx = applicationContext
@@ -169,7 +182,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         scheduleAppCheckConfiguration(intent)
-        intent.getStringExtra("open_route")?.let { route ->
+        intent.getStringExtra(PortalNotificationEngine.EXTRA_OPEN_ROUTE)?.let { route ->
             pendingNotificationRoute.value = route
         }
     }
@@ -497,7 +510,8 @@ private fun AuthenticatedPortalShell(
                     auditRepo = AuditRepository(db),
                     financeBreadRepo = FinanceBreadRepository(db),
                     currentUserId = currentUserId,
-                    initialCachedProfile = cachedProfile
+                    initialCachedProfile = cachedProfile,
+                    notificationRepo = NotificationRepository(context.applicationContext)
                 )
             }
         }
@@ -548,8 +562,10 @@ private fun AuthenticatedPortalShell(
     val performSignOut: () -> Unit = {
         val appCtx = context.applicationContext
         scope.launch(Dispatchers.IO) {
+            runCatching { viewModel.unregisterFcmTokenBeforeSignOut() }
             themePrefs.clearCachedUserProfile()
             com.example.utils.SpiritualTeachingNotifier.clearUserContext(appCtx)
+            PortalNotificationEngine.clearAllTrayNotifications(appCtx)
         }
         AuthManager.signOut(
             credentialManager = AuthManager.getCredentialManagerOrNull(context),
@@ -735,6 +751,8 @@ private fun ApprovedPortalWorkspace(
         delay(1_200L)
         val appCtx = workspaceContext.applicationContext
         withContext(Dispatchers.IO) {
+            NotificationPreferencesStore.init(appCtx)
+            PortalNotificationEngine.ensureChannels(appCtx)
             com.example.utils.SpiritualTeachingNotifier.ensureChannel(appCtx)
             com.example.utils.DeadlineReminderManager.ensureChannel(appCtx)
             if (isOwnerOrAdmin) {
@@ -742,10 +760,15 @@ private fun ApprovedPortalWorkspace(
                 com.example.utils.DeadlineReminderWorker.enqueueImmediateCheck(appCtx)
             }
         }
+        viewModel.registerFcmTokenAndSyncQueue()
         backgroundMonitorsReady = true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notifPermissionGranted) {
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    LaunchedEffect(currentRoute) {
+        NotificationPreferencesStore.setActiveScreen(currentRoute)
     }
 
     LaunchedEffect(
@@ -783,12 +806,14 @@ private fun ApprovedPortalWorkspace(
         )
     }
 
+    val unreadNotifCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
     val allowedRoutes = remember(profile.role) {
-        when (profile.role) {
+        val base = when (profile.role) {
             UserRoles.OWNER, UserRoles.ADMIN -> portalDestinations.map { it.route }.toSet()
             UserRoles.AUDITOR -> setOf("dashboard", "departments", "audit", "team", "profile")
             else -> setOf("dashboard", "departments", "audit", "bread", "team", "profile")
         }
+        base + setOf("notifications", "notification_settings")
     }
 
     val navigateToDirect: (String) -> Unit = { route ->
@@ -858,7 +883,10 @@ private fun ApprovedPortalWorkspace(
                         onToggleTheme = onToggleTheme,
                         onOpenProfile = { navigateTo("profile") },
                         onOpenAdmin = if (isOwnerOrAdmin) { { navigateTo("admin") } } else null,
-                        isAdminSelected = currentRoute == "admin"
+                        isAdminSelected = currentRoute == "admin",
+                        unreadNotificationCount = unreadNotifCount,
+                        onOpenNotifications = { navigateTo("notifications") },
+                        isNotificationsSelected = currentRoute == "notifications" || currentRoute == "notification_settings"
                     )
                     if (!isOnline || pendingOfflineCount > 0) {
                         OfflineCacheStatusBar(
@@ -1249,7 +1277,38 @@ private fun ApprovedPortalWorkspace(
                                 onUpdateMyProfile = viewModel::updateMyPersonalProfile,
                                 onOwnerUpdateUserProfile = viewModel::ownerUpdateUserProfile,
                                 onDeleteUser = viewModel::deleteUserProfile,
+                                onChangeMyPassword = viewModel::setMyPortalPassword,
+                                onOpenNotificationSettings = { navigateTo("notification_settings") },
                                 onSignOut = onSignOut
+                            )
+                        }
+                        composable("notifications") {
+                            val notifications by viewModel.myNotifications.collectAsStateWithLifecycle()
+                            val notifPrefs by viewModel.notificationPreferences.collectAsStateWithLifecycle()
+                            NotificationsCenterScreen(
+                                notifications = notifications,
+                                preferences = notifPrefs,
+                                onBack = { navigateTo("dashboard") },
+                                onOpenSettings = { navigateTo("notification_settings") },
+                                onMarkRead = { item -> viewModel.markNotificationRead(item, workspaceContext) },
+                                onMarkAllRead = viewModel::markAllNotificationsRead,
+                                onDelete = viewModel::deleteNotification,
+                                onOpenDeepLink = { route, _, _ ->
+                                    navigateTo(if (route in allowedRoutes) route else "dashboard")
+                                }
+                            )
+                        }
+                        composable("notification_settings") {
+                            val notifPrefs by viewModel.notificationPreferences.collectAsStateWithLifecycle()
+                            NotificationSettingsScreen(
+                                preferences = notifPrefs,
+                                onUpdatePreferences = { updated ->
+                                    viewModel.updateNotificationPreferences(workspaceContext, updated)
+                                },
+                                onUnmuteThread = { threadKey ->
+                                    viewModel.unmuteNotificationThread(workspaceContext, threadKey)
+                                },
+                                onBack = { navigateTo("notifications") }
                             )
                         }
                     }
@@ -1264,6 +1323,11 @@ private fun ApprovedPortalWorkspace(
             isSyncing = isSyncingOfflineQueue,
             pendingWrites = pendingOfflineWrites,
             onSyncNow = viewModel::triggerOfflineSyncNow,
+            onRemoveItem = viewModel::removePendingOfflineWrite,
+            onClearAll = {
+                viewModel.clearAllPendingOfflineWrites()
+                showOfflineQueueDialog = false
+            },
             onDismiss = { showOfflineQueueDialog = false }
         )
     }
@@ -1334,6 +1398,8 @@ private fun OfflinePendingQueueDialog(
     isSyncing: Boolean,
     pendingWrites: List<QueuedFirestoreWrite>,
     onSyncNow: () -> Unit,
+    onRemoveItem: (String) -> Unit,
+    onClearAll: () -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -1363,7 +1429,7 @@ private fun OfflinePendingQueueDialog(
             ) {
                 Text(
                     text = if (isOnline) {
-                        "ኢንተርኔት ተመልሷል። የተቀመጡ ቅጾች በራስ-ሰር ወደ ዳታቤዝ እየተጫኑ ነው።"
+                        "ኢንተርኔት አለ። የተቀመጡ ቅጾችን «አሁን ጫን» በመጫን መጫን ወይም የማይፈልጉትን ማስወገድ ይችላሉ።"
                     } else {
                         "ኢንተርኔት የለም። ሁሉም የሞሉዋቸው ቅጾች በደህንነት በስልክዎ ውስጥ ተቀምጠዋል፤ ኢንተርኔት ሲገኝ ወዲያውኑ ወደ ዳታቤዝ ይጫናሉ።"
                     },
@@ -1384,17 +1450,40 @@ private fun OfflinePendingQueueDialog(
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Text(
-                                    text = "${idx + 1}. ${item.labelAmharic.ifBlank { item.collection }}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "ተግባር፡ ${item.operation} • ክፍል፡ ${item.collection}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${idx + 1}. ${item.labelAmharic.ifBlank { item.collection }}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "ተግባር፡ ${item.operation} • ክፍል፡ ${item.collection}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (item.lastError.isNotBlank()) {
+                                        Text(
+                                            text = "ሁኔታ፡ ${item.lastError}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onRemoveItem(item.id) },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = "አስወግድ",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1402,12 +1491,22 @@ private fun OfflinePendingQueueDialog(
             }
         },
         confirmButton = {
-            if (isOnline && pendingWrites.isNotEmpty() && !isSyncing) {
-                Button(
-                    onClick = onSyncNow,
-                    colors = ButtonDefaults.buttonColors(containerColor = LightPrimaryGreen)
-                ) {
-                    Text("አሁን ጫን")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (pendingWrites.isNotEmpty() && !isSyncing) {
+                    TextButton(
+                        onClick = onClearAll,
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        Text("ሁሉንም አጽዳ")
+                    }
+                }
+                if (isOnline && pendingWrites.isNotEmpty() && !isSyncing) {
+                    Button(
+                        onClick = onSyncNow,
+                        colors = ButtonDefaults.buttonColors(containerColor = LightPrimaryGreen)
+                    ) {
+                        Text("አሁን ጫን")
+                    }
                 }
             }
         },

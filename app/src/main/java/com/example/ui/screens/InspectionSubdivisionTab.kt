@@ -1407,15 +1407,6 @@ fun InspectionSubdivisionTab(
                                     contentColor = if (filledDeptCount > 0) ComplianceEmerald else HeritageGold
                                 )
                             }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            LinearProgressIndicator(
-                                progress = { coverageRatio },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(7.dp),
-                                color = if (filledDeptCount == sortedDepts.size && sortedDepts.isNotEmpty()) ComplianceEmerald else AuditSapphire,
-                                trackColor = MaterialTheme.colorScheme.surfaceVariant
-                            )
                             Spacer(modifier = Modifier.height(10.dp))
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),

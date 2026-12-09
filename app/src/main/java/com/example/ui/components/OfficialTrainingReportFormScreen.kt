@@ -597,9 +597,9 @@ private fun buildTrainingReportExportSections(
             "ክፍተቶችና ተግዳሮቶች፡ ${report.gapsAndChallenges.ifBlank { "—" }}",
             "የማሻሻያ ምክረ ሐሳቦች፡ ${report.recommendations.ifBlank { "—" }}"
         ),
-        "፬. ማረጋገጫ እና ፊርማ" to listOf(
-            "ሪፖርቱን ያዘጋጀው ኦዲተር፡ ${report.auditorName.ifBlank { "—" }} • ፊርማ፡ ____________",
-            "ያረጋገጠው የክፍሉ ኃላፊ፡ ${com.example.data.model.resolveOwnerHeadName(report.approverName, ownerHeadName).ifBlank { "—" }} • ፊርማ፡ ____________"
+        "፬. ማረጋገጫ" to listOf(
+            "ሪፖርቱን ያዘጋጀው ኦዲተር፡ ${report.auditorName.ifBlank { "—" }}",
+            "ያረጋገጠው የክፍሉ ኃላፊ፡ ${com.example.data.model.resolveOwnerHeadName(report.approverName, ownerHeadName).ifBlank { "—" }}"
         )
     )
 }

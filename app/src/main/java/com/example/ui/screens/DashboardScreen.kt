@@ -107,11 +107,13 @@ fun DashboardScreen(
             )
         }
 
-        // 1. Gibi Gubae Purpose, Vision, Mission & Plan (visible to ALL roles; strictly read-only)
+        // 1. Gibi Gubae Purpose, Vision, Mission & Plan (visible to ALL roles; editable by Owner)
         item(key = "gibi_gubae_mission_vision") {
             GibiGubaeMissionVisionCard(
                 annualDocuments = annualDocuments,
-                settings = settings
+                settings = settings,
+                isOwner = isOwner,
+                onSaveMissionVisionPlan = onSaveMissionVisionPlan
             )
         }
 
@@ -301,11 +303,10 @@ fun DashboardScreen(
             }
         }
 
-        // 5. Priority Alert Banners (strictly role-scoped)
+        // 5. Priority Alert Banners (strictly role-scoped; approval requests live inside Database)
         val showDubeBanner = showUnpaidDubeAlert && metrics.breadUnpaidCreditDube > 0.0
         val showHighRiskBanner = metrics.highRiskFindingsCount > 0 && (isOwnerOrAdmin || isAuditor)
-        val showApprovalsBanner = metrics.pendingUserApprovals > 0 && isOwner
-        if (showDubeBanner || showHighRiskBanner || showApprovalsBanner) {
+        if (showDubeBanner || showHighRiskBanner) {
             item(key = "priority_alerts") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (showDubeBanner) {
@@ -328,17 +329,6 @@ fun DashboardScreen(
                             actionLabel = "እይ",
                             onClick = { onOpenAuditTab(0) },
                             testTag = "dashboard_high_risk_action"
-                        )
-                    }
-                    if (showApprovalsBanner) {
-                        AlertStripCard(
-                            icon = Icons.Filled.HowToReg,
-                            title = "${metrics.pendingUserApprovals} የአገልጋይ ፍቃድ ጥያቄዎች በመጠባበቅ ላይ",
-                            subtitle = "አዲስ የተመዘገቡ አገልጋዮችን ይገምግሙ እና ያጽድቁ",
-                            accentColor = HeritageGold,
-                            actionLabel = "አጽድቅ",
-                            onClick = { onNavigateToRoute("admin") },
-                            testTag = "dashboard_approvals_action"
                         )
                     }
                 }

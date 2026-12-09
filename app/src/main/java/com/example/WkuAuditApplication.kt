@@ -84,6 +84,10 @@ class WkuAuditApplication : Application(), Configuration.Provider {
             // competing for FirebaseApp locks, SharedPreferences I/O, SQLite, or JobScheduler IPC.
             kotlinx.coroutines.delay(1_800L)
 
+            runCatching { com.example.notifications.NotificationPreferencesStore.init(this@WkuAuditApplication) }
+                .onFailure { Log.w(TAG, "Failed to init NotificationPreferencesStore", it) }
+            runCatching { com.example.notifications.PortalNotificationEngine.ensureChannels(this@WkuAuditApplication) }
+                .onFailure { Log.w(TAG, "Failed to ensure portal notification channels", it) }
             runCatching { SpiritualTeachingNotifier.ensureChannel(this@WkuAuditApplication) }
                 .onFailure { Log.w(TAG, "Failed to ensure teaching notification channel", it) }
             runCatching { com.example.utils.DeadlineReminderManager.ensureChannel(this@WkuAuditApplication) }

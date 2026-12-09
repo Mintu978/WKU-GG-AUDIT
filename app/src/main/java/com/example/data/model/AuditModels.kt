@@ -825,5 +825,65 @@ data class TrainingReport(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+object NotificationCategories {
+    const val DIRECT_MESSAGE = "direct_message"
+    const val SOCIAL_INTERACTION = "social_interaction"
+    const val SYSTEM_SECURITY = "system_security"
+    const val DIGEST_SILENT = "digest_silent"
+}
+
+@Keep
+@IgnoreExtraProperties
+data class AppNotificationItem(
+    @DocumentId val id: String = "",
+    val workspaceId: String = WORKSPACE_ID,
+    val recipientUid: String = "",
+    val category: String = NotificationCategories.SOCIAL_INTERACTION,
+    val title: String = "",
+    val body: String = "",
+    val senderName: String = "",
+    val senderUid: String = "",
+    val threadKey: String = "",
+    val deepLinkRoute: String = "dashboard",
+    val deepLinkChannel: String = "",
+    val deepLinkTargetId: String = "",
+    val imageBase64: String = "",
+    val read: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class UserDeviceToken(
+    @DocumentId val id: String = "",
+    val workspaceId: String = WORKSPACE_ID,
+    val uid: String = "",
+    val token: String = "",
+    val platform: String = "android",
+    val appVersion: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+data class NotificationPreferences(
+    val pushDirectMessages: Boolean = true,
+    val inAppDirectMessages: Boolean = true,
+    val pushSocial: Boolean = true,
+    val inAppSocial: Boolean = true,
+    val pushSecurity: Boolean = true,
+    val inAppSecurity: Boolean = true,
+    val pushDigests: Boolean = true,
+    val inAppDigests: Boolean = true,
+    val hideLockScreenPreview: Boolean = false,
+    val customSoundUri: String = "",
+    val quietHoursEnabled: Boolean = false,
+    val quietStartHour: Int = 22,
+    val quietStartMinute: Int = 0,
+    val quietEndHour: Int = 7,
+    val quietEndMinute: Int = 0,
+    val mutedThreads: Set<String> = emptySet()
+)
+
+
 
 

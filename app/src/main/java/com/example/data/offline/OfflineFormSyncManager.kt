@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.util.Log
 import com.example.data.firestore.FirestoreProvider
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -29,6 +30,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -47,7 +49,8 @@ data class QueuedFirestoreWrite(
     val payloadJson: String,
     val labelAmharic: String,
     val createdAtMillis: Long,
-    val retryCount: Int = 0
+    val retryCount: Int = 0,
+    val lastError: String = ""
 )
 
 /**
@@ -64,6 +67,7 @@ object OfflineFormSyncManager {
     private const val TAG = "OfflineFormSync"
     private const val QUEUE_FILE_NAME = "wku_offline_write_queue.json"
     private const val ONLINE_WRITE_TIMEOUT_MS = 8_000L
+    private const val MAX_ITEM_AGE_MS = 7L * 24L * 60L * 60L * 1000L // 7 days
     private const val SERVER_TIMESTAMP_SENTINEL = "__WKU_SERVER_TIMESTAMP__"
 
     private val initialized = AtomicBoolean(false)
@@ -111,11 +115,15 @@ object OfflineFormSyncManager {
             loadQueueFromDisk(ctx)
             refreshNetworkState(ctx)
             registerNetworkCallback(ctx)
-            if (_isOnline.value && _pendingWrites.value.isNotEmpty()) {
+            if (_isOnline.value && _pendingWrites.value.isNotEmpty() && isUserSignedIn()) {
                 triggerAutoSync()
             }
         }
     }
+
+    private fun isUserSignedIn(): Boolean = runCatching {
+        FirebaseAuth.getInstance().currentUser != null
+    }.getOrDefault(false)
 
     fun isCurrentlyOnline(): Boolean {
         val ctx = appContext ?: return _isOnline.value
@@ -156,14 +164,16 @@ object OfflineFormSyncManager {
             cm.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     _isOnline.value = true
-                    triggerAutoSync()
+                    if (isUserSignedIn() && _pendingWrites.value.isNotEmpty()) {
+                        triggerAutoSync()
+                    }
                 }
 
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                     val hasNet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                     _isOnline.value = hasNet
-                    if (hasNet && _pendingWrites.value.isNotEmpty()) {
+                    if (hasNet && isUserSignedIn() && _pendingWrites.value.isNotEmpty()) {
                         triggerAutoSync()
                     }
                 }
@@ -175,14 +185,40 @@ object OfflineFormSyncManager {
         }
     }
 
-    fun triggerAutoSync() {
+    fun triggerAutoSync(manualTrigger: Boolean = false) {
         val ctx = appContext ?: return
         scope.launch {
             runCatching {
                 val db = FirestoreProvider.getInstance(ctx)
-                syncPendingNow(db)
+                syncPendingNow(db, manualTrigger = manualTrigger)
+            }.onFailure { err ->
+                Log.w(TAG, "triggerAutoSync failed", err)
+                if (manualTrigger) {
+                    _syncEvents.tryEmit("ዳታቤዝ ማዘመን አልተቻለም፤ እባክዎ ኢንተርኔትዎን ያረጋግጡ።")
+                }
             }
         }
+    }
+
+    fun removePendingWrite(id: String) {
+        val ctx = appContext ?: return
+        synchronized(queueLock) {
+            val updated = _pendingWrites.value.filterNot { it.id == id }
+            _pendingWrites.value = updated
+            _pendingCount.value = updated.size
+            persistQueueToDiskLocked(ctx, updated)
+        }
+        _syncEvents.tryEmit("የተቀመጠው ቅጽ ከመጠባበቂያ ዝርዝር ተወግዷል።")
+    }
+
+    fun clearAllPendingWrites() {
+        val ctx = appContext ?: return
+        synchronized(queueLock) {
+            _pendingWrites.value = emptyList()
+            _pendingCount.value = 0
+            persistQueueToDiskLocked(ctx, emptyList())
+        }
+        _syncEvents.tryEmit("ሁሉም በመጠባበቅ ላይ የነበሩ ቅጾች ጸድተዋል።")
     }
 
     suspend fun setDocument(
@@ -311,6 +347,7 @@ object OfflineFormSyncManager {
         labelAmharic: String
     ) {
         val ctx = appContext ?: return
+        if (collection.isBlank() || documentId.isBlank()) return
         val item = QueuedFirestoreWrite(
             id = UUID.randomUUID().toString(),
             collection = collection,
@@ -318,10 +355,18 @@ object OfflineFormSyncManager {
             operation = operation,
             payloadJson = encodeTypedPayload(payload).toString(),
             labelAmharic = labelAmharic,
-            createdAtMillis = System.currentTimeMillis()
+            createdAtMillis = System.currentTimeMillis(),
+            retryCount = 0,
+            lastError = ""
         )
         synchronized(queueLock) {
-            val updated = _pendingWrites.value + item
+            // Deduplicate pending updates/sets for the same document so retries never stack forever
+            val existingFiltered = _pendingWrites.value.filterNot {
+                it.collection == collection &&
+                    it.documentId == documentId &&
+                    it.operation == operation
+            }
+            val updated = existingFiltered + item
             _pendingWrites.value = updated
             _pendingCount.value = updated.size
             persistQueueToDiskLocked(ctx, updated)
@@ -329,12 +374,26 @@ object OfflineFormSyncManager {
     }
 
     /**
-     * Replays all cached offline form writes in FIFO order once online.
-     * Safe to invoke concurrently from NetworkCallback, Activity resume, or BackgroundNotificationJobService.
+     * Replays all cached offline form writes in FIFO order once online and signed in.
+     * Automatically clears permanently rejected / stale writes so the sync banner never loops forever.
      */
-    suspend fun syncPendingNow(db: FirebaseFirestore): Int {
+    suspend fun syncPendingNow(
+        db: FirebaseFirestore,
+        manualTrigger: Boolean = false
+    ): Int {
         val ctx = appContext ?: return 0
-        if (!isCurrentlyOnline()) return 0
+        if (!isCurrentlyOnline()) {
+            if (manualTrigger) {
+                _syncEvents.tryEmit("ኢንተርኔት የለም — ቅጾቹ ኢንተርኔት ሲኖር ወዲያውኑ ይጫናሉ።")
+            }
+            return 0
+        }
+        if (!isUserSignedIn()) {
+            if (manualTrigger) {
+                _syncEvents.tryEmit("እባክዎ መጀመሪያ በመለያዎ ይግቡ።")
+            }
+            return 0
+        }
 
         return syncMutex.withLock {
             val snapshot = synchronized(queueLock) { _pendingWrites.value.toList() }
@@ -342,10 +401,15 @@ object OfflineFormSyncManager {
 
             _isSyncing.value = true
             var syncedCount = 0
+            var droppedCount = 0
             val remaining = mutableListOf<QueuedFirestoreWrite>()
 
             try {
                 for (item in snapshot) {
+                    if (item.collection.isBlank() || item.documentId.isBlank()) {
+                        droppedCount++
+                        continue
+                    }
                     if (!isCurrentlyOnline()) {
                         remaining.add(item)
                         continue
@@ -386,15 +450,42 @@ object OfflineFormSyncManager {
                         val fsErr = generateSequence(err) { it.cause }
                             .filterIsInstance<FirebaseFirestoreException>()
                             .firstOrNull()
-                        val isPermanentRuleError = fsErr != null && fsErr.code in setOf(
-                            FirebaseFirestoreException.Code.PERMISSION_DENIED,
-                            FirebaseFirestoreException.Code.INVALID_ARGUMENT,
-                            FirebaseFirestoreException.Code.NOT_FOUND
-                        )
-                        if (isPermanentRuleError && item.retryCount >= 2) {
-                            Log.e(TAG, "Dropping permanently rejected cached write ${item.collection}/${item.documentId}", err)
+
+                        val isTransientNetwork = err is TimeoutCancellationException ||
+                            !isCurrentlyOnline() ||
+                            (fsErr != null && fsErr.code in setOf(
+                                FirebaseFirestoreException.Code.UNAVAILABLE,
+                                FirebaseFirestoreException.Code.DEADLINE_EXCEEDED,
+                                FirebaseFirestoreException.Code.ABORTED,
+                                FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED
+                            ))
+
+                        val isPermanentFailure = !isTransientNetwork && (
+                            err is JSONException ||
+                                err is IllegalArgumentException ||
+                                (fsErr != null && fsErr.code in setOf(
+                                    FirebaseFirestoreException.Code.PERMISSION_DENIED,
+                                    FirebaseFirestoreException.Code.INVALID_ARGUMENT,
+                                    FirebaseFirestoreException.Code.NOT_FOUND,
+                                    FirebaseFirestoreException.Code.FAILED_PRECONDITION,
+                                    FirebaseFirestoreException.Code.OUT_OF_RANGE,
+                                    FirebaseFirestoreException.Code.ALREADY_EXISTS,
+                                    FirebaseFirestoreException.Code.DATA_LOSS,
+                                    FirebaseFirestoreException.Code.UNIMPLEMENTED
+                                ))
+                            )
+
+                        if (isPermanentFailure || (manualTrigger && item.retryCount >= 1 && !isTransientNetwork) || item.retryCount >= 3) {
+                            Log.w(TAG, "Pruning unrecoverable cached write ${item.collection}/${item.documentId}: ${err?.message}")
+                            droppedCount++
                         } else {
-                            remaining.add(item.copy(retryCount = item.retryCount + 1))
+                            val errReason = fsErr?.code?.name ?: err?.javaClass?.simpleName ?: "NETWORK"
+                            remaining.add(
+                                item.copy(
+                                    retryCount = item.retryCount + 1,
+                                    lastError = errReason
+                                )
+                            )
                         }
                     }
                 }
@@ -411,10 +502,27 @@ object OfflineFormSyncManager {
                 _isSyncing.value = false
             }
 
-            if (syncedCount > 0) {
-                _syncEvents.tryEmit(
-                    "ከኢንተርኔት ውጭ ተቀምጠው የነበሩ $syncedCount ቅጾች ወደ ዳታቤዝ በተሳካ ሁኔታ ተጭነዋል!"
-                )
+            when {
+                syncedCount > 0 && droppedCount == 0 -> {
+                    _syncEvents.tryEmit(
+                        "ከኢንተርኔት ውጭ ተቀምጠው የነበሩ $syncedCount ቅጾች ወደ ዳታቤዝ በተሳካ ሁኔታ ተጭነዋል!"
+                    )
+                }
+                syncedCount > 0 && droppedCount > 0 -> {
+                    _syncEvents.tryEmit(
+                        "$syncedCount ቅጾች ወደ ዳታቤዝ ተጭነዋል፤ $droppedCount ጊዜ ያለፈባቸው መዛግብት ጸድተዋል።"
+                    )
+                }
+                droppedCount > 0 -> {
+                    _syncEvents.tryEmit(
+                        "ተደጋግሞ ያልተጫነው $droppedCount የቆየ መዝገብ ከመጠባበቂያ ተጸድቷል።"
+                    )
+                }
+                manualTrigger && remaining.isNotEmpty() -> {
+                    _syncEvents.tryEmit(
+                        "አንዳንድ ቅጾች በኔትወርክ ምክንያት ገና አልተጫኑም፤ ዝርዝሩን ነክተው ማየት ወይም ማጽዳት ይችላሉ።"
+                    )
+                }
             }
             syncedCount
         }
@@ -428,21 +536,28 @@ object OfflineFormSyncManager {
                 _pendingCount.value = 0
                 return
             }
+            val now = System.currentTimeMillis()
             val loaded = runCatching {
                 val arr = JSONArray(file.readText())
                 buildList {
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
+                        val col = obj.optString("collection")
+                        val docId = obj.optString("documentId")
+                        val created = obj.optLong("createdAtMillis", now)
+                        if (col.isBlank() || docId.isBlank()) continue
+                        if (now - created > MAX_ITEM_AGE_MS) continue
                         add(
                             QueuedFirestoreWrite(
-                                id = obj.optString("id"),
-                                collection = obj.optString("collection"),
-                                documentId = obj.optString("documentId"),
+                                id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                                collection = col,
+                                documentId = docId,
                                 operation = obj.optString("operation"),
                                 payloadJson = obj.optString("payloadJson"),
                                 labelAmharic = obj.optString("labelAmharic"),
-                                createdAtMillis = obj.optLong("createdAtMillis"),
-                                retryCount = obj.optInt("retryCount", 0)
+                                createdAtMillis = created,
+                                retryCount = obj.optInt("retryCount", 0),
+                                lastError = obj.optString("lastError", "")
                             )
                         )
                     }
@@ -450,6 +565,7 @@ object OfflineFormSyncManager {
             }.getOrDefault(emptyList())
             _pendingWrites.value = loaded
             _pendingCount.value = loaded.size
+            persistQueueToDiskLocked(context, loaded)
         }
     }
 
@@ -472,6 +588,7 @@ object OfflineFormSyncManager {
                         put("labelAmharic", item.labelAmharic)
                         put("createdAtMillis", item.createdAtMillis)
                         put("retryCount", item.retryCount)
+                        put("lastError", item.lastError)
                     }
                 )
             }

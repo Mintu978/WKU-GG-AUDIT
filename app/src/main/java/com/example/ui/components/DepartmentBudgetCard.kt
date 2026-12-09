@@ -221,9 +221,9 @@ fun DepartmentBudgetCard(
                 color = if (overBudget) AlertCrimson else ComplianceEmerald
             )
             StatusPill(
-                text = "${String.format(Locale.US, "%.0f", utilPct)}% አጠቃቀም",
-                containerColor = (if (overBudget) AlertCrimson else HeritageGold).copy(alpha = 0.2f),
-                contentColor = if (overBudget) AlertCrimson else HeritageGold
+                text = if (overBudget) "ከበጀት በላይ" else "በበጀት ውስጥ",
+                containerColor = (if (overBudget) AlertCrimson else ComplianceEmerald).copy(alpha = 0.18f),
+                contentColor = if (overBudget) AlertCrimson else ComplianceEmerald
             )
         }
 
@@ -260,15 +260,6 @@ fun DepartmentBudgetCard(
                             color = if (isOver) AlertCrimson else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Spacer(modifier = Modifier.height(3.dp))
-                    LinearProgressIndicator(
-                        progress = { ratio },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp),
-                        color = if (isOver) AlertCrimson else ComplianceEmerald,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant
-                    )
                 }
             }
         }

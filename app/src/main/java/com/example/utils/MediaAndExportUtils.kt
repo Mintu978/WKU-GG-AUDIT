@@ -605,7 +605,7 @@ object MediaAndExportUtils {
                 bodyBoldPaint
             )
             canvas.drawText(
-                "ፊርማ፡ ________________________    ቀን፡ $todayEth    ማኅተም",
+                "ቀን፡ $todayEth    ማኅተም",
                 margin + 12f,
                 sigTop + 44f,
                 bodyPaint
@@ -708,7 +708,7 @@ object MediaAndExportUtils {
                 docxBuildTable(
                     rows = listOf(
                         listOf("ያረጋገጠው", "$leaderTitle — ${leaderName.ifBlank { "____________________" }}"),
-                        listOf("ፊርማ እና ቀን", "ፊርማ፡ ______________________    ቀን፡ $todayEth")
+                        listOf("ቀን", todayEth)
                     ),
                     firstRowIsHeader = false
                 )
@@ -782,7 +782,7 @@ object MediaAndExportUtils {
                 docxBuildTable(
                     rows = listOf(
                         listOf("ያረጋገጠው", "$leaderTitle — ${leaderName.ifBlank { "____________________" }}"),
-                        listOf("ፊርማ እና ቀን", "ፊርማ፡ ______________________    ቀን፡ $todayEth")
+                        listOf("ቀን", todayEth)
                     ),
                     firstRowIsHeader = false
                 )

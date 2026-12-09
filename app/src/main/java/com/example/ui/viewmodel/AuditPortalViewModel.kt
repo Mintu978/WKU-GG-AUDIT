@@ -8,6 +8,9 @@ import com.example.data.offline.OfflineFormSyncManager
 import com.example.data.offline.QueuedFirestoreWrite
 import com.example.data.repository.AuditRepository
 import com.example.data.repository.FinanceBreadRepository
+import com.example.data.repository.NotificationRepository
+import com.example.notifications.NotificationPreferencesStore
+import com.example.notifications.PortalNotificationEngine
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -58,7 +61,8 @@ class AuditPortalViewModel(
     private val auditRepo: AuditRepository,
     private val financeBreadRepo: FinanceBreadRepository,
     private val currentUserId: String,
-    initialCachedProfile: UserProfile? = null
+    initialCachedProfile: UserProfile? = null,
+    private val notificationRepo: NotificationRepository? = null
 ) : ViewModel() {
 
     private val _snackbarMessage = MutableSharedFlow<String>(extraBufferCapacity = 10)
@@ -78,7 +82,70 @@ class AuditPortalViewModel(
     val isSyncingOfflineQueue: StateFlow<Boolean> = OfflineFormSyncManager.isSyncing
 
     fun triggerOfflineSyncNow() {
-        OfflineFormSyncManager.triggerAutoSync()
+        OfflineFormSyncManager.triggerAutoSync(manualTrigger = true)
+    }
+
+    fun removePendingOfflineWrite(id: String) {
+        OfflineFormSyncManager.removePendingWrite(id)
+    }
+
+    fun clearAllPendingOfflineWrites() {
+        OfflineFormSyncManager.clearAllPendingWrites()
+    }
+
+    val notificationPreferences: StateFlow<NotificationPreferences> =
+        NotificationPreferencesStore.preferences
+
+    val myNotifications: StateFlow<List<AppNotificationItem>> =
+        (notificationRepo?.observeMyNotifications(currentUserId) ?: flowOf(emptyList()))
+            .safeStateIn(emptyList(), "user_notifications")
+
+    val unreadNotificationCount: StateFlow<Int> = combine(myNotifications, notificationPreferences) { list, prefs ->
+        list.count { !it.read && NotificationPreferencesStore.isInAppEnabledForCategory(prefs, it.category) }
+    }.stateIn(viewModelScope, SharingStarted.Lazily, 0)
+
+    fun registerFcmTokenAndSyncQueue() {
+        val repo = notificationRepo ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.registerDeviceFcmToken(currentUserId)
+            repo.flushOfflineNotificationQueue(currentUserId)
+        }
+    }
+
+    suspend fun unregisterFcmTokenBeforeSignOut() {
+        notificationRepo?.unregisterDeviceFcmToken(currentUserId)
+    }
+
+    fun markNotificationRead(item: AppNotificationItem, context: android.content.Context) {
+        if (item.id.isBlank()) return
+        PortalNotificationEngine.cancelForReadNotification(context, item)
+        viewModelScope.launch(Dispatchers.IO) {
+            notificationRepo?.markNotificationRead(item.id)
+        }
+    }
+
+    fun markAllNotificationsRead() {
+        val current = myNotifications.value
+        viewModelScope.launch(Dispatchers.IO) {
+            notificationRepo?.markAllNotificationsRead(currentUserId, current)
+        }
+    }
+
+    fun deleteNotification(notificationId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            notificationRepo?.deleteNotification(notificationId)
+        }
+    }
+
+    fun updateNotificationPreferences(context: android.content.Context, updated: NotificationPreferences) {
+        NotificationPreferencesStore.save(context, updated)
+        PortalNotificationEngine.ensureChannels(context)
+        _snackbarMessage.tryEmit("የማሳወቂያ ቅንብሮች ተቀምጠዋል")
+    }
+
+    fun unmuteNotificationThread(context: android.content.Context, threadKey: String) {
+        NotificationPreferencesStore.unmuteThread(context, threadKey)
+        _snackbarMessage.tryEmit("የውይይት ድምፅ ተከፍቷል")
     }
 
     private var seededTriggered = false
@@ -382,7 +449,7 @@ class AuditPortalViewModel(
             breadNetRevenue = breadDays.sumOf { it.totalRevenueBirr },
             breadBankDeposited = breadDays.sumOf { it.bankDepositedBirr },
             breadUnpaidCreditDube = merchants.filter { !it.settled }.sumOf { it.unpaidCreditToday },
-            pendingUserApprovals = users.count { it.role == UserRoles.VISITOR || it.status == UserStatuses.PENDING },
+            pendingUserApprovals = users.count { it.status == UserStatuses.PENDING },
             pendingBudgetRequests = reqs.count { it.status == "pending" },
             highRiskFindingsCount = inspections.count { it.riskRating == "high" && it.status != "resolved" },
             openAccessRequestsCount = accReqs.count { it.status == "open" }
@@ -550,18 +617,35 @@ class AuditPortalViewModel(
         }
     }
 
-    fun setMyPortalPassword(newPassword: String, onSaved: () -> Unit = {}) {
+    fun setMyPortalPassword(
+        newPassword: String,
+        onSaved: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
         viewModelScope.launch {
             _isBusy.value = true
             val result = auditRepo.setMyPortalPassword(newPassword)
             _isBusy.value = false
             result.fold(
                 onSuccess = {
-                    _snackbarMessage.tryEmit("የይለፍ ቃልዎ ተቀምጧል")
+                    _snackbarMessage.tryEmit("የይለፍ ቃልዎ በተሳካ ሁኔታ ተቀይሯል")
+                    viewModelScope.launch(Dispatchers.IO) {
+                        notificationRepo?.createNotification(
+                            recipientUid = currentUserId,
+                            category = NotificationCategories.SYSTEM_SECURITY,
+                            title = "የይለፍ ቃል ለውጥ ማረጋገጫ",
+                            body = "የመለያዎ የይለፍ ቃል በተሳካ ሁኔታ ተቀይሯል። ይህን ያደረጉት እርስዎ ካልሆኑ ለባለቤቱ ያሳውቁ።",
+                            senderName = "የደህንነት ሲስተም",
+                            senderUid = currentUserId,
+                            deepLinkRoute = "profile"
+                        )
+                    }
                     onSaved()
                 },
                 onFailure = { err ->
-                    _snackbarMessage.tryEmit(err.localizedMessage ?: "የይለፍ ቃል ማስቀመጥ አልተቻለም")
+                    val msg = err.localizedMessage ?: "የይለፍ ቃል ማስቀመጥ አልተቻለም"
+                    _snackbarMessage.tryEmit(msg)
+                    onError(msg)
                 }
             )
         }
@@ -570,7 +654,8 @@ class AuditPortalViewModel(
     fun ownerResetUserPassword(
         targetUid: String,
         newPassword: String,
-        onSaved: () -> Unit = {}
+        onSaved: () -> Unit = {},
+        onError: (String) -> Unit = {}
     ) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -579,10 +664,23 @@ class AuditPortalViewModel(
             result.fold(
                 onSuccess = {
                     _snackbarMessage.tryEmit("አዲስ የይለፍ ቃል በዳታቤዝ ተቀምጧል")
+                    viewModelScope.launch(Dispatchers.IO) {
+                        notificationRepo?.createNotification(
+                            recipientUid = targetUid,
+                            category = NotificationCategories.SYSTEM_SECURITY,
+                            title = "የይለፍ ቃልዎ በኃላፊ ተቀይሯል",
+                            body = "የመተግበሪያው ባለቤት አዲስ የይለፍ ቃል ሰጥቶዎታል። በአዲሱ የይለፍ ቃል መግባት ይችላሉ።",
+                            senderName = "የኦዲት ክፍል ባለቤት",
+                            senderUid = currentUserId,
+                            deepLinkRoute = "profile"
+                        )
+                    }
                     onSaved()
                 },
                 onFailure = { err ->
-                    _snackbarMessage.tryEmit(err.localizedMessage ?: "የይለፍ ቃል መቀየር አልተቻለም")
+                    val msg = err.localizedMessage ?: "የይለፍ ቃል መቀየር አልተቻለም"
+                    _snackbarMessage.tryEmit(msg)
+                    onError(msg)
                 }
             )
         }

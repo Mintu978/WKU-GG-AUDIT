@@ -35,16 +35,26 @@ import com.example.data.model.BreadMerchantLog
 import com.example.data.model.BreadMerchantSheet
 import com.example.data.model.SystemSettings
 import com.example.ui.theme.AlertCrimson
+import com.example.ui.theme.AuditSapphire
 import com.example.ui.theme.ComplianceEmerald
 import com.example.ui.theme.HeritageGold
 import com.example.utils.MediaAndExportUtils
+import kotlin.math.abs
+
+private data class MerchantTierAggregate(
+    val count: Long = 0L,
+    val birr: Double = 0.0,
+    val unpaid: Double = 0.0,
+    val yesterdayCollected: Double = 0.0
+)
 
 /**
- * Unified Official Form: ዕለታዊ የዳቦ ዋጋ፣ የነጋዴ ዱቤ፣ ባንክ ገቢ እና ርክክብ ቅጽ (እለታዊ የዳቦ ረፖርት FF)
- * Combines:
- * - Section 1 & 2: ዕለታዊ ጠቅላላ መረጃ + ባለ 9, 10, 11, 12, 15 ብር ሠንጠረዥ + የኦዲተር ፊርማና ርክክብ
- * - Section 3: የነጋዴዎች ዳቦ እና ዱቤ መከታተያ (ባለ 2 ቀን ሠንጠረዥ፣ ያልተከፈለ ዱቤ እና የተቀመጡ ቅጾች)
- * - Section 4: የተመዘገቡ ዕለታዊ ቅጾች ማህደር
+ * Unified Official Form: የወልቂጤ ዩኒቨርሲቲ የዕለታዊ ዳቦ ሪፖርትና የነጋዴዎች መከታተያ ሰነድ
+ * Strictly follows `ዕለታዊ የዳቦ ሪፖርት Updated.pdf` & `wku ነጋዴዎች updated.xlsx`:
+ * - Section 1: ዕለታዊ የኦዲትና ምዘና ማጠቃለያ (ቀን፣ ሳምንት፣ ወር፣ የወጣ ዳቦ፣ ለነዳያን የተሰጠ፣ የተሸጠ)
+ * - Section 2: በዋጋ ደረጃ የተከፋፈለ የዳቦ ሽያጭና የዱቤ መዝገብ (ባለ 9–15 ብር) — synced automatically from Merchant Logs by matching (reportDate, breadPriceBirr)
+ * - Section 3: የኦዲተር ማረጋገጫ (በዕለቱ የነበሩ የኦዲተር ስም ብቻ)
+ * - Merged Merchant Dube Sheet + Saved Daily Slips Archive
  */
 @Composable
 fun BreadDailyPriceSheetTab(
@@ -76,7 +86,7 @@ fun BreadDailyPriceSheetTab(
         listState = listState
     )
 
-    // Interactive Form 3 inputs
+    // Interactive Form 1 inputs
     var editingReportId by remember { mutableStateOf<String?>(null) }
     var reportDate by remember { mutableStateOf(com.example.utils.EthiopianCalendarUtils.todayFormatted()) }
     var weekNumber by remember { mutableStateOf("1") }
@@ -84,7 +94,6 @@ fun BreadDailyPriceSheetTab(
     var totalIssuedText by remember { mutableStateOf("") }
     var givenToNeedyText by remember { mutableStateOf("") }
     var auditorName by remember { mutableStateOf("") }
-    var auditorSignature by remember { mutableStateOf("") }
     var depositSlipBase64 by remember { mutableStateOf("") }
 
     // 5 price-tier row states (default 9, 10, 11, 12, 15 ETB — price column editable ONLY by Owner)
@@ -99,7 +108,13 @@ fun BreadDailyPriceSheetTab(
     val unpaidInputs = remember { mutableStateMapOf<Int, String>() }
     val yestInputs = remember { mutableStateMapOf<Int, String>() }
 
-    // Direct editable overrides for the "ድምር" (Totals) row so users can also fill summary cells directly
+    // Delta-tracking maps for live sync from Merchant Logs matched by (reportDate, breadPriceBirr)
+    val syncedMerchantCount = remember { mutableStateMapOf<Int, Long>() }
+    val syncedMerchantUnpaid = remember { mutableStateMapOf<Int, Double>() }
+    val syncedMerchantYest = remember { mutableStateMapOf<Int, Double>() }
+    var lastSyncedDateKey by remember { mutableStateOf<String?>(null) }
+
+    // Direct editable overrides for the "ድምር" (Totals) row
     var totalQtyOverride by remember { mutableStateOf<String?>(null) }
     var totalValuedOverride by remember { mutableStateOf<String?>(null) }
     var totalBankOverride by remember { mutableStateOf<String?>(null) }
@@ -109,12 +124,115 @@ fun BreadDailyPriceSheetTab(
     var handoverTarget by remember { mutableStateOf<BreadDailyReport?>(null) }
     var deleteTarget by remember { mutableStateOf<BreadDailyReport?>(null) }
 
+    fun aggregateMerchantsForDate(targetDate: String): Map<Int, MerchantTierAggregate> {
+        val cleanDate = targetDate.trim()
+        if (cleanDate.isBlank()) return emptyMap()
+        val result = mutableMapOf<Int, MerchantTierAggregate>()
+        merchantLogs
+            .filter { it.reportDate.trim() == cleanDate }
+            .forEach { log ->
+                val unitPrice = parseMerchantBreadPriceBirr(log)
+                if (unitPrice <= 0.0) return@forEach
+                val matchedIdx = priceInputs.indices.firstOrNull { idx ->
+                    val tierPrice = priceInputs[idx].toDoubleOrNull() ?: -1.0
+                    abs(tierPrice - unitPrice) < 0.05
+                } ?: return@forEach
+
+                val prev = result[matchedIdx] ?: MerchantTierAggregate()
+                val effUnpaid = if (log.settled) 0.0 else log.unpaidCreditToday.coerceAtLeast(0.0)
+                result[matchedIdx] = MerchantTierAggregate(
+                    count = prev.count + log.breadCount.coerceAtLeast(0L),
+                    birr = prev.birr + log.breadBirr.coerceAtLeast(0.0),
+                    unpaid = prev.unpaid + effUnpaid,
+                    yesterdayCollected = prev.yesterdayCollected + log.yesterdayCreditCollected.coerceAtLeast(0.0)
+                )
+            }
+        return result
+    }
+
+    fun applyMerchantDeltaSync(forceResetOldDate: Boolean = false) {
+        val currentDate = reportDate.trim()
+        val dateChanged = lastSyncedDateKey != null && lastSyncedDateKey != currentDate
+        if (forceResetOldDate || dateChanged) {
+            priceInputs.indices.forEach { idx ->
+                val oldCnt = syncedMerchantCount[idx] ?: 0L
+                val oldUnp = syncedMerchantUnpaid[idx] ?: 0.0
+                val oldYest = syncedMerchantYest[idx] ?: 0.0
+                if (oldCnt > 0L) {
+                    val cur = countInputs[idx]?.toLongOrNull() ?: 0L
+                    val next = (cur - oldCnt).coerceAtLeast(0L)
+                    if (next > 0L) countInputs[idx] = next.toString() else countInputs.remove(idx)
+                }
+                if (oldUnp > 0.0) {
+                    val cur = unpaidInputs[idx]?.toDoubleOrNull() ?: 0.0
+                    val next = (cur - oldUnp).coerceAtLeast(0.0)
+                    if (next > 0.0) unpaidInputs[idx] = formatPriceNumber(next) else unpaidInputs.remove(idx)
+                }
+                if (oldYest > 0.0) {
+                    val cur = yestInputs[idx]?.toDoubleOrNull() ?: 0.0
+                    val next = (cur - oldYest).coerceAtLeast(0.0)
+                    if (next > 0.0) yestInputs[idx] = formatPriceNumber(next) else yestInputs.remove(idx)
+                }
+            }
+            syncedMerchantCount.clear()
+            syncedMerchantUnpaid.clear()
+            syncedMerchantYest.clear()
+        }
+
+        val aggByTier = aggregateMerchantsForDate(currentDate)
+        var anyRowChanged = false
+        priceInputs.indices.forEach { idx ->
+            val agg = aggByTier[idx] ?: MerchantTierAggregate()
+            val prevCnt = syncedMerchantCount[idx] ?: 0L
+            val prevUnp = syncedMerchantUnpaid[idx] ?: 0.0
+            val prevYest = syncedMerchantYest[idx] ?: 0.0
+
+            val deltaCnt = agg.count - prevCnt
+            val deltaUnp = agg.unpaid - prevUnp
+            val deltaYest = agg.yesterdayCollected - prevYest
+
+            if (deltaCnt != 0L) {
+                val cur = countInputs[idx]?.toLongOrNull() ?: 0L
+                val next = (cur + deltaCnt).coerceAtLeast(0L)
+                if (next > 0L) countInputs[idx] = next.toString() else countInputs.remove(idx)
+                valuedOverrides.remove(idx)
+                anyRowChanged = true
+            }
+            if (abs(deltaUnp) > 0.001) {
+                val cur = unpaidInputs[idx]?.toDoubleOrNull() ?: 0.0
+                val next = (cur + deltaUnp).coerceAtLeast(0.0)
+                if (next > 0.0) unpaidInputs[idx] = formatPriceNumber(next) else unpaidInputs.remove(idx)
+                anyRowChanged = true
+            }
+            if (abs(deltaYest) > 0.001) {
+                val cur = yestInputs[idx]?.toDoubleOrNull() ?: 0.0
+                val next = (cur + deltaYest).coerceAtLeast(0.0)
+                if (next > 0.0) yestInputs[idx] = formatPriceNumber(next) else yestInputs.remove(idx)
+                anyRowChanged = true
+            }
+
+            if (agg.count > 0L) syncedMerchantCount[idx] = agg.count else syncedMerchantCount.remove(idx)
+            if (agg.unpaid > 0.0) syncedMerchantUnpaid[idx] = agg.unpaid else syncedMerchantUnpaid.remove(idx)
+            if (agg.yesterdayCollected > 0.0) syncedMerchantYest[idx] = agg.yesterdayCollected else syncedMerchantYest.remove(idx)
+        }
+        if (anyRowChanged) {
+            totalQtyOverride = null
+            totalValuedOverride = null
+            totalUnpaidOverride = null
+            totalYestOverride = null
+        }
+        lastSyncedDateKey = currentDate
+    }
+
+    LaunchedEffect(reportDate, merchantLogs, priceInputs.toList()) {
+        applyMerchantDeltaSync()
+    }
+
     fun resetFormInputs() {
         editingReportId = null
         totalIssuedText = ""
         givenToNeedyText = ""
         auditorName = ""
-        auditorSignature = ""
         priceInputs.clear()
         priceInputs.addAll(OFFICIAL_BREAD_PRICE_TIERS.map { it.toString() })
         countInputs.clear()
@@ -122,12 +240,17 @@ fun BreadDailyPriceSheetTab(
         bankInputs.clear()
         unpaidInputs.clear()
         yestInputs.clear()
+        syncedMerchantCount.clear()
+        syncedMerchantUnpaid.clear()
+        syncedMerchantYest.clear()
+        lastSyncedDateKey = null
         totalQtyOverride = null
         totalValuedOverride = null
         totalBankOverride = null
         totalUnpaidOverride = null
         totalYestOverride = null
         depositSlipBase64 = ""
+        applyMerchantDeltaSync()
     }
 
     fun loadReportIntoEditor(report: BreadDailyReport) {
@@ -144,7 +267,6 @@ fun BreadDailyPriceSheetTab(
         totalIssuedText = if (report.totalIssued > 0L) report.totalIssued.toString() else ""
         givenToNeedyText = if (report.givenToNeedy > 0L) report.givenToNeedy.toString() else ""
         auditorName = report.auditorOnDuty
-        auditorSignature = parsed.auditorSignature
         depositSlipBase64 = report.depositSlipBase64
         priceInputs.clear()
         countInputs.clear()
@@ -152,6 +274,9 @@ fun BreadDailyPriceSheetTab(
         bankInputs.clear()
         unpaidInputs.clear()
         yestInputs.clear()
+        syncedMerchantCount.clear()
+        syncedMerchantUnpaid.clear()
+        syncedMerchantYest.clear()
         totalQtyOverride = null
         totalValuedOverride = null
         totalBankOverride = null
@@ -167,6 +292,20 @@ fun BreadDailyPriceSheetTab(
         while (priceInputs.size < OFFICIAL_BREAD_PRICE_TIERS.size) {
             priceInputs.add(OFFICIAL_BREAD_PRICE_TIERS[priceInputs.size].toString())
         }
+        // Baseline synced values from what is already captured in the saved report so we don't double-count
+        val existingAgg = aggregateMerchantsForDate(report.reportDate)
+        parsed.rows.forEachIndexed { idx, row ->
+            val agg = existingAgg[idx]
+            if (agg != null) {
+                val baseCnt = minOf(row.count, agg.count)
+                val baseUnp = minOf(row.unpaidCreditToday, agg.unpaid)
+                val baseYest = minOf(row.yesterdayCreditCollected, agg.yesterdayCollected)
+                if (baseCnt > 0L) syncedMerchantCount[idx] = baseCnt
+                if (baseUnp > 0.0) syncedMerchantUnpaid[idx] = baseUnp
+                if (baseYest > 0.0) syncedMerchantYest[idx] = baseYest
+            }
+        }
+        lastSyncedDateKey = report.reportDate.trim()
         Toast.makeText(
             context,
             "የ${report.reportDate} ዕለታዊ ቅጽ ለማስተካከል ከላይ ተከፍቷል",
@@ -210,6 +349,8 @@ fun BreadDailyPriceSheetTab(
     val sumUnpaidToday = totalUnpaidOverride?.toDoubleOrNull() ?: autoSumUnpaidToday
     val sumYesterdayCollected = totalYestOverride?.toDoubleOrNull() ?: autoSumYesterdayCollected
 
+    val dayMerchants = merchantLogs.filter { it.reportDate.trim() == reportDate.trim() }
+
     val canSave = reportDate.isNotBlank() && (
         editingReportId != null ||
             effectiveIssued > 0L ||
@@ -224,7 +365,7 @@ fun BreadDailyPriceSheetTab(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        // INTERACTIVE OFFICIAL FORM 3 (Auditors, Admins & Owner can fill & edit; Price tiers 9-15 & deleting recorded files are Owner-only)
+        // INTERACTIVE OFFICIAL DAILY FORM (Auditors, Admins & Owner can fill & edit; Price tiers 9-15 & deleting recorded files are Owner-only)
         if (canFillAndEdit) {
             if (!isOwner) {
                 item {
@@ -247,480 +388,517 @@ fun BreadDailyPriceSheetTab(
                     documentTitle = if (editingReportId != null) {
                         "የተመዘገበ ዕለታዊ ቅጽ በማስተካከል ላይ"
                     } else {
-                        "ክፍል 1፡ $OFFICIAL_BREAD_DAILY_UNIFIED_TITLE"
+                        OFFICIAL_BREAD_DAILY_UNIFIED_TITLE
                     }
                 ) {
-                if (editingReportId != null) {
+                    if (editingReportId != null) {
+                        Surface(
+                            color = HeritageGold.copy(alpha = 0.2f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = "በማስተካከል ላይ: $reportDate (${weekNumber}ኛ ሳምንት)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { resetFormInputs() }) {
+                                    Text("አዲስ ቅጽ")
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "1. ዕለታዊ የኦዲትና ምዘና ማጠቃለያ",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = reportDate,
+                            onValueChange = { reportDate = it },
+                            label = { Text("ቀን", fontSize = 11.sp) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .testTag("form3_date_input")
+                        )
+                        OutlinedTextField(
+                            value = weekNumber,
+                            onValueChange = { weekNumber = it.filter(Char::isDigit) },
+                            label = { Text("ሳምንት #", fontSize = 11.sp) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(0.75f)
+                        )
+                        OutlinedTextField(
+                            value = monthLabel,
+                            onValueChange = { monthLabel = it },
+                            label = { Text("ወር", fontSize = 11.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = totalIssuedText,
+                            onValueChange = { totalIssuedText = it.filter(Char::isDigit) },
+                            label = { Text("ጠቅላላ በዕለቱ የወጣ የዳቦ ብዛት", fontSize = 10.sp) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("form3_issued_input")
+                        )
+                        OutlinedTextField(
+                            value = givenToNeedyText,
+                            onValueChange = { givenToNeedyText = it.filter(Char::isDigit) },
+                            label = { Text("ለነዳያን የተሰጠ ዳቦ", fontSize = 10.sp) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("form3_needy_input")
+                        )
+                    }
+
                     Surface(
-                        color = HeritageGold.copy(alpha = 0.2f),
-                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "የወጣ: $effectiveIssued",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "ለነዳያን: $givenToNeedyVal",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            Text(
+                                text = "የተሸጠ ዳቦ: $computedSoldCount",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = ComplianceEmerald
+                            )
+                        }
+                    }
+
+                    // Live Merchant -> Daily Report Sync Indicator
+                    Surface(
+                        color = AuditSapphire.copy(alpha = 0.1f),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Text(
-                                text = "በማስተካከል ላይ: $reportDate (${weekNumber}ኛ ሳምንት)",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                text = if (dayMerchants.isNotEmpty()) {
+                                    "ከነጋዴዎች ፋይል (${reportDate.trim()})፡ ${dayMerchants.size} መዝገብ (${dayMerchants.sumOf { it.breadCount }} ዳቦ) በዋጋ ደረጃ ገብቷል"
+                                } else {
+                                    "ለቀን ${reportDate.trim()} በነጋዴዎች ፋይል የተመዘገበ መረጃ የለም"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AuditSapphire,
                                 modifier = Modifier.weight(1f)
                             )
-                            TextButton(onClick = { resetFormInputs() }) {
-                                Text("አዲስ ቅጽ")
+                            TextButton(
+                                onClick = { applyMerchantDeltaSync(forceResetOldDate = true) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.testTag("form3_sync_merchants_btn")
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("አድስ", fontSize = 11.sp)
                             }
                         }
                     }
-                }
-                // Inline Top Metadata Strip matching:
-                // ቀን ____  ጠቅላላ በዕለቱ የወጣ የዳቦ ብዛት ____  ለነዳያን የተሰጠ ዳቦ ____  የተሸጠ ዳቦ ____
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    OutlinedTextField(
-                        value = reportDate,
-                        onValueChange = { reportDate = it },
-                        label = { Text("ቀን", fontSize = 11.sp) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1.2f)
-                            .testTag("form3_date_input")
-                    )
-                    OutlinedTextField(
-                        value = weekNumber,
-                        onValueChange = { weekNumber = it.filter(Char::isDigit) },
-                        label = { Text("ሳምንት #", fontSize = 11.sp) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(0.75f)
-                    )
-                    OutlinedTextField(
-                        value = monthLabel,
-                        onValueChange = { monthLabel = it },
-                        label = { Text("ወር", fontSize = 11.sp) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    OutlinedTextField(
-                        value = totalIssuedText,
-                        onValueChange = { totalIssuedText = it.filter(Char::isDigit) },
-                        label = { Text("ጠቅላላ በዕለቱ የወጣ የዳቦ ብዛት", fontSize = 10.sp) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("form3_issued_input")
+                    Text(
+                        text = "2. በዋጋ ደረጃ የተከፋፈለ የዳቦ ሽያጭና የዱቤ መዝገብ",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
                     )
-                    OutlinedTextField(
-                        value = givenToNeedyText,
-                        onValueChange = { givenToNeedyText = it.filter(Char::isDigit) },
-                        label = { Text("ለነዳያን የተሰጠ ዳቦ", fontSize = 10.sp) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("form3_needy_input")
-                    )
-                }
 
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    // EXACT 6-COLUMN OFFICIAL PRICE TIER TABLE
+                    val colWPrice = 108.dp
+                    val colWQty = 76.dp
+                    val colWValued = 92.dp
+                    val colWBank = 94.dp
+                    val colWUnpaid = 98.dp
+                    val colWYest = 98.dp
+                    val rowHeight = 48.dp
+
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .horizontalScroll(rememberScrollState())
+                            .border(1.dp, MaterialTheme.colorScheme.outline)
                     ) {
-                        Text(
-                            text = "የወጣ: $effectiveIssued",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "ለነዳያን: $givenToNeedyVal",
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                        Text(
-                            text = "የተሸጠ ዳቦ: $computedSoldCount",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = ComplianceEmerald
-                        )
-                    }
-                }
-
-                // EXACT 6-COLUMN OFFICIAL PRICE TIER TABLE (All input columns including price are editable)
-                val colWPrice = 108.dp
-                val colWQty = 76.dp
-                val colWValued = 92.dp
-                val colWBank = 94.dp
-                val colWUnpaid = 98.dp
-                val colWYest = 98.dp
-                val rowHeight = 48.dp
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .border(1.dp, MaterialTheme.colorScheme.outline)
-                ) {
-                    // Header Row (exact column names from Form 3)
-                    Row {
-                        PaperTableHeaderCell("የዳቦ ዋጋ በብር", colWPrice, height = 52.dp)
-                        PaperTableHeaderCell("የዳቦ ብዛት", colWQty, height = 52.dp)
-                        PaperTableHeaderCell("ዳቦ በብር ሲተመን", colWValued, height = 52.dp)
-                        PaperTableHeaderCell("ወደ ባንክ የገባ ብር", colWBank, height = 52.dp)
-                        PaperTableHeaderCell("የዛሬ ያልተከፈለ ዱቤ ብር", colWUnpaid, height = 52.dp)
-                        PaperTableHeaderCell("የትላንት ዱቤ ገቢ ብር", colWYest, height = 52.dp)
-                    }
-
-                    // 5 Price Tier Rows (defaults: ባለ 9, 10, 11, 12, 15 ብር — price editable ONLY by Owner)
-                    tierRows.forEachIndexed { index, row ->
-                        val rowValuedText = valuedOverrides[index]
-                            ?: if (row.valuedBirr > 0.0) formatPriceNumber(row.valuedBirr) else ""
                         Row {
-                            if (isOwner) {
-                                EditablePriceCell(
-                                    value = priceInputs[index],
+                            PaperTableHeaderCell("የዳቦ ዋጋ በብር", colWPrice, height = 52.dp)
+                            PaperTableHeaderCell("የዳቦ ብዛት", colWQty, height = 52.dp)
+                            PaperTableHeaderCell("ዳቦ በብር ሲተመን", colWValued, height = 52.dp)
+                            PaperTableHeaderCell("ወደ ባንክ የገባ ብር", colWBank, height = 52.dp)
+                            PaperTableHeaderCell("የዛሬ ያልተከፈለ ዱቤ ብር", colWUnpaid, height = 52.dp)
+                            PaperTableHeaderCell("የትላንት ዱቤ ገቢ ብር", colWYest, height = 52.dp)
+                        }
+
+                        tierRows.forEachIndexed { index, row ->
+                            val rowValuedText = valuedOverrides[index]
+                                ?: if (row.valuedBirr > 0.0) formatPriceNumber(row.valuedBirr) else ""
+                            Row {
+                                if (isOwner) {
+                                    EditablePriceCell(
+                                        value = priceInputs[index],
+                                        onValueChange = {
+                                            priceInputs[index] = filterDecimalInput(it)
+                                            valuedOverrides.remove(index)
+                                            totalValuedOverride = null
+                                        },
+                                        width = colWPrice,
+                                        height = rowHeight,
+                                        tag = "form3_price_$index"
+                                    )
+                                } else {
+                                    PaperTableDataCell(
+                                        text = formatPriceTierLabel(row.priceBirr),
+                                        width = colWPrice,
+                                        height = rowHeight,
+                                        bold = true,
+                                        textAlign = TextAlign.Start,
+                                        backgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                    )
+                                }
+                                EditableTableNumericCell(
+                                    value = countInputs[index] ?: "",
                                     onValueChange = {
-                                        priceInputs[index] = filterDecimalInput(it)
+                                        countInputs[index] = it
                                         valuedOverrides.remove(index)
+                                        totalQtyOverride = null
                                         totalValuedOverride = null
                                     },
-                                    width = colWPrice,
+                                    width = colWQty,
                                     height = rowHeight,
-                                    tag = "form3_price_$index"
+                                    decimal = false,
+                                    tag = "form3_qty_$index"
                                 )
-                            } else {
-                                PaperTableDataCell(
-                                    text = formatPriceTierLabel(row.priceBirr),
-                                    width = colWPrice,
+                                EditableTableNumericCell(
+                                    value = rowValuedText,
+                                    onValueChange = { newVal ->
+                                        if (newVal.isEmpty()) {
+                                            valuedOverrides.remove(index)
+                                        } else {
+                                            valuedOverrides[index] = newVal
+                                        }
+                                        totalValuedOverride = null
+                                    },
+                                    width = colWValued,
                                     height = rowHeight,
-                                    bold = true,
-                                    textAlign = TextAlign.Start,
-                                    backgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                    decimal = true,
+                                    bold = effectiveRowValuedBirr[index] > 0.0,
+                                    textColor = if (effectiveRowValuedBirr[index] > 0.0) ComplianceEmerald else MaterialTheme.colorScheme.onSurface,
+                                    tag = "form3_valued_$index"
+                                )
+                                EditableTableNumericCell(
+                                    value = bankInputs[index] ?: "",
+                                    onValueChange = {
+                                        bankInputs[index] = it
+                                        totalBankOverride = null
+                                    },
+                                    width = colWBank,
+                                    height = rowHeight,
+                                    decimal = true,
+                                    tag = "form3_bank_$index"
+                                )
+                                EditableTableNumericCell(
+                                    value = unpaidInputs[index] ?: "",
+                                    onValueChange = {
+                                        unpaidInputs[index] = it
+                                        totalUnpaidOverride = null
+                                    },
+                                    width = colWUnpaid,
+                                    height = rowHeight,
+                                    decimal = true,
+                                    tag = "form3_unpaid_$index"
+                                )
+                                EditableTableNumericCell(
+                                    value = yestInputs[index] ?: "",
+                                    onValueChange = {
+                                        yestInputs[index] = it
+                                        totalYestOverride = null
+                                    },
+                                    width = colWYest,
+                                    height = rowHeight,
+                                    decimal = true,
+                                    tag = "form3_yest_$index"
                                 )
                             }
+                        }
+
+                        // Exact Totals Row: ድምር
+                        val totalBg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                        val totalQtyText = totalQtyOverride ?: if (autoTotalSoldCount > 0L) autoTotalSoldCount.toString() else ""
+                        val totalValuedText = totalValuedOverride ?: if (autoSumValuedBirr > 0.0) formatPriceNumber(autoSumValuedBirr) else ""
+                        val totalBankText = totalBankOverride ?: if (autoSumBankDeposited > 0.0) formatPriceNumber(autoSumBankDeposited) else ""
+                        val totalUnpaidText = totalUnpaidOverride ?: if (autoSumUnpaidToday > 0.0) formatPriceNumber(autoSumUnpaidToday) else ""
+                        val totalYestText = totalYestOverride ?: if (autoSumYesterdayCollected > 0.0) formatPriceNumber(autoSumYesterdayCollected) else ""
+                        Row {
+                            PaperTableDataCell("ድምር", colWPrice, height = 48.dp, bold = true, textAlign = TextAlign.Start, backgroundColor = totalBg)
                             EditableTableNumericCell(
-                                value = countInputs[index] ?: "",
-                                onValueChange = {
-                                    countInputs[index] = it
-                                    valuedOverrides.remove(index)
-                                    totalQtyOverride = null
-                                    totalValuedOverride = null
-                                },
+                                value = totalQtyText,
+                                onValueChange = { totalQtyOverride = it.ifEmpty { null } },
                                 width = colWQty,
-                                height = rowHeight,
+                                height = 48.dp,
                                 decimal = false,
-                                tag = "form3_qty_$index"
+                                bold = true,
+                                backgroundColor = totalBg,
+                                tag = "form3_total_qty"
                             )
                             EditableTableNumericCell(
-                                value = rowValuedText,
-                                onValueChange = { newVal ->
-                                    if (newVal.isEmpty()) {
-                                        valuedOverrides.remove(index)
-                                    } else {
-                                        valuedOverrides[index] = newVal
-                                    }
-                                    totalValuedOverride = null
-                                },
+                                value = totalValuedText,
+                                onValueChange = { totalValuedOverride = it.ifEmpty { null } },
                                 width = colWValued,
-                                height = rowHeight,
+                                height = 48.dp,
                                 decimal = true,
-                                bold = effectiveRowValuedBirr[index] > 0.0,
-                                textColor = if (effectiveRowValuedBirr[index] > 0.0) ComplianceEmerald else MaterialTheme.colorScheme.onSurface,
-                                tag = "form3_valued_$index"
+                                bold = true,
+                                backgroundColor = totalBg,
+                                textColor = ComplianceEmerald,
+                                tag = "form3_total_valued"
                             )
                             EditableTableNumericCell(
-                                value = bankInputs[index] ?: "",
-                                onValueChange = {
-                                    bankInputs[index] = it
-                                    totalBankOverride = null
-                                },
+                                value = totalBankText,
+                                onValueChange = { totalBankOverride = it.ifEmpty { null } },
                                 width = colWBank,
-                                height = rowHeight,
+                                height = 48.dp,
                                 decimal = true,
-                                tag = "form3_bank_$index"
+                                bold = true,
+                                backgroundColor = totalBg,
+                                tag = "form3_total_bank"
                             )
                             EditableTableNumericCell(
-                                value = unpaidInputs[index] ?: "",
-                                onValueChange = {
-                                    unpaidInputs[index] = it
-                                    totalUnpaidOverride = null
-                                },
+                                value = totalUnpaidText,
+                                onValueChange = { totalUnpaidOverride = it.ifEmpty { null } },
                                 width = colWUnpaid,
-                                height = rowHeight,
+                                height = 48.dp,
                                 decimal = true,
-                                tag = "form3_unpaid_$index"
+                                bold = true,
+                                backgroundColor = totalBg,
+                                textColor = if (sumUnpaidToday > 0.0) AlertCrimson else MaterialTheme.colorScheme.onSurface,
+                                tag = "form3_total_unpaid"
                             )
                             EditableTableNumericCell(
-                                value = yestInputs[index] ?: "",
-                                onValueChange = {
-                                    yestInputs[index] = it
-                                    totalYestOverride = null
-                                },
+                                value = totalYestText,
+                                onValueChange = { totalYestOverride = it.ifEmpty { null } },
                                 width = colWYest,
-                                height = rowHeight,
+                                height = 48.dp,
                                 decimal = true,
-                                tag = "form3_yest_$index"
+                                bold = true,
+                                backgroundColor = totalBg,
+                                tag = "form3_total_yest"
                             )
                         }
                     }
 
-                    // Exact Totals Row: ድምር (Auto-computed AND directly editable — no static "—" placeholders)
-                    val totalBg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
-                    val totalQtyText = totalQtyOverride ?: if (autoTotalSoldCount > 0L) autoTotalSoldCount.toString() else ""
-                    val totalValuedText = totalValuedOverride ?: if (autoSumValuedBirr > 0.0) formatPriceNumber(autoSumValuedBirr) else ""
-                    val totalBankText = totalBankOverride ?: if (autoSumBankDeposited > 0.0) formatPriceNumber(autoSumBankDeposited) else ""
-                    val totalUnpaidText = totalUnpaidOverride ?: if (autoSumUnpaidToday > 0.0) formatPriceNumber(autoSumUnpaidToday) else ""
-                    val totalYestText = totalYestOverride ?: if (autoSumYesterdayCollected > 0.0) formatPriceNumber(autoSumYesterdayCollected) else ""
-                    Row {
-                        PaperTableDataCell("ድምር", colWPrice, height = 48.dp, bold = true, textAlign = TextAlign.Start, backgroundColor = totalBg)
-                        EditableTableNumericCell(
-                            value = totalQtyText,
-                            onValueChange = { totalQtyOverride = it.ifEmpty { null } },
-                            width = colWQty,
-                            height = 48.dp,
-                            decimal = false,
-                            bold = true,
-                            backgroundColor = totalBg,
-                            tag = "form3_total_qty"
-                        )
-                        EditableTableNumericCell(
-                            value = totalValuedText,
-                            onValueChange = { totalValuedOverride = it.ifEmpty { null } },
-                            width = colWValued,
-                            height = 48.dp,
-                            decimal = true,
-                            bold = true,
-                            backgroundColor = totalBg,
-                            textColor = ComplianceEmerald,
-                            tag = "form3_total_valued"
-                        )
-                        EditableTableNumericCell(
-                            value = totalBankText,
-                            onValueChange = { totalBankOverride = it.ifEmpty { null } },
-                            width = colWBank,
-                            height = 48.dp,
-                            decimal = true,
-                            bold = true,
-                            backgroundColor = totalBg,
-                            tag = "form3_total_bank"
-                        )
-                        EditableTableNumericCell(
-                            value = totalUnpaidText,
-                            onValueChange = { totalUnpaidOverride = it.ifEmpty { null } },
-                            width = colWUnpaid,
-                            height = 48.dp,
-                            decimal = true,
-                            bold = true,
-                            backgroundColor = totalBg,
-                            textColor = if (sumUnpaidToday > 0.0) AlertCrimson else MaterialTheme.colorScheme.onSurface,
-                            tag = "form3_total_unpaid"
-                        )
-                        EditableTableNumericCell(
-                            value = totalYestText,
-                            onValueChange = { totalYestOverride = it.ifEmpty { null } },
-                            width = colWYest,
-                            height = 48.dp,
-                            decimal = true,
-                            bold = true,
-                            backgroundColor = totalBg,
-                            tag = "form3_total_yest"
-                        )
-                    }
-                }
+                    Text(
+                        text = "3. የኦዲተር ማረጋገጫ",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
 
-                // Exact Signature Line: በዕለቱ የነበሩ የኦዲተር ስም ____ ፊርማ ____
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
                     OutlinedTextField(
                         value = auditorName,
                         onValueChange = { auditorName = it },
                         label = { Text("በዕለቱ የነበሩ የኦዲተር ስም", fontSize = 11.sp) },
                         singleLine = true,
                         modifier = Modifier
-                            .weight(1.3f)
+                            .fillMaxWidth()
                             .testTag("form3_auditor_input")
                     )
-                    OutlinedTextField(
-                        value = auditorSignature,
-                        onValueChange = { auditorSignature = it },
-                        label = { Text("ፊርማ", fontSize = 11.sp) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(0.8f)
-                            .testTag("form3_signature_input")
+
+                    // Optional Bank Deposit Slip Photo
+                    PhotoAttachmentPicker(
+                        label = "የባንክ ገቢ ደረሰኝ ፎቶ",
+                        base64Image = depositSlipBase64,
+                        onImagePicked = { depositSlipBase64 = it }
                     )
-                }
 
-                // Optional Bank Deposit Slip Photo
-                PhotoAttachmentPicker(
-                    label = "የባንክ ገቢ ደረሰኝ ፎቶ",
-                    base64Image = depositSlipBase64,
-                    onImagePicked = { depositSlipBase64 = it }
-                )
+                    // Exact Mandatory Handover Reminder Notice
+                    Surface(
+                        color = HeritageGold.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = OFFICIAL_BREAD_HANDOVER_NOTICE,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
 
-                // Exact Mandatory Handover Reminder Notice
-                Surface(
-                    color = HeritageGold.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = OFFICIAL_BREAD_HANDOVER_NOTICE,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (editingReportId != null) {
-                        OutlinedButton(
-                            onClick = { resetFormInputs() },
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (editingReportId != null) {
+                            OutlinedButton(
+                                onClick = { resetFormInputs() },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("form3_cancel_edit")
+                            ) {
+                                Text("ይቅር")
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                val encodedTiers = BreadTierCodec.encode(tierRows)
+                                val notesSummary = buildString {
+                                    if (sumUnpaidToday > 0.0) append("የዛሬ ያልተከፈለ ዱቤ: ${MediaAndExportUtils.formatBirr(sumUnpaidToday)} | ")
+                                    if (sumYesterdayCollected > 0.0) append("የትላንት ዱቤ ገቢ: ${MediaAndExportUtils.formatBirr(sumYesterdayCollected)}")
+                                }.trimEnd(' ', '|')
+                                val payload = BreadDailyReport(
+                                    id = editingReportId.orEmpty(),
+                                    reportDate = reportDate.trim(),
+                                    weekNumber = (weekNumber.toLongOrNull() ?: 1L).coerceIn(1L, 20L),
+                                    monthLabel = monthLabel.trim().ifBlank { "የካቲት" },
+                                    totalIssued = effectiveIssued,
+                                    givenToNeedy = givenToNeedyVal,
+                                    soldCount = computedSoldCount,
+                                    tierBreakdown = encodedTiers,
+                                    totalRevenueBirr = sumValuedBirr,
+                                    bankDepositedBirr = sumBankDeposited,
+                                    depositSlipBase64 = depositSlipBase64,
+                                    auditorOnDuty = auditorName.trim().ifBlank { "[ኦዲተር ስም]" },
+                                    notes = notesSummary
+                                )
+                                val targetId = editingReportId
+                                if (targetId != null) {
+                                    onUpdateDailyReport(targetId, payload)
+                                } else {
+                                    onAddDailyReport(payload)
+                                }
+                                resetFormInputs()
+                            },
+                            enabled = canSave,
                             modifier = Modifier
+                                .weight(1f)
                                 .heightIn(min = 48.dp)
-                                .testTag("form3_cancel_edit")
+                                .testTag("form3_save_daily_slip")
                         ) {
-                            Text("ይቅር")
+                            Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (editingReportId != null) "ለውጥ አስቀምጥ" else "ዕለታዊ ቅጽ መዝግብ")
                         }
                     }
-                    Button(
-                        onClick = {
-                            val encodedTiers = BreadTierCodec.encode(tierRows, auditorSignature)
-                            val notesSummary = buildString {
-                                if (sumUnpaidToday > 0.0) append("የዛሬ ያልተከፈለ ዱቤ: ${MediaAndExportUtils.formatBirr(sumUnpaidToday)} | ")
-                                if (sumYesterdayCollected > 0.0) append("የትላንት ዱቤ ገቢ: ${MediaAndExportUtils.formatBirr(sumYesterdayCollected)}")
-                            }.trimEnd(' ', '|')
-                            val payload = BreadDailyReport(
-                                id = editingReportId.orEmpty(),
-                                reportDate = reportDate.trim(),
-                                weekNumber = (weekNumber.toLongOrNull() ?: 1L).coerceIn(1L, 20L),
-                                monthLabel = monthLabel.trim().ifBlank { "የካቲት" },
-                                totalIssued = effectiveIssued,
-                                givenToNeedy = givenToNeedyVal,
-                                soldCount = computedSoldCount,
-                                tierBreakdown = encodedTiers,
-                                totalRevenueBirr = sumValuedBirr,
-                                bankDepositedBirr = sumBankDeposited,
-                                depositSlipBase64 = depositSlipBase64,
-                                auditorOnDuty = auditorName.trim().ifBlank { "[ኦዲተር ስም]" },
-                                notes = notesSummary
-                            )
-                            val targetId = editingReportId
-                            if (targetId != null) {
-                                onUpdateDailyReport(targetId, payload)
-                            } else {
-                                onAddDailyReport(payload)
-                            }
-                            resetFormInputs()
-                        },
-                        enabled = canSave,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("form3_save_daily_slip")
-                    ) {
-                        Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (editingReportId != null) "ለውጥ አስቀምጥ" else "ዕለታዊ ቅጽ መዝግብ")
-                    }
-                }
 
-                val dayMerchants = merchantLogs.filter { it.reportDate.trim() == reportDate.trim() }
-                val buildUnifiedDaySections = {
-                    val tierLines = listOf("የዳቦ ዋጋ | ብዛት | ሲተመን | ባንክ የገባ | የዛሬ ዱቤ | የትላንት ዱቤ") +
-                        tierRows.mapIndexed { idx, r ->
-                            "${formatPriceTierLabel(r.priceBirr)} | ${r.count} | ${MediaAndExportUtils.formatBirr(effectiveRowValuedBirr[idx])} | ${MediaAndExportUtils.formatBirr(r.bankDeposited)} | ${MediaAndExportUtils.formatBirr(r.unpaidCreditToday)} | ${MediaAndExportUtils.formatBirr(r.yesterdayCreditCollected)}"
-                        } + listOf(
-                            "ድምር | $computedSoldCount | ${MediaAndExportUtils.formatBirr(sumValuedBirr)} | ${MediaAndExportUtils.formatBirr(sumBankDeposited)} | ${MediaAndExportUtils.formatBirr(sumUnpaidToday)} | ${MediaAndExportUtils.formatBirr(sumYesterdayCollected)}"
-                        )
-                    val merchantLines = if (dayMerchants.isEmpty()) {
-                        listOf("ለቀን ${reportDate.trim()} የተመዘገበ የነጋዴ ዱቤ የለም")
-                    } else {
-                        listOf("ተ.ቁ | የነጋዴ ስም | ደረጃ | ብዛት | ብር | የዛሬ ዱቤ | የትላንት ገቢ | ሁኔታ") +
-                            dayMerchants.mapIndexed { i, m ->
-                                "${i + 1} | ${m.merchantName} | ${m.grade} | ${m.breadCount} | ${MediaAndExportUtils.formatBirr(m.breadBirr)} | ${MediaAndExportUtils.formatBirr(if (m.settled) 0.0 else m.unpaidCreditToday)} | ${MediaAndExportUtils.formatBirr(m.yesterdayCreditCollected)} | ${if (m.settled) "ተከፍሏል" else "ቀሪ"}"
-                            }
-                    }
-                    listOf(
-                        "ዕለታዊ ጠቅላላ መረጃ" to listOf(
-                            "ቀን፡ ${reportDate.trim()} | ሳምንት፡ ${weekNumber}ኛ (${monthLabel.trim()})",
-                            "ጠቅላላ የወጣ ዳቦ፡ $effectiveIssued | ለነዳያን የተሰጠ፡ $givenToNeedyVal | የተሸጠ፡ $computedSoldCount"
-                        ),
-                        "የዳቦ ዋጋ ዝርዝር (ባለ 9–15 ብር)" to tierLines,
-                        "የነጋዴዎች ዳቦና ዱቤ (${reportDate.trim()})" to merchantLines,
-                        "የኦዲተር ፊርማና ማሳሰቢያ" to listOf(
-                            "ኦዲተር፡ ${auditorName.trim().ifBlank { "____" }} | ፊርማ፡ ${auditorSignature.trim().ifBlank { "____" }}",
-                            OFFICIAL_BREAD_HANDOVER_NOTICE
-                        )
-                    )
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            MediaAndExportUtils.exportTextSectionsAsPdf(
-                                context = context,
-                                fileName = "WKU_Unified_Daily_Bread_${reportDate.trim().replace("/", "-")}",
-                                reportTitle = "$OFFICIAL_BREAD_DAILY_UNIFIED_TITLE | ${settings.fiscalYear}",
-                                fiscalYear = settings.fiscalYear,
-                                leaderTitle = "በዕለቱ የነበሩ የኦዲተር ስም",
-                                leaderName = auditorName.trim().ifBlank { settings.leaderNamePlaceholder },
-                                sections = buildUnifiedDaySections()
+                    val buildUnifiedDaySections = {
+                        val tierLines = listOf("የዳቦ ዋጋ | ብዛት | ሲተመን | ባንክ የገባ | የዛሬ ዱቤ | የትላንት ዱቤ") +
+                            tierRows.mapIndexed { idx, r ->
+                                "${formatPriceTierLabel(r.priceBirr)} | ${r.count} | ${MediaAndExportUtils.formatBirr(effectiveRowValuedBirr[idx])} | ${MediaAndExportUtils.formatBirr(r.bankDeposited)} | ${MediaAndExportUtils.formatBirr(r.unpaidCreditToday)} | ${MediaAndExportUtils.formatBirr(r.yesterdayCreditCollected)}"
+                            } + listOf(
+                                "ድምር | $computedSoldCount | ${MediaAndExportUtils.formatBirr(sumValuedBirr)} | ${MediaAndExportUtils.formatBirr(sumBankDeposited)} | ${MediaAndExportUtils.formatBirr(sumUnpaidToday)} | ${MediaAndExportUtils.formatBirr(sumYesterdayCollected)}"
                             )
-                        },
-                        modifier = Modifier.weight(1f).testTag("unified_daily_export_pdf_btn")
-                    ) {
-                        Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("ሙሉ ዕለታዊ ፒዲኤፍ", fontSize = 11.sp)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            MediaAndExportUtils.exportTextSectionsAsDocx(
-                                context = context,
-                                fileName = "WKU_Unified_Daily_Bread_${reportDate.trim().replace("/", "-")}",
-                                reportTitle = "$OFFICIAL_BREAD_DAILY_UNIFIED_TITLE | ${settings.fiscalYear}",
-                                fiscalYear = settings.fiscalYear,
-                                leaderTitle = "በዕለቱ የነበሩ የኦዲተር ስም",
-                                leaderName = auditorName.trim().ifBlank { settings.leaderNamePlaceholder },
-                                sections = buildUnifiedDaySections()
+                        val merchantLines = if (dayMerchants.isEmpty()) {
+                            listOf("ለቀን ${reportDate.trim()} የተመዘገበ የነጋዴ ዱቤ የለም")
+                        } else {
+                            listOf("ተ.ቁ | የነጋዴ ስም | የዳቦ ዋጋ በብር | ብዛት | ብር | የዛሬ ዱቤ | የትላንት ገቢ | ክፍያ") +
+                                dayMerchants.mapIndexed { i, m ->
+                                    "${i + 1} | ${m.merchantName} | ባለ ${formatPriceNumber(parseMerchantBreadPriceBirr(m))} ብር | ${m.breadCount} | ${MediaAndExportUtils.formatBirr(m.breadBirr)} | ${MediaAndExportUtils.formatBirr(if (m.settled) 0.0 else m.unpaidCreditToday)} | ${MediaAndExportUtils.formatBirr(m.yesterdayCreditCollected)} | ${if (m.settled || m.unpaidCreditToday <= 0.0) "ተከፍሏል" else "ቀሪ"}"
+                                }
+                        }
+                        listOf(
+                            "1. ዕለታዊ የኦዲትና ምዘና ማጠቃለያ" to listOf(
+                                "ቀን፡ ${reportDate.trim()} | ሳምንት፡ ${weekNumber}ኛ (${monthLabel.trim()})",
+                                "ጠቅላላ በዕለቱ የወጣ የዳቦ ብዛት፡ $effectiveIssued | ለነዳያን የተሰጠ ዳቦ፡ $givenToNeedyVal | የተሸጠ ዳቦ፡ $computedSoldCount"
+                            ),
+                            "2. በዋጋ ደረጃ የተከፋፈለ የዳቦ ሽያጭና የዱቤ መዝገብ" to tierLines,
+                            "የነጋዴዎች ዳቦና ዱቤ (${reportDate.trim()})" to merchantLines,
+                            "3. የኦዲተር ማረጋገጫ" to listOf(
+                                "በዕለቱ የነበሩ የኦዲተር ስም፡ ${auditorName.trim().ifBlank { "____" }}",
+                                OFFICIAL_BREAD_HANDOVER_NOTICE
                             )
-                        },
-                        modifier = Modifier.weight(1f).testTag("unified_daily_export_docx_btn")
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Filled.Description, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("ሙሉ ዕለታዊ ወርድ", fontSize = 11.sp)
+                        OutlinedButton(
+                            onClick = {
+                                MediaAndExportUtils.exportTextSectionsAsPdf(
+                                    context = context,
+                                    fileName = "WKU_Unified_Daily_Bread_${reportDate.trim().replace("/", "-")}",
+                                    reportTitle = "$OFFICIAL_BREAD_DAILY_UNIFIED_TITLE | ${settings.fiscalYear}",
+                                    fiscalYear = settings.fiscalYear,
+                                    leaderTitle = "በዕለቱ የነበሩ የኦዲተር ስም",
+                                    leaderName = auditorName.trim().ifBlank { settings.leaderNamePlaceholder },
+                                    sections = buildUnifiedDaySections()
+                                )
+                            },
+                            modifier = Modifier.weight(1f).testTag("unified_daily_export_pdf_btn")
+                        ) {
+                            Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("ሙሉ ዕለታዊ ፒዲኤፍ", fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                MediaAndExportUtils.exportTextSectionsAsDocx(
+                                    context = context,
+                                    fileName = "WKU_Unified_Daily_Bread_${reportDate.trim().replace("/", "-")}",
+                                    reportTitle = "$OFFICIAL_BREAD_DAILY_UNIFIED_TITLE | ${settings.fiscalYear}",
+                                    fiscalYear = settings.fiscalYear,
+                                    leaderTitle = "በዕለቱ የነበሩ የኦዲተር ስም",
+                                    leaderName = auditorName.trim().ifBlank { settings.leaderNamePlaceholder },
+                                    sections = buildUnifiedDaySections()
+                                )
+                            },
+                            modifier = Modifier.weight(1f).testTag("unified_daily_export_docx_btn")
+                        ) {
+                            Icon(Icons.Filled.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("ሙሉ ዕለታዊ ወርድ", fontSize = 11.sp)
+                        }
                     }
                 }
-            }
             }
         }
 
-        // MERGED SECTION: የነጋዴዎች ዳቦ እና ዱቤ (Form 1 merged seamlessly into Unified Daily Report)
+        // MERGED SECTION: የነጋዴዎች ዳቦ እና ዱቤ
         breadMerchantDubeItems(
             state = merchantState,
             settings = settings,
@@ -735,7 +913,7 @@ fun BreadDailyPriceSheetTab(
             onSyncWithDailyDate = { reportDate }
         )
 
-        // SAVED OFFICIAL DAILY SLIPS (Rendered in exact Form 3 table format!)
+        // SAVED OFFICIAL DAILY SLIPS
         item {
             SectionHeader(
                 title = "የተመዘገቡ ዕለታዊ ቅጾች (${dailyReports.size})",
@@ -756,11 +934,11 @@ fun BreadDailyPriceSheetTab(
                 val canEditSlip = canFillAndEdit && (!report.handoverConfirmed || canConfirmHandover || isOwner)
                 val buildSlipSections: (ParsedDailySheetData) -> List<Pair<String, List<String>>> = { parsed ->
                     listOf(
-                        "ዕለታዊ ጠቅላላ መረጃ" to listOf(
+                        "1. ዕለታዊ የኦዲትና ምዘና ማጠቃለያ" to listOf(
                             "ቀን፡ ${report.reportDate} | ሳምንት፡ ${report.weekNumber} (${report.monthLabel})",
-                            "ጠቅላላ የወጣ ዳቦ፡ ${report.totalIssued} | ለነዳያን የተሰጠ፡ ${report.givenToNeedy} | የተሸጠ፡ ${report.soldCount}"
+                            "ጠቅላላ በዕለቱ የወጣ የዳቦ ብዛት፡ ${report.totalIssued} | ለነዳያን የተሰጠ ዳቦ፡ ${report.givenToNeedy} | የተሸጠ ዳቦ፡ ${report.soldCount}"
                         ),
-                        "የዳቦ ዋጋ ዝርዝር" to (
+                        "2. በዋጋ ደረጃ የተከፋፈለ የዳቦ ሽያጭና የዱቤ መዝገብ" to (
                             listOf("የዳቦ ዋጋ | ብዛት | ሲተመን | ባንክ የገባ | የዛሬ ዱቤ | የትላንት ዱቤ") +
                                 parsed.rows.map { r ->
                                     "${formatPriceTierLabel(r.priceBirr)} | ${r.count} | ${MediaAndExportUtils.formatBirr(r.valuedBirr)} | ${MediaAndExportUtils.formatBirr(r.bankDeposited)} | ${MediaAndExportUtils.formatBirr(r.unpaidCreditToday)} | ${MediaAndExportUtils.formatBirr(r.yesterdayCreditCollected)}"
@@ -768,7 +946,8 @@ fun BreadDailyPriceSheetTab(
                                     "ድምር | ${parsed.totalCount} | ${MediaAndExportUtils.formatBirr(parsed.totalValuedBirr)} | ${MediaAndExportUtils.formatBirr(parsed.totalBankDeposited)} | ${MediaAndExportUtils.formatBirr(parsed.totalUnpaidCredit)} | ${MediaAndExportUtils.formatBirr(parsed.totalYesterdayCredit)}"
                                 )
                             ),
-                        "ርክክብ እና ማሳሰቢያ" to listOf(
+                        "3. የኦዲተር ማረጋገጫ እና ርክክብ" to listOf(
+                            "በዕለቱ የነበሩ የኦዲተር ስም፡ ${report.auditorOnDuty}",
                             "ተረካቢ፡ ${if (report.handoverConfirmed) report.handoverReceiver else "በመጠባበቅ ላይ"}",
                             OFFICIAL_BREAD_HANDOVER_NOTICE
                         )
@@ -798,10 +977,10 @@ fun BreadDailyPriceSheetTab(
                         MediaAndExportUtils.exportTextSectionsAsPdf(
                             context = context,
                             fileName = "WKU_Daily_Bread_${report.reportDate.replace("/", "-")}",
-                            reportTitle = "$OFFICIAL_BREAD_HEADER_PREFIX | ${settings.fiscalYear}",
+                            reportTitle = "$OFFICIAL_BREAD_DAILY_UNIFIED_TITLE | ${settings.fiscalYear}",
                             fiscalYear = settings.fiscalYear,
                             leaderTitle = "በዕለቱ የነበሩ የኦዲተር ስም",
-                            leaderName = "${report.auditorOnDuty}  |  ፊርማ፡ ${parsed.auditorSignature.ifBlank { "____" }}",
+                            leaderName = report.auditorOnDuty,
                             sections = buildSlipSections(parsed),
                             attachments = slipAtts
                         )
@@ -821,10 +1000,10 @@ fun BreadDailyPriceSheetTab(
                         MediaAndExportUtils.exportTextSectionsAsDocx(
                             context = context,
                             fileName = "WKU_Daily_Bread_${report.reportDate.replace("/", "-")}",
-                            reportTitle = "$OFFICIAL_BREAD_HEADER_PREFIX | ${settings.fiscalYear}",
+                            reportTitle = "$OFFICIAL_BREAD_DAILY_UNIFIED_TITLE | ${settings.fiscalYear}",
                             fiscalYear = settings.fiscalYear,
                             leaderTitle = "በዕለቱ የነበሩ የኦዲተር ስም",
-                            leaderName = "${report.auditorOnDuty}  |  ፊርማ፡ ${parsed.auditorSignature.ifBlank { "____" }}",
+                            leaderName = report.auditorOnDuty,
                             sections = buildSlipSections(parsed),
                             attachments = slipAtts
                         )
@@ -923,7 +1102,6 @@ private fun SavedDailyPriceSlipCard(
     }
 
     OfficialBreadPaperCard(fiscalYear = fiscalYear) {
-        // Header strip matching Form 3 verbatim
         Row(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
@@ -990,7 +1168,7 @@ private fun SavedDailyPriceSlipCard(
         }
 
         Text(
-            text = "በዕለቱ የነበሩ የኦዲተር ስም: ${report.auditorOnDuty}     ፊርማ: ${parsed.auditorSignature.ifBlank { "____________" }}",
+            text = "በዕለቱ የነበሩ የኦዲተር ስም: ${report.auditorOnDuty}",
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.Medium
         )

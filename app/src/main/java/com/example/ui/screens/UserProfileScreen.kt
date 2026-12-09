@@ -25,6 +25,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.horizontalScroll
@@ -82,6 +84,8 @@ fun UserProfileScreen(
         responsibility: String
     ) -> Unit,
     onDeleteUser: (targetUid: String) -> Unit = {},
+    onChangeMyPassword: (newPassword: String, onSaved: () -> Unit, onError: (String) -> Unit) -> Unit = { _, _, _ -> },
+    onOpenNotificationSettings: (() -> Unit)? = null,
     onSignOut: () -> Unit
 ) {
     val isOwner = profile.role == UserRoles.OWNER
@@ -125,6 +129,8 @@ fun UserProfileScreen(
                 settings = settings,
                 isBusy = isBusy,
                 onSave = onUpdateMyProfile,
+                onChangeMyPassword = onChangeMyPassword,
+                onOpenNotificationSettings = onOpenNotificationSettings,
                 onSignOut = onSignOut
             )
         } else {
@@ -193,6 +199,8 @@ private fun MyProfileEditorContent(
         serviceDepartment: String,
         responsibility: String
     ) -> Unit,
+    onChangeMyPassword: (newPassword: String, onSaved: () -> Unit, onError: (String) -> Unit) -> Unit = { _, _, _ -> },
+    onOpenNotificationSettings: (() -> Unit)? = null,
     onSignOut: () -> Unit
 ) {
     var fullName by remember(profile.uid, profile.displayName) { mutableStateOf(profile.displayName) }
@@ -680,7 +688,66 @@ private fun MyProfileEditorContent(
                 }
             }
 
-            // 3. App Version & In-Place Updater Card
+            // 2.5 Change Own Portal Password & Notification Settings Cards
+            var showChangePasswordDialog by remember { mutableStateOf(false) }
+            PortalCard(accentColor = AuditSapphire) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Filled.Key, contentDescription = null, tint = AuditSapphire)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("የመለያ ደህንነት እና ማሳወቂያዎች", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            "የይለፍ ቃልዎን ይቀይሩ ወይም የማሳወቂያ ቅንብሮችን ያስተካክሉ",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = { showChangePasswordDialog = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("profile_change_password_btn")
+                    ) {
+                        Icon(Icons.Filled.LockReset, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("የይለፍ ቃል ቀይር", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (onOpenNotificationSettings != null) {
+                        OutlinedButton(
+                            onClick = onOpenNotificationSettings,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("profile_open_notif_settings_btn")
+                        ) {
+                            Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("ማሳወቂያ ቅንብር", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+
+            if (showChangePasswordDialog) {
+                SelfChangePasswordDialog(
+                    onDismiss = { showChangePasswordDialog = false },
+                    onSave = { newPw, onSaved, onError ->
+                        onChangeMyPassword(newPw, onSaved, onError)
+                    }
+                )
+            }
+
+            // 3. App Version & In-Place Updater Card (visible ONLY in Profile page)
             AppVersionAndUpdateCard(settings = settings)
 
             // 4. Account Session & Logout Card
@@ -1156,3 +1223,105 @@ fun OwnerEditUserProfileDialog(
         }
     )
 }
+
+@Composable
+private fun SelfChangePasswordDialog(
+    onDismiss: () -> Unit,
+    onSave: (newPassword: String, onSaved: () -> Unit, onError: (String) -> Unit) -> Unit
+) {
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!isSaving) onDismiss() },
+        icon = { Icon(Icons.Filled.LockReset, contentDescription = null, tint = AuditSapphire) },
+        title = { Text("የይለፍ ቃል ቀይር", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "ቢያንስ 6 ፊደላት ወይም ቁጥሮች ያሉት አዲስ የይለፍ ቃል ያስገቡ።",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = newPassword,
+                    onValueChange = {
+                        newPassword = it
+                        errorMessage = null
+                    },
+                    label = { Text("አዲስ የይለፍ ቃል") },
+                    singleLine = true,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        TextButton(onClick = { showPassword = !showPassword }) {
+                            Text(
+                                text = if (showPassword) "ደብቅ" else "አሳይ",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("self_new_password_input")
+                )
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = {
+                        confirmPassword = it
+                        errorMessage = null
+                    },
+                    label = { Text("አዲሱን የይለፍ ቃል ያረጋግጡ") },
+                    singleLine = true,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("self_confirm_password_input")
+                )
+                errorMessage?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AlertCrimson
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmed = newPassword.trim()
+                    when {
+                        trimmed.length < 6 -> errorMessage = "የይለፍ ቃሉ ቢያንስ 6 ፊደላት/ቁጥሮች መሆን አለበት።"
+                        trimmed != confirmPassword.trim() -> errorMessage = "ሁለቱ የይለፍ ቃላት አይመሳሰሉም።"
+                        else -> {
+                            isSaving = true
+                            errorMessage = null
+                            onSave(
+                                trimmed,
+                                {
+                                    isSaving = false
+                                    onDismiss()
+                                },
+                                { err ->
+                                    isSaving = false
+                                    errorMessage = err
+                                }
+                            )
+                        }
+                    }
+                },
+                enabled = !isSaving && newPassword.trim().length >= 6,
+                modifier = Modifier.testTag("self_change_password_confirm_btn")
+            ) {
+                Text(if (isSaving) "በማስቀመጥ ላይ..." else "አስቀምጥ")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isSaving) { Text("ይቅር") }
+        }
+    )
+}
+

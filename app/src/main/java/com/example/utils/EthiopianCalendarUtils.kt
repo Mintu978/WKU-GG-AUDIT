@@ -171,15 +171,12 @@ object EthiopianCalendarUtils {
 
     /**
      * Evaluates whether Executive Committee (ሥራ አስፈጻሚ) can currently fill & edit
-     * Monthly Action Plans based on Owner-configured day limits and current Ethiopian date.
+     * Monthly Action Plans based solely on the Owner's Open/Close switch (no date-range limit).
      */
     fun monthlyPlanWindowStatus(
         settings: SystemSettings,
         date: EthiopianDate = today()
     ): MonthlyPlanWindowStatus {
-        val openDay = settings.monthlyPlanOpenDay.toInt().coerceIn(1, 30)
-        val deadlineDay = settings.monthlyPlanDeadlineDay.toInt().coerceIn(openDay, 30)
-        val enabled = settings.monthlyPlanWindowEnabled
         val forceClosed = settings.monthlyPlanForceClosed
         val currentDay = date.day
         val monthName = if (date.month <= 12) date.monthAmharic else "ነሐሴ"
@@ -187,57 +184,29 @@ object EthiopianCalendarUtils {
         if (forceClosed) {
             return MonthlyPlanWindowStatus(
                 isOpen = false,
-                isWindowEnabled = enabled,
+                isWindowEnabled = false,
                 isForceClosed = true,
-                openDay = openDay,
-                deadlineDay = deadlineDay,
+                openDay = 1,
+                deadlineDay = 30,
                 currentEthiopianDay = currentDay,
                 currentMonthAmharic = monthName,
                 daysUntilClose = -1,
                 isDueSoon = false,
-                statusLabelAmharic = "ዝግ ነው (በባለቤት በጊዜያዊነት ተዘግቷል)"
+                statusLabelAmharic = "ተዘግቷል (በባለቤት ተዘግቷል)"
             )
-        }
-
-        if (!enabled) {
-            return MonthlyPlanWindowStatus(
-                isOpen = true,
-                isWindowEnabled = false,
-                isForceClosed = false,
-                openDay = openDay,
-                deadlineDay = deadlineDay,
-                currentEthiopianDay = currentDay,
-                currentMonthAmharic = monthName,
-                daysUntilClose = 30 - currentDay,
-                isDueSoon = false,
-                statusLabelAmharic = "ክፍት ነው (የቀን ገደብ አልተጣለም)"
-            )
-        }
-
-        // During Pagume (month 13), consider window closed unless openDay <= 5 and deadlineDay >= currentDay
-        val isOpen = date.month <= 12 && currentDay in openDay..deadlineDay
-        val daysUntilClose = if (date.month <= 12) deadlineDay - currentDay else -1
-        val isDueSoon = isOpen && daysUntilClose in 0..3
-
-        val label = when {
-            date.month == 13 -> "ዝግ ነው (ጳጉሜን ላይ — በመስከረም ቀን $openDay ይከፈታል)"
-            currentDay < openDay -> "ገና አልተከፈተም (ከ$monthName $openDay እስከ $deadlineDay ይከፈታል)"
-            currentDay == deadlineDay -> "ዛሬ የመጨረሻ ቀን ነው! ($monthName $deadlineDay እስከ ምሽት ክፍት)"
-            isOpen -> "ክፍት ነው ($monthName $openDay – $deadlineDay • $daysUntilClose ቀን ቀሪ)"
-            else -> "ተዘግቷል (የ$monthName መሙያ ቀን $openDay–$deadlineDay አልፏል)"
         }
 
         return MonthlyPlanWindowStatus(
-            isOpen = isOpen,
-            isWindowEnabled = true,
+            isOpen = true,
+            isWindowEnabled = false,
             isForceClosed = false,
-            openDay = openDay,
-            deadlineDay = deadlineDay,
+            openDay = 1,
+            deadlineDay = 30,
             currentEthiopianDay = currentDay,
             currentMonthAmharic = monthName,
-            daysUntilClose = daysUntilClose,
-            isDueSoon = isDueSoon,
-            statusLabelAmharic = label
+            daysUntilClose = 30 - currentDay,
+            isDueSoon = false,
+            statusLabelAmharic = "ክፍት ነው"
         )
     }
 }

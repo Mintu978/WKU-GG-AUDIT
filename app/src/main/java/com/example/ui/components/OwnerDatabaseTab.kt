@@ -72,6 +72,7 @@ fun LazyListScope.ownerDatabaseItems(
     onOpenAssignRole: (UserProfile) -> Unit,
     onOpenEditProfile: (UserProfile) -> Unit,
     onOpenResetPassword: (UserProfile) -> Unit,
+    onApproveOrRejectUser: (uid: String, status: String, role: String?, assignedGroup: String?) -> Unit = { _, _, _, _ -> },
     onDeleteUserRequest: (UserProfile) -> Unit = {},
     onResolveTicket: (requestId: String, status: String) -> Unit,
     onExportUsersXlsx: () -> Unit,
@@ -111,29 +112,116 @@ fun LazyListScope.ownerDatabaseItems(
         }
     }
 
-    // 1. Open Password Reset Requests from Users Who Forgot Their Password
-    val passwordResetTickets = accessRequests.filter {
-        it.status == "open" && (it.requestType == "password_reset" || it.requestType == "access_recovery")
+    // 1. Staff Approval & Access Requests (Moved here from Dashboard; Visitor is a valid standard role, not pending)
+    val pendingApprovalUsers = allUsers.filter { it.status == UserStatuses.PENDING }
+    val openAccessTickets = accessRequests.filter { it.status == "open" }
+    val totalApprovalRequests = pendingApprovalUsers.size + openAccessTickets.size
+
+    item {
+        SectionHeader(
+            title = "የአገልጋይ ፍቃድ እና መዳረሻ ጥያቄዎች ($totalApprovalRequests)",
+            subtitle = "ጎብኚዎች እንደ መደበኛ ሚና ከታች ይገኛሉ፤ ሚና መቀየር ሲፈልጉ 'ሚና እና ቡድን' ይንኩ"
+        )
     }
-    if (passwordResetTickets.isNotEmpty()) {
+
+    if (totalApprovalRequests == 0) {
         item {
-            SectionHeader(
-                title = "የይለፍ ቃል ማስተካከያ ጥያቄዎች (${passwordResetTickets.size})",
-                subtitle = "የይለፍ ቃል እንዲቀየርላቸው የጠየቁ ተጠቃሚዎች"
-            )
-        }
-        items(passwordResetTickets, key = { "pw_req_${it.id}" }) { req ->
-            val matchedUser = allUsers.firstOrNull {
-                it.uid == req.requesterUid || it.email.equals(req.requesterEmail, ignoreCase = true)
+            PortalCard {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CheckCircle,
+                        contentDescription = null,
+                        tint = ComplianceEmerald,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "በመጠባበቅ ላይ ያለ የአገልጋይ ፍቃድ ወይም የይለፍ ቃል ጥያቄ የለም።",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
-            PortalCard(accentColor = AlertCrimson) {
+        }
+    } else {
+        items(pendingApprovalUsers, key = { "db_pend_${it.id.ifBlank { it.uid }}" }) { pendingUser ->
+            val targetId = pendingUser.uid.ifBlank { pendingUser.id }
+            PortalCard(accentColor = HeritageGold) {
                 Row(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(req.requesterName, style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = pendingUser.displayName.ifBlank { pendingUser.email },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = pendingUser.email,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "ስልክ፡ ${pendingUser.phone.ifBlank { "—" }} • መታወቂያ፡ ${pendingUser.idNumber.ifBlank { "—" }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    StatusPill(
+                        text = "በመጠባበቅ ላይ",
+                        containerColor = HeritageGold.copy(alpha = 0.16f),
+                        contentColor = HeritageGold
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Button(
+                        onClick = { onOpenAssignRole(pendingUser) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("db_approve_assign_role_$targetId")
+                    ) {
+                        Icon(Icons.Filled.ManageAccounts, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("አጽድቅ / ሚና መድብ")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onApproveOrRejectUser(targetId, UserStatuses.REJECTED, UserRoles.VISITOR, "")
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("db_reject_user_$targetId")
+                    ) {
+                        Text("ውድቅ")
+                    }
+                }
+            }
+        }
+
+        items(openAccessTickets, key = { "db_req_${it.id}" }) { req ->
+            val matchedUser = allUsers.firstOrNull {
+                it.uid == req.requesterUid ||
+                    it.id == req.requesterUid ||
+                    it.email.equals(req.requesterEmail, ignoreCase = true)
+            }
+            val isPasswordReq = req.requestType == "password_reset" || req.requestType == "access_recovery"
+            PortalCard(accentColor = if (isPasswordReq) AlertCrimson else AuditSapphire) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(req.requesterName.ifBlank { req.requesterEmail }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(
                             req.requesterEmail,
                             style = MaterialTheme.typography.bodySmall,
@@ -141,16 +229,21 @@ fun LazyListScope.ownerDatabaseItems(
                         )
                     }
                     StatusPill(
-                        text = if (req.requestType == "password_reset") "የይለፍ ቃል ለውጥ" else "መዳረሻ መመለስ",
-                        containerColor = AlertCrimson.copy(alpha = 0.16f),
-                        contentColor = AlertCrimson
+                        text = when (req.requestType) {
+                            "password_reset" -> "የይለፍ ቃል ለውጥ"
+                            "access_recovery" -> "መዳረሻ መመለስ"
+                            "role_upgrade" -> "የሚና ማሻሻያ"
+                            else -> "የመለያ ጥያቄ"
+                        },
+                        containerColor = (if (isPasswordReq) AlertCrimson else AuditSapphire).copy(alpha = 0.16f),
+                        contentColor = if (isPasswordReq) AlertCrimson else AuditSapphire
                     )
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(req.details, style = MaterialTheme.typography.bodySmall)
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (matchedUser != null) {
+                    if (matchedUser != null && isPasswordReq) {
                         Button(
                             onClick = { onOpenResetPassword(matchedUser) },
                             modifier = Modifier.testTag("ticket_reset_pw_${req.id}")
@@ -159,12 +252,26 @@ fun LazyListScope.ownerDatabaseItems(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("የይለፍ ቃል ቀይር")
                         }
+                    } else if (matchedUser != null) {
+                        Button(
+                            onClick = { onOpenAssignRole(matchedUser) },
+                            modifier = Modifier.testTag("ticket_assign_role_${req.id}")
+                        ) {
+                            Icon(Icons.Filled.ManageAccounts, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("ሚና ቀይር")
+                        }
                     }
                     OutlinedButton(
                         onClick = { onResolveTicket(req.id, "resolved") },
                         modifier = Modifier.testTag("ticket_resolve_${req.id}")
                     ) {
                         Text("ተፈትቷል")
+                    }
+                    TextButton(
+                        onClick = { onResolveTicket(req.id, "dismissed") }
+                    ) {
+                        Text("ዝጋ")
                     }
                 }
             }
@@ -469,12 +576,21 @@ fun OwnerResetPasswordDialog(
     targetUser: UserProfile,
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onSaveNewPassword: (targetUid: String, newPassword: String, onSaved: () -> Unit) -> Unit
+    onSaveNewPassword: (
+        targetUid: String,
+        newPassword: String,
+        onSaved: () -> Unit,
+        onError: (String) -> Unit
+    ) -> Unit
 ) {
     val context = LocalContext.current
-    var newPassword by remember(targetUser.uid) { mutableStateOf("") }
+    val resolvedTargetUid = remember(targetUser.uid, targetUser.id) {
+        targetUser.uid.ifBlank { targetUser.id }
+    }
+    var newPassword by remember(resolvedTargetUid) { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(true) }
-    var savedPasswordToShare by remember(targetUser.uid) { mutableStateOf<String?>(null) }
+    var savedPasswordToShare by remember(resolvedTargetUid) { mutableStateOf<String?>(null) }
+    var errorMessage by remember(resolvedTargetUid) { mutableStateOf<String?>(null) }
     var copiedFeedback by remember { mutableStateOf(false) }
 
     if (savedPasswordToShare != null) {
@@ -621,15 +737,33 @@ fun OwnerResetPasswordDialog(
                         color = AlertCrimson
                     )
                 }
+                errorMessage?.let { err ->
+                    Surface(
+                        color = AlertCrimson.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AlertCrimson,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
                     val passwordToSave = newPassword.trim()
-                    onSaveNewPassword(targetUser.uid, passwordToSave) {
-                        savedPasswordToShare = passwordToSave
-                    }
+                    errorMessage = null
+                    onSaveNewPassword(
+                        resolvedTargetUid,
+                        passwordToSave,
+                        { savedPasswordToShare = passwordToSave },
+                        { err -> errorMessage = err }
+                    )
                 },
                 enabled = !isBusy && PasswordSecurityUtils.isValidNewPassword(newPassword),
                 modifier = Modifier.testTag("owner_save_password_button")
@@ -711,7 +845,7 @@ fun OwnerAssignRoleDialog(
                 val roleChoices = listOf(
                     Triple(UserRoles.VISITOR, "ጎብኚ", "ትምህርቶች፣ ዓላማ/ራዕይ/ተልዕኮ፣ 10 ክፍላት፣ የኦዲት ተግባራት እና የጾም ዳቦ ዓላማ"),
                     Triple(UserRoles.AUDITOR, "ኦዲተር", "የኢንስፔክሽን፣ ወርሐዊ ማጠቃለያ፣ ኮርስ እና ስልጠና ቅጾችን መሙላት (ለ5 ሰዓት ማስተካከያ)"),
-                    Triple(UserRoles.SIRA_ASFETSAMI, "ሥራ አስፈጻሚ", "የክፍል መለኪያዎች፣ ወርሐዊ ዕቅድ (በጊዜ ገደብ)፣ ሳምንታዊ ዳቦ ሪፖርት፣ በጀት እና ውይይት"),
+                    Triple(UserRoles.SIRA_ASFETSAMI, "ሥራ አስፈጻሚ", "የክፍል መለኪያዎች፣ ወርሐዊ ዕቅድ፣ ሳምንታዊ ዳቦ ሪፖርት፣ በጀት እና ውይይት"),
                     Triple(UserRoles.MAEKEL, "ማዕከል", "የማዕከል እና ቡድን ማስታወቂያ፣ የቡድን ውይይት እና ክትትል"),
                     Triple(UserRoles.ADMIN, "አስተዳዳሪ", "ፋይሎችን ማስገባትና ማስተካከል ይችላል — መሰረዝ ለኃላፊ ብቻ")
                 )

@@ -627,7 +627,7 @@ fun analyzeQuarterlyAudit(
         if (hasBreadActivity && breadDube > 0.0) {
             add("የነጋዴ ዱቤ (${MediaAndExportUtils.formatBirr(breadDube)}) ሙሉ በሙሉ ወደ ባንክ ገቢ እንዲደረግ ከልማት ክፍል ጋር ማጣራት።")
         }
-        add("የስብሰባ ኢንስፔክሽን፣ የኮርስ መርሃግብር ፍተሻ፣ የስልጠና ሪፖርት እና የንብረት ርክክብ ፊርማ 100% መሟላቱን በቀጣዩ ሩብ ዓመት ማረጋገጥ።")
+        add("የስብሰባ ኢንስፔክሽን፣ የኮርስ መርሃግብር ፍተሻ፣ የስልጠና ሪፖርት እና የንብረት ርክክብ ማረጋገጫ 100% መሟላቱን በቀጣዩ ሩብ ዓመት ማረጋገጥ።")
     }
 
     return QuarterlyAuditAnalysis(
@@ -1211,18 +1211,6 @@ fun QuarterlyAuditReportTab(
                                         fontWeight = FontWeight.Bold,
                                         color = barColor
                                     )
-                                    LinearProgressIndicator(
-                                        progress = {
-                                            val denom = analysis.totalStrategicTasks.coerceAtLeast(1)
-                                            (pt.activePlanTasksCount.toFloat() / denom.toFloat()).coerceIn(0f, 1f)
-                                        },
-                                        color = barColor,
-                                        trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(5.dp)
-                                            .clip(RoundedCornerShape(3.dp))
-                                    )
                                     Text(
                                         text = "ዕቅድ ${pt.monthlyPlansCount} • ኢን ${pt.inspectionsCount}",
                                         style = MaterialTheme.typography.labelSmall,
@@ -1314,17 +1302,6 @@ fun QuarterlyAuditReportTab(
                             QuarterlyMetricRow(
                                 label = "በሂደት ላይ ያሉ",
                                 value = "${div.inProgressCount} ተግባራት"
-                            )
-                            LinearProgressIndicator(
-                                progress = {
-                                    (div.completedCount.toFloat() / div.taskCount.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-                                },
-                                color = LightPrimaryGreen,
-                                trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(3.dp))
                             )
                         }
                     }

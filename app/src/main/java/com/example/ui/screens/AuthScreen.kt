@@ -107,7 +107,7 @@ fun SignInScreen(
                     isLoading = false
                     if (!wrongSha1.isNullOrBlank()) {
                         mismatchedApkSha1 = wrongSha1
-                        errorMessage = "የመተግበሪያው ፊርማ ቁልፍ ($wrongSha1) ገና አልተመዘገበም። እባክዎ ቁልፉን ቀድተው ለአስተዳዳሪው ያሳውቁ።"
+                        errorMessage = "የመተግበሪያው የደህንነት ቁልፍ ($wrongSha1) ገና አልተመዘገበም። እባክዎ ቁልፉን ቀድተው ለአስተዳዳሪው ያሳውቁ።"
                     } else {
                         infoMessage = if (!reason.isNullOrBlank() && !reason.contains("cancelled by the user", ignoreCase = true)) {
                             "የጎግል መለያ መምረጫው አልተከፈተም። እባክዎ እንደገና ይሞክሩ።"

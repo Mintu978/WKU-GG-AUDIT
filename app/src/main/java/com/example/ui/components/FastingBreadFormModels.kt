@@ -33,12 +33,14 @@ import java.util.Locale
  */
 val OFFICIAL_BREAD_PRICE_TIERS: List<Int> = listOf(9, 10, 11, 12, 15)
 
-const val OFFICIAL_BREAD_HEADER_PREFIX = "በወ/ዩ/ግ/ጉ/ ኦዲትና ኢንሰፔክሽ ክፍል የተዘጋጀ"
+const val OFFICIAL_BREAD_HEADER_PREFIX = "በወ/ዩ/ግ/ጉ/ ኦዲትና ኢንሰፔክሽን ክፍል የተዘጋጀ"
 const val OFFICIAL_BREAD_INVOCATION = "በስመአብ ወወልድ ወመንፈስ ቅዱስ አሐዱ አምላክ አሜን"
-const val OFFICIAL_BREAD_DAILY_UNIFIED_TITLE = "ዕለታዊ የዳቦ ዋጋ እና የነጋዴ ዱቤ ሪፖርት ቅጽ"
+const val OFFICIAL_BREAD_DAILY_UNIFIED_TITLE = "የወልቂጤ ዩኒቨርሲቲ የዕለታዊ ዳቦ ሪፖርትና የነጋዴዎች መከታተያ ሰነድ"
+const val OFFICIAL_BREAD_MERCHANT_SHEET_TITLE = "መሰረታዊ መረጃ — የነጋዴዎች ዳቦ እና ዱቤ መከታተያ ሠንጠረዥ"
 const val OFFICIAL_BREAD_WEEKLY_TITLE = "በወር ውስጥ በጾም ወቅት የሚወጡ ዳቦዎች መከታተያና ወርሃዊ/ሳምንታዊ ሪፖርት ማቅረቢያ ቅጽ"
 const val OFFICIAL_BREAD_HANDOVER_NOTICE =
     "ማሳሰቢያ፡ ይህን ረፖርት ለቀጣይ አገልጋይ ይስጡ ፡ ተረካቢውም ያልተከፈለ ዱቤ መከፈሉን ያረጋግጥ፡፡"
+const val WEEKLY_META_SHEET_PREFIX = "__WEEKLY_META__::"
 
 data class BreadTierRowData(
     val priceBirr: Double,
@@ -62,9 +64,31 @@ fun formatPriceNumber(value: Double): String = formatPriceTierValue(value)
 
 fun formatPriceTierLabel(priceBirr: Double): String = "ባለ ${formatPriceTierValue(priceBirr)} ብር"
 
+private val MERCHANT_PRICE_REGEX = Regex("(\\d+(?:\\.\\d+)?)")
+
+fun formatMerchantPriceStorage(priceBirr: Double): String {
+    val safe = priceBirr.coerceAtLeast(0.0)
+    return if (safe > 0.0) formatPriceTierLabel(safe) else "ባለ 10 ብር"
+}
+
+fun parseMerchantBreadPriceBirr(log: com.example.data.model.BreadMerchantLog): Double {
+    val raw = log.grade.trim()
+    if (!raw.startsWith("ደረጃ") && !raw.equals("ጠቅላላ", ignoreCase = true)) {
+        val directNum = raw.toDoubleOrNull()
+        if (directNum != null && directNum > 0.0) return directNum
+        val match = MERCHANT_PRICE_REGEX.find(raw)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+        if (match != null && match > 0.0) return match
+    }
+    if (log.breadCount > 0L && log.breadBirr > 0.0) {
+        val unit = log.breadBirr / log.breadCount.toDouble()
+        val snapped = OFFICIAL_BREAD_PRICE_TIERS.firstOrNull { kotlin.math.abs(it - unit) < 0.05 }
+        return snapped?.toDouble() ?: unit
+    }
+    return 0.0
+}
+
 data class ParsedDailySheetData(
-    val rows: List<BreadTierRowData>,
-    val auditorSignature: String = ""
+    val rows: List<BreadTierRowData>
 ) {
     val totalCount: Long get() = rows.sumOf { it.count }
     val totalValuedBirr: Double get() = rows.sumOf { it.valuedBirr }
@@ -75,16 +99,14 @@ data class ParsedDailySheetData(
 
 /**
  * Compact serializer fitting safely inside Firestore's 500-char `tierBreakdown` rule limit.
- * Format: `T9=qty,bank,unpaid,yest|T10=...|T11=...|T12=...|T15=...;SIG=signature`
+ * Format: `T9=qty,bank,unpaid,yest|T10=...|T11=...|T12=...|T15=...`
  */
 object BreadTierCodec {
-    fun encode(rows: List<BreadTierRowData>, auditorSignature: String): String {
+    fun encode(rows: List<BreadTierRowData>): String {
         val tiersPart = rows.joinToString("|") { row ->
             "T${fmtCompact(row.priceBirr)}=${row.count},${fmtCompact(row.bankDeposited)},${fmtCompact(row.unpaidCreditToday)},${fmtCompact(row.yesterdayCreditCollected)}"
         }
-        val cleanSig = auditorSignature.trim().replace(";", " ").replace("|", " ").take(40)
-        val raw = if (cleanSig.isNotBlank()) "$tiersPart;SIG=$cleanSig" else tiersPart
-        return raw.take(500)
+        return tiersPart.take(500)
     }
 
     fun decode(
@@ -95,7 +117,6 @@ object BreadTierCodec {
     ): ParsedDailySheetData {
         if (encoded.startsWith("T")) {
             val mainParts = encoded.split(";SIG=", limit = 2)
-            val sig = mainParts.getOrNull(1).orEmpty()
             val parsedRows = mutableListOf<BreadTierRowData>()
             mainParts[0].split("|").forEach { entry ->
                 if (entry.startsWith("T") && entry.contains("=")) {
@@ -119,7 +140,7 @@ object BreadTierCodec {
             } else {
                 OFFICIAL_BREAD_PRICE_TIERS.map { price -> BreadTierRowData(priceBirr = price.toDouble()) }
             }
-            return ParsedDailySheetData(rows = resultRows, auditorSignature = sig)
+            return ParsedDailySheetData(rows = resultRows)
         }
 
         // Backwards-compatible fallback for older reports saved with "10 ብር x 50"
@@ -155,7 +176,7 @@ object BreadTierCodec {
                 }
             }
         }
-        return ParsedDailySheetData(rows = finalRows, auditorSignature = "")
+        return ParsedDailySheetData(rows = finalRows)
     }
 
     private fun fmtCompact(value: Double): String {
