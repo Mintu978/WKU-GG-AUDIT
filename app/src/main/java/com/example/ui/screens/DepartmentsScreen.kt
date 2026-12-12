@@ -175,25 +175,6 @@ fun DepartmentsScreen(
                 }
             }
 
-            // Relocated Annual Plan Workflow & Schedule Tracker (visible for Owner, Admin, Maekel, and Sira Asfetsami)
-            if (searchQuery.isBlank() && (
-                    profile.role == UserRoles.OWNER ||
-                        profile.role == UserRoles.ADMIN ||
-                        profile.role == UserRoles.MAEKEL ||
-                        profile.role == UserRoles.SIRA_ASFETSAMI
-                    )
-            ) {
-                item(key = "annual_plan_schedule_tracker") {
-                    AnnualPlanScheduleDashboardSection(
-                        profile = profile,
-                        departments = departments,
-                        annualDocuments = annualDocuments,
-                        onUpdateScheduledPlanTasks = onUpdateScheduledPlanTasks,
-                        showOpenDepartmentsAction = false
-                    )
-                }
-            }
-
             // Superior Administrative Office: ጽሕፈት ቤት (Compact Executive Banner)
             if (searchQuery.isBlank() ||
                 secretariatOffice.amharicName.contains(searchQuery, ignoreCase = true) ||

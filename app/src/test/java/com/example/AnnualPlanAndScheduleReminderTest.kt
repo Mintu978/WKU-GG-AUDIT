@@ -253,7 +253,7 @@ class AnnualPlanAndScheduleReminderTest {
     }
 
     @Test
-    fun `buildFinanceLedgerReportRows syncs gebi wechi tekemach keri bank deresegn and mkneyat accurately`() {
+    fun `buildFinanceLedgerReportRows syncs gebi wechi keWechiTemelash tekemach keri bank deresegn and mkneyat accurately`() {
         val entries = listOf(
             com.example.data.model.FinanceLedgerEntry(
                 id = "e2",
@@ -262,7 +262,7 @@ class AnnualPlanAndScheduleReminderTest {
                 description = "ወረቀትና ቀለም ግዥ",
                 amount = 1200.0,
                 entryDate = "2019-06-12",
-                minutesRef = "ደረሰኝ-02"
+                minutesRef = com.example.ui.components.FinanceLedgerBankCodec.encodeMinutesRef("ደረሰኝ-02", "", 200.0)
             ),
             com.example.data.model.FinanceLedgerEntry(
                 id = "e1",
@@ -278,24 +278,39 @@ class AnnualPlanAndScheduleReminderTest {
         val rows = com.example.ui.components.buildFinanceLedgerReportRows(entries, openingTekemach = 1000.0)
         assertEquals(2, rows.size)
 
-        // Row 1 (2019-06-10): opening 1000 + gebi 5000 = keri 6000, bank = CBE
+        // Row 1 (2019-06-10): opening 1000 + gebi 5000 = keri 6000, keWechiTemelash = 0, bank = CBE
         assertEquals("2019-06-10", rows[0].date)
         assertEquals(5000.0, rows[0].gebi, 0.01)
         assertEquals(0.0, rows[0].wechi, 0.01)
+        assertEquals(0.0, rows[0].keWechiTemelash, 0.01)
         assertEquals(1000.0, rows[0].tekemach, 0.01)
         assertEquals(6000.0, rows[0].keri, 0.01)
         assertEquals("የኢትዮጵያ ንግድ ባንክ (CBE)", rows[0].bank)
         assertEquals("ደረሰኝ-01", rows[0].deresegn)
         assertTrue(rows[0].mkneyat.contains("ሳምንታዊ የዳቦ ሽያጭ"))
 
-        // Row 2 (2019-06-12): tekemach 6000 - wechi 1200 = keri 4800, bank = —
+        // Row 2 (2019-06-12): tekemach 6000 - wechi 1200 + keWechiTemelash 200 = keri 5000, bank = —
         assertEquals("2019-06-12", rows[1].date)
         assertEquals(0.0, rows[1].gebi, 0.01)
         assertEquals(1200.0, rows[1].wechi, 0.01)
+        assertEquals(200.0, rows[1].keWechiTemelash, 0.01)
         assertEquals(6000.0, rows[1].tekemach, 0.01)
-        assertEquals(4800.0, rows[1].keri, 0.01)
+        assertEquals(5000.0, rows[1].keri, 0.01)
         assertEquals("—", rows[1].bank)
         assertEquals("ደረሰኝ-02", rows[1].deresegn)
+    }
+
+    @Test
+    fun `parseEthiopianDateSortKey orders Yekatit before Megabit chronologically`() {
+        val yekatit28 = com.example.ui.components.parseEthiopianDateSortKey("የካቲት 28, 2019 ዓ.ም")
+        val megabit2 = com.example.ui.components.parseEthiopianDateSortKey("መጋቢት 2, 2019 ዓ.ም")
+        val megabit10 = com.example.ui.components.parseEthiopianDateSortKey("መጋቢት 10, 2019 ዓ.ም")
+
+        assertEquals(Triple(2019, 6, 28), yekatit28)
+        assertEquals(Triple(2019, 7, 2), megabit2)
+        assertEquals(Triple(2019, 7, 10), megabit10)
+        assertTrue(yekatit28.second < megabit2.second)
+        assertTrue(megabit2.third < megabit10.third)
     }
 }
 

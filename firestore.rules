@@ -370,7 +370,7 @@ service cloud.firestore {
         data.description is string && data.description.size() >= 1 && data.description.size() <= 500 &&
         data.amount is number && data.amount >= 0 &&
         data.entryDate is string && data.entryDate.size() >= 1 && data.entryDate.size() <= 40 &&
-        data.minutesRef is string && data.minutesRef.size() <= 120 &&
+        data.minutesRef is string && data.minutesRef.size() <= 200 &&
         data.unplannedFlag is bool &&
         data.settledFlag is bool &&
         isValidOptionalString(data, 'receiptPhotoBase64', 600000) &&
@@ -1044,7 +1044,7 @@ service cloud.firestore {
         isValidFinanceLedgerEntry(incoming()) &&
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['category', 'description', 'amount', 'entryDate', 'minutesRef', 'unplannedFlag', 'settledFlag', 'receiptPhotoBase64', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['entryType', 'category', 'departmentId', 'departmentName', 'description', 'amount', 'entryDate', 'minutesRef', 'unplannedFlag', 'settledFlag', 'receiptPhotoBase64', 'updatedAt']);
 
       allow delete: if isOwner() && isValidId(entryId);
     }

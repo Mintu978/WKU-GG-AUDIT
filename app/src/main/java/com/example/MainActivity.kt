@@ -1227,6 +1227,7 @@ private fun ApprovedPortalWorkspace(
                                 onEditMonthlyPlan = viewModel::editMonthlyActionPlan,
                                 onDeleteMonthlyPlan = viewModel::deleteMonthlyActionPlan,
                                 onAddLedgerEntry = viewModel::addFinanceLedgerEntry,
+                                onUpdateLedgerEntry = viewModel::updateFinanceLedgerEntry,
                                 onAttachLedgerPhoto = viewModel::updateFinanceLedgerReceiptPhoto,
                                 onDeleteLedgerEntry = viewModel::deleteFinanceLedgerEntry,
                                 onToggleSettled = viewModel::toggleFinanceSettled,

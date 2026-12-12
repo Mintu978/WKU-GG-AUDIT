@@ -36,37 +36,70 @@ import com.example.ui.theme.HeritageGold
 import com.example.utils.MediaAndExportUtils
 
 /**
- * Encodes receipt reference (`ደረሰኝ`) and optional bank name (`የባንክ ስም`)
- * into `FinanceLedgerEntry.minutesRef` without altering Firestore schema rules.
+ * Encodes receipt reference (`ደረሰኝ`), optional bank name (`የባንክ ስም`),
+ * and optional expense refund (`ከወጪ ተመላሽ`) into `FinanceLedgerEntry.minutesRef`
+ * without breaking backward compatibility with existing Firestore documents.
  */
 object FinanceLedgerBankCodec {
-    private const val BANK_MARKER = "| ባንክ:"
-    private val BANK_REGEX = Regex("""\|\s*ባንክ\s*:\s*(.*)$""")
+    private const val BANK_PREFIX = "ባንክ:"
+    private const val REFUND_PREFIX = "ተመላሽ:"
 
-    fun encodeMinutesRef(receiptRef: String, bankName: String): String {
+    fun encodeMinutesRef(
+        receiptRef: String,
+        bankName: String,
+        keWechiTemelash: Double? = null
+    ): String {
         val cleanRef = receiptRef.replace("|", " ").trim()
         val cleanBank = bankName.replace("|", " ").trim()
-        return when {
-            cleanBank.isBlank() -> cleanRef
-            cleanRef.isBlank() -> "ባንክ:$cleanBank"
-            else -> "$cleanRef $BANK_MARKER$cleanBank"
-        }.take(120)
+        val cleanRefund = keWechiTemelash?.takeIf { it > 0.0 }
+        val parts = buildList {
+            if (cleanRef.isNotBlank()) add(cleanRef)
+            if (cleanBank.isNotBlank()) add("$BANK_PREFIX$cleanBank")
+            if (cleanRefund != null) add("$REFUND_PREFIX${formatCleanAmount(cleanRefund)}")
+        }
+        return parts.joinToString(" | ").take(200)
     }
 
     fun extractReceiptLabel(entry: FinanceLedgerEntry): String {
         val raw = entry.minutesRef.trim()
         if (raw.isBlank()) return ""
-        if (raw.startsWith("ባንክ:")) return ""
-        return BANK_REGEX.replace(raw, "").trim()
+        return raw.split("|")
+            .map { it.trim() }
+            .filter { part ->
+                part.isNotBlank() &&
+                    !part.startsWith(BANK_PREFIX) &&
+                    !part.startsWith(REFUND_PREFIX)
+            }
+            .joinToString(" • ")
     }
 
     fun extractBankName(entry: FinanceLedgerEntry): String {
         val raw = entry.minutesRef.trim()
-        BANK_REGEX.find(raw)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
-        if (raw.startsWith("ባንክ:")) {
-            raw.removePrefix("ባንክ:").trim().takeIf { it.isNotBlank() }?.let { return it }
-        }
-        return ""
+        if (raw.isBlank()) return ""
+        return raw.split("|")
+            .map { it.trim() }
+            .firstOrNull { it.startsWith(BANK_PREFIX) }
+            ?.removePrefix(BANK_PREFIX)
+            ?.trim()
+            .orEmpty()
+    }
+
+    fun extractKeWechiTemelash(entry: FinanceLedgerEntry): Double {
+        val raw = entry.minutesRef.trim()
+        if (raw.isBlank()) return 0.0
+        return raw.split("|")
+            .map { it.trim() }
+            .firstOrNull { it.startsWith(REFUND_PREFIX) }
+            ?.removePrefix(REFUND_PREFIX)
+            ?.replace(",", "")
+            ?.trim()
+            ?.toDoubleOrNull()
+            ?.coerceAtLeast(0.0)
+            ?: 0.0
+    }
+
+    private fun formatCleanAmount(value: Double): String {
+        return if (value % 1.0 == 0.0) value.toLong().toString() else String.format(java.util.Locale.US, "%.2f", value)
     }
 }
 
@@ -75,6 +108,7 @@ data class FinanceReportTableRow(
     val date: String,
     val gebi: Double,
     val wechi: Double,
+    val keWechiTemelash: Double = 0.0,
     val tekemach: Double,
     val keri: Double,
     val bank: String,
@@ -85,8 +119,8 @@ data class FinanceReportTableRow(
 
 /**
  * Pure computation helper that syncs all `FinanceLedgerEntry` records from ገቢ/ወጪ
- * into chronological 8-column accounting rows:
- * ቀን | ገቢ | ወጪ | ተቀማጭ | ቀሪ | ባንክ | ደረሰኝ | ምክንያት
+ * into chronological 9-column accounting rows:
+ * ቀን | ገቢ | ወጪ | ከወጪ ተመላሽ | ተቀማጭ | ቀሪ | ባንክ | ደረሰኝ | ምክንያት
  */
 fun buildFinanceLedgerReportRows(
     ledger: List<FinanceLedgerEntry>,
@@ -104,8 +138,9 @@ fun buildFinanceLedgerReportRows(
         val isIncome = entry.entryType == "income"
         val gebi = if (isIncome) entry.amount.coerceAtLeast(0.0) else 0.0
         val wechi = if (!isIncome) entry.amount.coerceAtLeast(0.0) else 0.0
+        val keWechiTemelash = FinanceLedgerBankCodec.extractKeWechiTemelash(entry)
         val tekemachBefore = runningBalance
-        val keriAfter = tekemachBefore + gebi - wechi
+        val keriAfter = tekemachBefore + gebi - wechi + keWechiTemelash
         runningBalance = keriAfter
 
         val bankName = FinanceLedgerBankCodec.extractBankName(entry).ifBlank { "—" }
@@ -133,6 +168,7 @@ fun buildFinanceLedgerReportRows(
             date = entry.entryDate.trim().ifBlank { "—" },
             gebi = gebi,
             wechi = wechi,
+            keWechiTemelash = keWechiTemelash,
             tekemach = tekemachBefore,
             keri = keriAfter,
             bank = bankName,
@@ -145,9 +181,9 @@ fun buildFinanceLedgerReportRows(
 
 /**
  * Synced ገቢ/ወጪ ሪፖርት Table Tab placed right beside ገቢ/ወጪ.
- * Automatically reads & calculates every row from `ledger` (ገቢ/ወጪ) with exact columns:
- * ቀን | ገቢ | ወጪ | ተቀማጭ | ቀሪ | ባንክ | ደረሰኝ | ምክንያት
- * Supports adding new ገቢ/ወጪ entries directly and exporting to PDF, Word, and Excel.
+ * Automatically reads & calculates every row from `ledger` (ገቢ/ወጪ) with columns:
+ * ቀን | ገቢ | ወጪ | ከወጪ ተመላሽ | ተቀማጭ | ቀሪ | ባንክ | ደረሰኝ | ምክንያት
+ * Supports adding/editing ገቢ/ወጪ entries directly and exporting to PDF, Word, and Excel.
  */
 @Composable
 fun FinanceLedgerReportTableTab(
@@ -155,6 +191,7 @@ fun FinanceLedgerReportTableTab(
     ledger: List<FinanceLedgerEntry>,
     canManage: Boolean,
     onAddLedgerClick: () -> Unit,
+    onEditLedgerEntry: (FinanceLedgerEntry) -> Unit = {},
     onPreviewReceiptPhoto: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -176,6 +213,7 @@ fun FinanceLedgerReportTableTab(
 
     val totalGebi = visibleRows.sumOf { it.gebi }
     val totalWechi = visibleRows.sumOf { it.wechi }
+    val totalKeWechiTemelash = visibleRows.sumOf { it.keWechiTemelash }
     val finalKeri = visibleRows.lastOrNull()?.keri ?: openingTekemach
     val bankEntriesCount = visibleRows.count { it.bank != "—" }
     val receiptCount = visibleRows.count { it.deresegn != "—" }
@@ -289,11 +327,12 @@ fun FinanceLedgerReportTableTab(
                         onAction = if (canManage) onAddLedgerClick else null
                     )
                 } else {
-                    // Exact 8-Column Official Report Table:
-                    // ቀን | ገቢ | ወጪ | ተቀማጭ | ቀሪ | ባንክ | ደረሰኝ | ምክንያት
+                    // 9-Column Official Report Table:
+                    // ቀን | ገቢ | ወጪ | ከወጪ ተመላሽ | ተቀማጭ | ቀሪ | ባንክ | ደረሰኝ | ምክንያት
                     val colDate = 94.dp
                     val colGebi = 96.dp
                     val colWechi = 96.dp
+                    val colTemelash = 104.dp
                     val colTekemach = 104.dp
                     val colKeri = 104.dp
                     val colBank = 118.dp
@@ -313,6 +352,7 @@ fun FinanceLedgerReportTableTab(
                             PaperTableHeaderCell("ቀን", colDate, height = 46.dp)
                             PaperTableHeaderCell("ገቢ", colGebi, height = 46.dp)
                             PaperTableHeaderCell("ወጪ", colWechi, height = 46.dp)
+                            PaperTableHeaderCell("ከወጪ ተመላሽ", colTemelash, height = 46.dp)
                             PaperTableHeaderCell("ተቀማጭ", colTekemach, height = 46.dp)
                             PaperTableHeaderCell("ቀሪ", colKeri, height = 46.dp)
                             PaperTableHeaderCell("ባንክ", colBank, height = 46.dp)
@@ -327,7 +367,13 @@ fun FinanceLedgerReportTableTab(
                             } else {
                                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
                             }
-                            Row {
+                            Row(
+                                modifier = if (canManage) {
+                                    Modifier.clickable { onEditLedgerEntry(row.entry) }
+                                } else {
+                                    Modifier
+                                }
+                            ) {
                                 LedgerTableCell(
                                     text = row.date,
                                     width = colDate,
@@ -349,6 +395,14 @@ fun FinanceLedgerReportTableTab(
                                     height = rowHeight,
                                     bold = row.wechi > 0.0,
                                     textColor = if (row.wechi > 0.0) AlertCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    backgroundColor = rowBg
+                                )
+                                LedgerTableCell(
+                                    text = if (row.keWechiTemelash > 0.0) formatMoneyCell(row.keWechiTemelash) else "—",
+                                    width = colTemelash,
+                                    height = rowHeight,
+                                    bold = row.keWechiTemelash > 0.0,
+                                    textColor = if (row.keWechiTemelash > 0.0) ComplianceEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
                                     backgroundColor = rowBg
                                 )
                                 LedgerTableCell(
@@ -439,6 +493,14 @@ fun FinanceLedgerReportTableTab(
                                 backgroundColor = totalBg
                             )
                             LedgerTableCell(
+                                text = formatMoneyCell(totalKeWechiTemelash),
+                                width = colTemelash,
+                                height = 48.dp,
+                                bold = true,
+                                textColor = ComplianceEmerald,
+                                backgroundColor = totalBg
+                            )
+                            LedgerTableCell(
                                 text = formatMoneyCell(openingTekemach),
                                 width = colTekemach,
                                 height = 48.dp,
@@ -504,23 +566,32 @@ fun FinanceLedgerReportTableTab(
                                 Text("የመጨረሻ ቀሪ፡ ${MediaAndExportUtils.formatBirr(finalKeri)}", style = MaterialTheme.typography.labelMedium, color = if (finalKeri >= 0.0) ComplianceEmerald else AlertCrimson, fontWeight = FontWeight.Bold)
                                 Text("በባንክ የተመዘገቡ፡ $bankEntriesCount", style = MaterialTheme.typography.labelMedium, color = HeritageGold, fontWeight = FontWeight.Bold)
                             }
+                            if (totalKeWechiTemelash > 0.0) {
+                                Text(
+                                    text = "ከወጪ ተመላሽ ጠቅላላ፡ ${MediaAndExportUtils.formatBirr(totalKeWechiTemelash)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ComplianceEmerald,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
 
                     // Export Row (PDF, Word, Excel)
                     val buildExportSections = {
-                        val tableLines = listOf("ቀን | ገቢ | ወጪ | ተቀማጭ | ቀሪ | ባንክ | ደረሰኝ | ምክንያት") +
+                        val tableLines = listOf("ቀን | ገቢ | ወጪ | ከወጪ ተመላሽ | ተቀማጭ | ቀሪ | ባንክ | ደረሰኝ | ምክንያት") +
                             visibleRows.map { r ->
-                                "${r.date} | ${formatMoneyCell(r.gebi)} | ${formatMoneyCell(r.wechi)} | ${formatMoneyCell(r.tekemach)} | ${formatMoneyCell(r.keri)} | ${r.bank} | ${r.deresegn} | ${r.mkneyat}"
+                                "${r.date} | ${formatMoneyCell(r.gebi)} | ${formatMoneyCell(r.wechi)} | ${formatMoneyCell(r.keWechiTemelash)} | ${formatMoneyCell(r.tekemach)} | ${formatMoneyCell(r.keri)} | ${r.bank} | ${r.deresegn} | ${r.mkneyat}"
                             } +
                             listOf(
-                                "ድምር | ${formatMoneyCell(totalGebi)} | ${formatMoneyCell(totalWechi)} | ${formatMoneyCell(openingTekemach)} | ${formatMoneyCell(finalKeri)} | $bankEntriesCount በባንክ | $receiptCount ደረሰኝ | ጠቅላላ ${visibleRows.size} ግብይቶች"
+                                "ድምር | ${formatMoneyCell(totalGebi)} | ${formatMoneyCell(totalWechi)} | ${formatMoneyCell(totalKeWechiTemelash)} | ${formatMoneyCell(openingTekemach)} | ${formatMoneyCell(finalKeri)} | $bankEntriesCount በባንክ | $receiptCount ደረሰኝ | ጠቅላላ ${visibleRows.size} ግብይቶች"
                             )
                         listOf(
                             "የገቢ እና ወጪ ሒሳብ ማጠቃለያ" to listOf(
                                 "መነሻ ተቀማጭ፡ ${MediaAndExportUtils.formatBirr(openingTekemach)}",
                                 "ጠቅላላ ገቢ፡ ${MediaAndExportUtils.formatBirr(totalGebi)}",
                                 "ጠቅላላ ወጪ፡ ${MediaAndExportUtils.formatBirr(totalWechi)}",
+                                "ከወጪ ተመላሽ ጠቅላላ፡ ${MediaAndExportUtils.formatBirr(totalKeWechiTemelash)}",
                                 "የመጨረሻ ቀሪ ሒሳብ፡ ${MediaAndExportUtils.formatBirr(finalKeri)}",
                                 "በባንክ የተመዘገቡ ግብይቶች፡ $bankEntriesCount"
                             ),
@@ -596,12 +667,13 @@ fun FinanceLedgerReportTableTab(
                                 MediaAndExportUtils.exportCsvAndShare(
                                     context = context,
                                     fileName = "WKU_Gebi_Wechi_Report_Table",
-                                    headers = listOf("ቀን", "ገቢ", "ወጪ", "ተቀማጭ", "ቀሪ", "ባንክ", "ደረሰኝ", "ምክንያት"),
+                                    headers = listOf("ቀን", "ገቢ", "ወጪ", "ከወጪ ተመላሽ", "ተቀማጭ", "ቀሪ", "ባንክ", "ደረሰኝ", "ምክንያት"),
                                     rows = visibleRows.map { r ->
                                         listOf(
                                             r.date,
                                             formatMoneyCell(r.gebi),
                                             formatMoneyCell(r.wechi),
+                                            formatMoneyCell(r.keWechiTemelash),
                                             formatMoneyCell(r.tekemach),
                                             formatMoneyCell(r.keri),
                                             r.bank,
@@ -613,6 +685,7 @@ fun FinanceLedgerReportTableTab(
                                             "ድምር",
                                             formatMoneyCell(totalGebi),
                                             formatMoneyCell(totalWechi),
+                                            formatMoneyCell(totalKeWechiTemelash),
                                             formatMoneyCell(openingTekemach),
                                             formatMoneyCell(finalKeri),
                                             "$bankEntriesCount በባንክ",

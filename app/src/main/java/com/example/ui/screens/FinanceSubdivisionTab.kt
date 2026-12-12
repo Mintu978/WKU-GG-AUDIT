@@ -70,6 +70,7 @@ fun FinanceSubdivisionTab(
     onReviewBudgetRequest: (id: String, status: String?, compliant: Boolean, notes: String) -> Unit = { _, _, _, _ -> },
     onAttachBudgetRequestPhoto: (id: String, photoBase64: String) -> Unit = { _, _ -> },
     onAddLedgerEntry: (FinanceLedgerEntry) -> Unit,
+    onUpdateLedgerEntry: (entryId: String, entry: FinanceLedgerEntry) -> Unit = { _, _ -> },
     onAttachLedgerPhoto: (entryId: String, photoBase64: String) -> Unit = { _, _ -> },
     onDeleteLedgerEntry: (entryId: String) -> Unit = {},
     onToggleSettled: (entryId: String, settled: Boolean) -> Unit,
@@ -114,6 +115,7 @@ fun FinanceSubdivisionTab(
     }
 
     var showAddLedgerDialog by remember { mutableStateOf(false) }
+    var editingLedgerEntry by remember { mutableStateOf<FinanceLedgerEntry?>(null) }
     var deletingLedgerEntry by remember { mutableStateOf<FinanceLedgerEntry?>(null) }
     var previewLedgerPhotoBase64 by remember { mutableStateOf<String?>(null) }
     var ledgerPhotoTargetId by remember { mutableStateOf<String?>(null) }
@@ -211,7 +213,14 @@ fun FinanceSubdivisionTab(
                     settings = settings,
                     ledger = ledger,
                     canManage = canManage,
-                    onAddLedgerClick = { showAddLedgerDialog = true },
+                    onAddLedgerClick = {
+                        editingLedgerEntry = null
+                        showAddLedgerDialog = true
+                    },
+                    onEditLedgerEntry = { entry ->
+                        editingLedgerEntry = entry
+                        showAddLedgerDialog = true
+                    },
                     onPreviewReceiptPhoto = { previewLedgerPhotoBase64 = it }
                 )
             }
@@ -231,7 +240,12 @@ fun FinanceSubdivisionTab(
                             title = "የገቢና ወጪ ደረሰኝ መዝገብ (${ledger.size})",
                             subtitle = "ከዕቅድ ውጭ ቁጥጥር እና ወጪ ማወራረጃ",
                             actionLabel = if (canManage) "+ አዲስ መዝገብ" else null,
-                            onAction = if (canManage) { { showAddLedgerDialog = true } } else null
+                            onAction = if (canManage) {
+                                {
+                                    editingLedgerEntry = null
+                                    showAddLedgerDialog = true
+                                }
+                            } else null
                         )
                     }
                     if (ledger.isEmpty()) {
@@ -241,7 +255,12 @@ fun FinanceSubdivisionTab(
                                 title = "የፋይናንስ ደረሰኝ አልተመዘገበም",
                                 message = "የፋሲካ፣ ገና፣ ዳቦ ወይም የክፍላት ገቢና ወጪ ደረሰኞችን ከፎቶ ጋር ይመዝግቡ።",
                                 actionLabel = if (canManage) "ደረሰኝ መዝግብ" else null,
-                                onAction = if (canManage) { { showAddLedgerDialog = true } } else null
+                                onAction = if (canManage) {
+                                    {
+                                        editingLedgerEntry = null
+                                        showAddLedgerDialog = true
+                                    }
+                                } else null
                             )
                         }
                     } else {
@@ -275,10 +294,14 @@ fun FinanceSubdivisionTab(
                                 val bankNameLabel = remember(entry.minutesRef) {
                                     FinanceLedgerBankCodec.extractBankName(entry)
                                 }
-                                if (receiptLabel.isNotBlank() || bankNameLabel.isNotBlank()) {
+                                val keWechiTemelashVal = remember(entry.minutesRef) {
+                                    FinanceLedgerBankCodec.extractKeWechiTemelash(entry)
+                                }
+                                if (receiptLabel.isNotBlank() || bankNameLabel.isNotBlank() || keWechiTemelashVal > 0.0) {
                                     val metaParts = buildList {
                                         if (receiptLabel.isNotBlank()) add("ቃለ ጉባኤ / ደረሰኝ ቁ.: $receiptLabel")
                                         if (bankNameLabel.isNotBlank()) add("ባንክ: $bankNameLabel")
+                                        if (keWechiTemelashVal > 0.0) add("ከወጪ ተመላሽ: ${MediaAndExportUtils.formatBirr(keWechiTemelashVal)}")
                                     }
                                     Text(
                                         text = metaParts.joinToString(" • "),
@@ -366,6 +389,23 @@ fun FinanceSubdivisionTab(
                                                 contentColor = if (entry.settledFlag) ComplianceEmerald else HeritageGold
                                             )
                                         }
+                                    }
+                                    if (canManage) {
+                                        AssistChip(
+                                            onClick = {
+                                                editingLedgerEntry = entry
+                                                showAddLedgerDialog = true
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Filled.Edit,
+                                                    contentDescription = "አርትዕ",
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            label = { Text("አርትዕ") },
+                                            modifier = Modifier.testTag("edit_ledger_entry_${entry.id}")
+                                        )
                                     }
                                     if (isOwner) {
                                         IconButton(
@@ -895,32 +935,67 @@ fun FinanceSubdivisionTab(
     }
 
     if (showAddLedgerDialog && canManage) {
-        var entryType by remember { mutableStateOf("expense") }
-        var category by remember { mutableStateOf(SeedData.financeExpenseCategories.first()) }
-        var desc by remember { mutableStateOf("") }
-        var amount by remember { mutableStateOf("") }
-        var date by remember { mutableStateOf(com.example.utils.EthiopianCalendarUtils.todayFormatted()) }
-        var minutesRef by remember { mutableStateOf("") }
-        var bankNameText by remember { mutableStateOf("") }
-        var unplanned by remember { mutableStateOf(false) }
-        var photo by remember { mutableStateOf("") }
-        var selectedDeptIdx by remember { mutableIntStateOf(0) }
+        val editing = editingLedgerEntry
+        val initialDeptIdx = remember(editing, departments) {
+            if (editing == null) 0
+            else departments.indexOfFirst {
+                it.id == editing.departmentId || it.amharicName == editing.departmentName
+            }.takeIf { it >= 0 } ?: 0
+        }
+        val initialReceiptRef = remember(editing) {
+            editing?.let { FinanceLedgerBankCodec.extractReceiptLabel(it) }.orEmpty()
+        }
+        val initialBankName = remember(editing) {
+            editing?.let { FinanceLedgerBankCodec.extractBankName(it) }.orEmpty()
+        }
+        val initialTemelashText = remember(editing) {
+            val v = editing?.let { FinanceLedgerBankCodec.extractKeWechiTemelash(it) } ?: 0.0
+            if (v > 0.0) {
+                if (v % 1.0 == 0.0) v.toLong().toString() else String.format(Locale.US, "%.2f", v)
+            } else ""
+        }
+
+        var entryType by remember(editing?.id) { mutableStateOf(editing?.entryType ?: "expense") }
+        var category by remember(editing?.id) {
+            mutableStateOf(editing?.category?.ifBlank { null } ?: SeedData.financeExpenseCategories.first())
+        }
+        var desc by remember(editing?.id) { mutableStateOf(editing?.description.orEmpty()) }
+        var amount by remember(editing?.id) {
+            mutableStateOf(
+                editing?.amount?.takeIf { it > 0.0 }?.let {
+                    if (it % 1.0 == 0.0) it.toLong().toString() else String.format(Locale.US, "%.2f", it)
+                }.orEmpty()
+            )
+        }
+        var date by remember(editing?.id) {
+            mutableStateOf(editing?.entryDate?.ifBlank { null } ?: com.example.utils.EthiopianCalendarUtils.todayFormatted())
+        }
+        var minutesRef by remember(editing?.id) { mutableStateOf(initialReceiptRef) }
+        var bankNameText by remember(editing?.id) { mutableStateOf(initialBankName) }
+        var keWechiTemelashText by remember(editing?.id) { mutableStateOf(initialTemelashText) }
+        var unplanned by remember(editing?.id) { mutableStateOf(editing?.unplannedFlag ?: false) }
+        var photo by remember(editing?.id) { mutableStateOf(editing?.receiptPhotoBase64.orEmpty()) }
+        var selectedDeptIdx by remember(editing?.id) { mutableIntStateOf(initialDeptIdx) }
         val selectedDept = departments.getOrNull(selectedDeptIdx)
         val parsedAmount = amount.replace(",", "").trim().toDoubleOrNull() ?: 0.0
+        val parsedKeWechiTemelash = keWechiTemelashText.replace(",", "").trim().toDoubleOrNull()
 
         AlertDialog(
-            onDismissRequest = { showAddLedgerDialog = false },
-            title = { Text("አዲስ የገቢ/ወጪ ደረሰኝ") },
+            onDismissRequest = {
+                showAddLedgerDialog = false
+                editingLedgerEntry = null
+            },
+            title = { Text(if (editing != null) "የገቢ/ወጪ ደረሰኝ አርትዕ" else "አዲስ የገቢ/ወጪ ደረሰኝ") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = entryType == "income", onClick = {
                             entryType = "income"
-                            category = SeedData.financeIncomeCategories.first()
+                            if (editing == null) category = SeedData.financeIncomeCategories.first()
                         }, label = { Text("ገቢ") })
                         FilterChip(selected = entryType == "expense", onClick = {
                             entryType = "expense"
-                            category = SeedData.financeExpenseCategories.first()
+                            if (editing == null) category = SeedData.financeExpenseCategories.first()
                         }, label = { Text("ወጪ") })
                     }
                     if (departments.isNotEmpty()) {
@@ -990,6 +1065,16 @@ fun FinanceSubdivisionTab(
                             .fillMaxWidth()
                             .testTag("ledger_bank_name_input")
                     )
+                    OutlinedTextField(
+                        value = keWechiTemelashText,
+                        onValueChange = { keWechiTemelashText = filterDecimalInput(it) },
+                        label = { Text("ከወጪ ተመላሽ (ብር - አማራጭ)") },
+                        placeholder = { Text("0.00") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ledger_ke_wechi_temelash_input")
+                    )
                     if (entryType == "expense") {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = unplanned, onCheckedChange = { unplanned = it })
@@ -1014,30 +1099,46 @@ fun FinanceSubdivisionTab(
             confirmButton = {
                 Button(
                     onClick = {
-                        onAddLedgerEntry(
-                            FinanceLedgerEntry(
-                                entryType = entryType,
-                                category = category.trim().ifBlank {
-                                    if (entryType == "income") "ሌላ ገቢ" else "ሌላ ወጪ"
-                                },
-                                departmentId = selectedDept?.id?.ifBlank { "dept_finance_prop" } ?: "dept_finance_prop",
-                                departmentName = selectedDept?.amharicName?.ifBlank { "ሒሳብና ንብረት ክፍል" } ?: "ሒሳብና ንብረት ክፍል",
-                                description = desc.trim(),
-                                amount = parsedAmount,
-                                entryDate = date.trim().ifBlank { com.example.utils.EthiopianCalendarUtils.todayFormatted() },
-                                minutesRef = FinanceLedgerBankCodec.encodeMinutesRef(minutesRef, bankNameText),
-                                unplannedFlag = entryType == "expense" && unplanned,
-                                settledFlag = entryType == "income",
-                                receiptPhotoBase64 = photo
-                            )
+                        val payload = FinanceLedgerEntry(
+                            id = editing?.id.orEmpty(),
+                            entryType = entryType,
+                            category = category.trim().ifBlank {
+                                if (entryType == "income") "ሌላ ገቢ" else "ሌላ ወጪ"
+                            },
+                            departmentId = selectedDept?.id?.ifBlank { "dept_finance_prop" } ?: (editing?.departmentId ?: "dept_finance_prop"),
+                            departmentName = selectedDept?.amharicName?.ifBlank { "ሒሳብና ንብረት ክፍል" } ?: (editing?.departmentName ?: "ሒሳብና ንብረት ክፍል"),
+                            description = desc.trim(),
+                            amount = parsedAmount,
+                            entryDate = date.trim().ifBlank { com.example.utils.EthiopianCalendarUtils.todayFormatted() },
+                            minutesRef = FinanceLedgerBankCodec.encodeMinutesRef(
+                                receiptRef = minutesRef,
+                                bankName = bankNameText,
+                                keWechiTemelash = parsedKeWechiTemelash
+                            ),
+                            unplannedFlag = entryType == "expense" && unplanned,
+                            settledFlag = if (editing != null) editing.settledFlag else (entryType == "income"),
+                            receiptPhotoBase64 = photo
                         )
+                        if (editing != null && editing.id.isNotBlank()) {
+                            onUpdateLedgerEntry(editing.id, payload)
+                        } else {
+                            onAddLedgerEntry(payload)
+                        }
                         showAddLedgerDialog = false
+                        editingLedgerEntry = null
                     },
                     enabled = desc.isNotBlank() && parsedAmount > 0.0,
                     modifier = Modifier.testTag("submit_ledger_entry_btn")
-                ) { Text("መዝግብ") }
+                ) { Text(if (editing != null) "ለውጥ አስቀምጥ" else "መዝግብ") }
             },
-            dismissButton = { TextButton(onClick = { showAddLedgerDialog = false }) { Text("ይቅር") } }
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showAddLedgerDialog = false
+                        editingLedgerEntry = null
+                    }
+                ) { Text("ይቅር") }
+            }
         )
     }
 

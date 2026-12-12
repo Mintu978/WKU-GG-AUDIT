@@ -1204,6 +1204,12 @@ class AuditPortalViewModel(
         }
     }
 
+    fun updateFinanceLedgerEntry(entryId: String, entry: FinanceLedgerEntry) {
+        runMutation("የገቢ/ወጪ ደረሰኝ ተስተካክሏል") {
+            financeBreadRepo.updateFinanceEntry(entryId, entry)
+        }
+    }
+
     fun updateFinanceLedgerReceiptPhoto(entryId: String, photoBase64: String) {
         runMutation("የደረሰኝ ፎቶ ተዘምኗል") {
             financeBreadRepo.updateFinanceReceiptPhoto(entryId, photoBase64)

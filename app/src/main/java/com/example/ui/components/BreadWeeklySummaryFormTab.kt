@@ -61,6 +61,57 @@ private data class WeeklyMergedDayRow(
 )
 
 private val WEEK_NUMBER_REGEX = Regex("(?:([1-9][0-9]?)\\s*ኛ|ሳምንት\\s*[:#]?\\s*([1-9][0-9]?))")
+private val ISO_DATE_REGEX = Regex("""(\d{4})[-/](\d{1,2})[-/](\d{1,2})""")
+private val ETH_MONTH_INDEX_MAP = listOf(
+    "መስከረም" to 1,
+    "ጥቅምት" to 2,
+    "ኅዳር" to 3,
+    "ህዳር" to 3,
+    "ታኅሣሥ" to 4,
+    "ታህሳስ" to 4,
+    "ጥር" to 5,
+    "የካቲት" to 6,
+    "መጋቢት" to 7,
+    "ሚያዝያ" to 8,
+    "ሚያዚያ" to 8,
+    "ግንቦት" to 9,
+    "ሰኔ" to 10,
+    "ሐምሌ" to 11,
+    "ሀምሌ" to 11,
+    "ነሐሴ" to 12,
+    "ነሀሴ" to 12,
+    "ጳጉሜን" to 13,
+    "ጳጉሜ" to 13
+)
+
+/**
+ * Parses an Ethiopian or ISO date string into a chronological (year, month, day) sort key
+ * so dates within a week are ordered chronologically rather than alphabetically by month name.
+ */
+internal fun parseEthiopianDateSortKey(rawDate: String): Triple<Int, Int, Int> {
+    val clean = rawDate.trim()
+    ISO_DATE_REGEX.find(clean)?.let { m ->
+        val y = m.groupValues[1].toIntOrNull() ?: 9999
+        val mo = m.groupValues[2].toIntOrNull() ?: 99
+        val d = m.groupValues[3].toIntOrNull() ?: 99
+        return Triple(y, mo, d)
+    }
+    val matchedMonth = ETH_MONTH_INDEX_MAP.firstOrNull { (name, _) -> clean.contains(name) }?.second
+    if (matchedMonth != null) {
+        val nums = Regex("""\d+""").findAll(clean).mapNotNull { it.value.toIntOrNull() }.toList()
+        val year = nums.firstOrNull { it >= 1900 } ?: 2019
+        val day = nums.firstOrNull { it in 1..30 } ?: 1
+        return Triple(year, matchedMonth, day)
+    }
+    return Triple(9999, 99, 99)
+}
+
+private val BREAD_DATE_COMPARATOR = compareBy<String>(
+    { parseEthiopianDateSortKey(it).first },
+    { parseEthiopianDateSortKey(it).second },
+    { parseEthiopianDateSortKey(it).third },
+    { it }
+)
 
 private fun resolveWeekForMerchantLog(
     log: BreadMerchantLog,
@@ -98,6 +149,7 @@ private fun resolveWeekForMerchantLog(
 /**
  * Official Monthly / Weekly Form: በወር ውስጥ በጾም ወቅት የሚወጡ ዳቦዎች መከታተያና ወርሃዊ/ሳምንታዊ ሪፖርት
  * - 6-column weekly table (ተ.ቁ | ቀን | የወጣ ዳቦ ብዛት | ለነዳያን የተሰጠ ዳቦ | የተሸጠ ዳቦ | የተሸጠ ዳቦ በብር)
+ * - In "ሁሉም ወራት" mode, separates placement strictly by week number only (not by month)
  * - Allows adding extra weeks (`+ ሳምንት ጨምር`) persisted to Firestore
  * - Bottom analysis table (`የወሩ ጠቅላላ ድምር ትንታኔ ማስቀመጫ ሰንጠረዥ`):
  *   - Keeps የወጣ ዳቦ ድምር, የተሸጠ ዳቦ ድምር, ለነደያን የተሰጠ ዳቦ ድምር
@@ -126,6 +178,9 @@ fun BreadWeeklySummaryFormTab(
         dailyReports.map { it.monthLabel.trim() }.filter { it.isNotBlank() }.distinct()
     }
     var selectedMonth by remember { mutableStateOf("ሁሉም") }
+    var selectedWeekFilter by remember(selectedMonth) { mutableStateOf<Long?>(null) }
+
+    val isAllMonthsMode = selectedMonth == "ሁሉም"
 
     val filteredDailyReports = remember(dailyReports, selectedMonth) {
         if (selectedMonth == "ሁሉም") dailyReports
@@ -145,6 +200,7 @@ fun BreadWeeklySummaryFormTab(
             .filter { it.reportDate.trim().isNotBlank() }
             .groupBy { it.reportDate.trim() }
 
+        // Group strictly by (weekNumber, reportDate) — never separated by monthLabel
         val dailyGroups = filteredDailyReports
             .groupBy { it.weekNumber.coerceIn(1L, 20L) to it.reportDate.trim() }
 
@@ -152,7 +208,7 @@ fun BreadWeeklySummaryFormTab(
             .map { it.reportDate.trim() }
             .filter { it.isNotBlank() }
             .distinct()
-            .sorted()
+            .sortedWith(BREAD_DATE_COMPARATOR)
         val merchantDateIndexMap = sortedMerchantDates.withIndex().associate { it.value to it.index }
 
         val merchantGroups = filteredMerchantLogs
@@ -207,7 +263,15 @@ fun BreadWeeklySummaryFormTab(
                 merchantSoldBirr = merchantBirr,
                 merchantUnpaidDube = merchantUnpaid
             )
-        }.sortedWith(compareBy({ it.weekNumber }, { it.reportDate }))
+        }.sortedWith(
+            compareBy<WeeklyMergedDayRow>(
+                { it.weekNumber },
+                { parseEthiopianDateSortKey(it.reportDate).first },
+                { parseEthiopianDateSortKey(it.reportDate).second },
+                { parseEthiopianDateSortKey(it.reportDate).third },
+                { it.reportDate }
+            )
+        )
     }
 
     val byWeek = remember(mergedRows) {
@@ -222,21 +286,50 @@ fun BreadWeeklySummaryFormTab(
     var localMetaSheetId by remember(selectedMonth, metaSheet?.id) {
         mutableStateOf(metaSheet?.id.orEmpty())
     }
-    var addedMaxWeek by remember(selectedMonth, metaSheet?.id, metaSheet?.dateOne) {
-        mutableStateOf(metaSheet?.dateOne?.toLongOrNull()?.coerceIn(4L, 20L) ?: 4L)
+    val allSavedMetaMaxWeek = remember(merchantSheets) {
+        merchantSheets
+            .filter { it.sheetTitle.startsWith(WEEKLY_META_SHEET_PREFIX) }
+            .mapNotNull { it.dateOne.toLongOrNull()?.coerceIn(4L, 20L) }
+            .maxOrNull() ?: 4L
+    }
+    var addedMaxWeek by remember(selectedMonth, metaSheet?.id, metaSheet?.dateOne, allSavedMetaMaxWeek) {
+        val base = if (selectedMonth == "ሁሉም") {
+            maxOf(metaSheet?.dateOne?.toLongOrNull()?.coerceIn(4L, 20L) ?: 4L, allSavedMetaMaxWeek)
+        } else {
+            metaSheet?.dateOne?.toLongOrNull()?.coerceIn(4L, 20L) ?: 4L
+        }
+        mutableStateOf(base)
     }
 
     val dataMaxWeek = byWeek.keys.maxOrNull() ?: 4L
     val maxWeek = maxOf(4L, dataMaxWeek, addedMaxWeek).coerceAtMost(20L)
-    val weeksToDisplay = (1L..maxWeek).toList()
+    val allWeeksRange = (1L..maxWeek).toList()
+    val weeksToDisplay = remember(allWeeksRange, selectedWeekFilter, isAllMonthsMode) {
+        if (isAllMonthsMode && selectedWeekFilter != null) {
+            listOf(selectedWeekFilter!!)
+        } else {
+            allWeeksRange
+        }
+    }
+    val activeMergedRows = remember(mergedRows, selectedWeekFilter, isAllMonthsMode) {
+        if (isAllMonthsMode && selectedWeekFilter != null) {
+            mergedRows.filter { it.weekNumber == selectedWeekFilter }
+        } else {
+            mergedRows
+        }
+    }
 
-    val autoTotalIssued = mergedRows.sumOf { it.effectiveIssued }
-    val autoTotalSold = mergedRows.sumOf { it.effectiveSoldCount }
-    val autoTotalNeedy = mergedRows.sumOf { it.effectiveNeedy }
-    val autoMerchantTotalQty = mergedRows.sumOf { it.merchantSoldCount }
-    val autoMerchantTotalBirr = mergedRows.sumOf { it.merchantSoldBirr }
-    val totalBank = mergedRows.sumOf { it.effectiveBankBirr }
-    val totalUnpaidDube = filteredMerchantLogs.filter { !it.settled && it.unpaidCreditToday > 0.0 }.sumOf { it.unpaidCreditToday }
+    val autoTotalIssued = activeMergedRows.sumOf { it.effectiveIssued }
+    val autoTotalSold = activeMergedRows.sumOf { it.effectiveSoldCount }
+    val autoTotalNeedy = activeMergedRows.sumOf { it.effectiveNeedy }
+    val autoMerchantTotalQty = activeMergedRows.sumOf { it.merchantSoldCount }
+    val autoMerchantTotalBirr = activeMergedRows.sumOf { it.merchantSoldBirr }
+    val totalBank = activeMergedRows.sumOf { it.effectiveBankBirr }
+    val totalUnpaidDube = if (isAllMonthsMode && selectedWeekFilter != null) {
+        activeMergedRows.sumOf { it.merchantUnpaidDube }
+    } else {
+        filteredMerchantLogs.filter { !it.settled && it.unpaidCreditToday > 0.0 }.sumOf { it.unpaidCreditToday }
+    }
 
     val savedNeedyFromNotes = remember(metaSheet?.notes) {
         metaSheet?.notes?.substringAfter("needy=", "")?.takeIf { it.isNotBlank() }
@@ -345,7 +438,11 @@ fun BreadWeeklySummaryFormTab(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "ከዕለታዊ ዳቦ ቅጽ (${filteredDailyReports.size} ቀናት) እና ከነጋዴ ዱቤ (${filteredMerchantLogs.size} መዛግብት) በቀን እና በሳምንት ተገናዝቦ የተጠቃለለ",
+                            text = if (isAllMonthsMode) {
+                                "ሁሉም ወራት፡ በሳምንት ብቻ ተለይቶ የተደረደረ (1ኛ–${maxWeek}ኛ ሳምንት • ${activeMergedRows.size} ቀናት)"
+                            } else {
+                                "ከዕለታዊ ዳቦ ቅጽ (${filteredDailyReports.size} ቀናት) እና ከነጋዴ ዱቤ (${filteredMerchantLogs.size} መዛግብት) በቀን እና በሳምንት ተገናዝቦ የተጠቃለለ"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = AuditSapphire
                         )
@@ -371,6 +468,32 @@ fun BreadWeeklySummaryFormTab(
                                 onClick = { selectedMonth = month },
                                 label = { Text(month) },
                                 modifier = Modifier.testTag("weekly_month_$month")
+                            )
+                        }
+                    }
+                }
+
+                // In "ሁሉም ወራት" mode, allow separating / filtering placement strictly by week only (never by month)
+                if (isAllMonthsMode) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        item {
+                            FilterChip(
+                                selected = selectedWeekFilter == null,
+                                onClick = { selectedWeekFilter = null },
+                                label = { Text("ሁሉም ሳምንታት (1–$maxWeek)") },
+                                modifier = Modifier.testTag("weekly_filter_all_weeks")
+                            )
+                        }
+                        items(allWeeksRange) { wk ->
+                            val cnt = byWeek[wk]?.size ?: 0
+                            FilterChip(
+                                selected = selectedWeekFilter == wk,
+                                onClick = { selectedWeekFilter = if (selectedWeekFilter == wk) null else wk },
+                                label = { Text(if (cnt > 0) "${wk}ኛ ሳምንት ($cnt)" else "${wk}ኛ ሳምንት") },
+                                modifier = Modifier.testTag("weekly_filter_week_$wk")
                             )
                         }
                     }
@@ -448,9 +571,17 @@ fun BreadWeeklySummaryFormTab(
                     }
 
                     weeksToDisplay.forEach { weekNum ->
-                        val weekEntries = byWeek[weekNum].orEmpty().sortedBy { it.reportDate }
+                        val weekEntries = byWeek[weekNum].orEmpty().sortedWith(
+                            compareBy(
+                                { parseEthiopianDateSortKey(it.reportDate).first },
+                                { parseEthiopianDateSortKey(it.reportDate).second },
+                                { parseEthiopianDateSortKey(it.reportDate).third },
+                                { it.reportDate }
+                            )
+                        )
                         val slots = maxOf(5, weekEntries.size)
-                        val blockHeight = rowHeight * slots
+                        val showWeekSubtotal = isAllMonthsMode && weekEntries.isNotEmpty()
+                        val blockHeight = rowHeight * (slots + if (showWeekSubtotal) 1 else 0)
 
                         Row(
                             modifier = Modifier.border(0.75.dp, MaterialTheme.colorScheme.outline)
@@ -500,6 +631,27 @@ fun BreadWeeklySummaryFormTab(
                                             height = rowHeight,
                                             bold = row != null && row.effectiveSoldBirr > 0.0,
                                             textColor = if (row != null && row.effectiveSoldBirr > 0.0) ComplianceEmerald else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                                if (showWeekSubtotal) {
+                                    val wkIssued = weekEntries.sumOf { it.effectiveIssued }
+                                    val wkNeedy = weekEntries.sumOf { it.effectiveNeedy }
+                                    val wkSold = weekEntries.sumOf { it.effectiveSoldCount }
+                                    val wkBirr = weekEntries.sumOf { it.effectiveSoldBirr }
+                                    Row(
+                                        modifier = Modifier.background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f))
+                                    ) {
+                                        PaperTableDataCell("የ${weekNum}ኛ ድምር", colDate, height = rowHeight, bold = true)
+                                        PaperTableDataCell(formatTableCount(wkIssued), colIssued, height = rowHeight, bold = true)
+                                        PaperTableDataCell(formatTableCount(wkNeedy), colNeedy, height = rowHeight, bold = true)
+                                        PaperTableDataCell(formatTableCount(wkSold), colSold, height = rowHeight, bold = true)
+                                        PaperTableDataCell(
+                                            text = formatTableNumber(wkBirr),
+                                            width = colBirr,
+                                            height = rowHeight,
+                                            bold = true,
+                                            textColor = ComplianceEmerald
                                         )
                                     }
                                 }
@@ -674,7 +826,14 @@ fun BreadWeeklySummaryFormTab(
                 val buildWeeklySections = {
                     val weeklyLines = listOf("ሳምንት | ቀን | የወጣ | ለነዳያን | የተሸጠ | በብር") +
                         weeksToDisplay.flatMap { wk ->
-                            val items = byWeek[wk].orEmpty().sortedBy { it.reportDate }
+                            val items = byWeek[wk].orEmpty().sortedWith(
+                                compareBy(
+                                    { parseEthiopianDateSortKey(it.reportDate).first },
+                                    { parseEthiopianDateSortKey(it.reportDate).second },
+                                    { parseEthiopianDateSortKey(it.reportDate).third },
+                                    { it.reportDate }
+                                )
+                            )
                             if (items.isEmpty()) {
                                 listOf("${wk}ኛ ሳምንት | — | 0 | 0 | 0 | 0.00 ብር")
                             } else {
@@ -793,7 +952,7 @@ fun BreadWeeklySummaryFormTab(
                                 context = context,
                                 fileName = "WKU_Fasting_Bread_Monthly_Report",
                                 headers = listOf("ሳምንት", "ቀን", "የወጣ ዳቦ", "ለነዳያን", "የተሸጠ", "የተሸጠ በብር", "ባንክ የገባ", "ኦዲተር"),
-                                rows = mergedRows.map { row ->
+                                rows = activeMergedRows.map { row ->
                                     val dr = row.dailyReport
                                     listOf(
                                         "${row.weekNumber}ኛ ሳምንት",

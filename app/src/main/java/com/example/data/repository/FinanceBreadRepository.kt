@@ -97,7 +97,7 @@ class FinanceBreadRepository(
                 "description" to safeDesc,
                 "amount" to entry.amount.coerceAtLeast(0.0),
                 "entryDate" to safeDate,
-                "minutesRef" to entry.minutesRef.trim().take(120),
+                "minutesRef" to entry.minutesRef.trim().take(200),
                 "unplannedFlag" to entry.unplannedFlag,
                 "settledFlag" to entry.settledFlag,
                 "createdBy" to uid,
@@ -119,6 +119,54 @@ class FinanceBreadRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateFinanceEntry(entryId: String, entry: FinanceLedgerEntry): Result<Unit> {
+        val path = "finance_ledger/$entryId"
+        return try {
+            requireUid()
+            val safeEntryType = if (entry.entryType == "income") "income" else "expense"
+            val safeCategory = entry.category.trim().ifBlank {
+                if (safeEntryType == "income") "ሌላ ገቢ" else "ሌላ ወጪ"
+            }.take(120)
+            val safeDeptId = entry.departmentId.trim().ifBlank { "dept_finance_prop" }.take(80)
+            val safeDeptName = entry.departmentName.trim().ifBlank { "ሒሳብና ንብረት ክፍል" }.take(160)
+            val safeDesc = entry.description.trim().ifBlank { safeCategory }.take(500)
+            val safeDate = entry.entryDate.trim().ifBlank {
+                com.example.utils.EthiopianCalendarUtils.todayFormatted()
+            }.take(40)
+            val safeReceipt = com.example.utils.MediaAndExportUtils.capJoinedBase64Images(
+                entry.receiptPhotoBase64,
+                590_000
+            )
+            val updates = mutableMapOf<String, Any>(
+                "entryType" to safeEntryType,
+                "category" to safeCategory,
+                "departmentId" to safeDeptId,
+                "departmentName" to safeDeptName,
+                "description" to safeDesc,
+                "amount" to entry.amount.coerceAtLeast(0.0),
+                "entryDate" to safeDate,
+                "minutesRef" to entry.minutesRef.trim().take(200),
+                "unplannedFlag" to (safeEntryType == "expense" && entry.unplannedFlag),
+                "settledFlag" to entry.settledFlag,
+                "receiptPhotoBase64" to safeReceipt,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            OfflineFormSyncManager.updateDocument(
+                db = db,
+                collection = "finance_ledger",
+                documentId = entryId,
+                updates = updates,
+                labelAmharic = "የገቢ/ወጪ ደረሰኝ ማስተካከያ"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
