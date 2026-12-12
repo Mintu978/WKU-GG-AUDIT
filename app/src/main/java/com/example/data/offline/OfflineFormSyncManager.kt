@@ -67,7 +67,10 @@ object OfflineFormSyncManager {
     private const val TAG = "OfflineFormSync"
     private const val QUEUE_FILE_NAME = "wku_offline_write_queue.json"
     private const val UPLOADED_FPS_FILE_NAME = "wku_offline_uploaded_fps.json"
-    private const val ONLINE_WRITE_TIMEOUT_MS = 8_000L
+    private const val FAST_ACK_TIMEOUT_MS = 1_600L
+    private const val LARGE_MEDIA_ACK_TIMEOUT_MS = 350L
+    private const val LARGE_MEDIA_CHAR_THRESHOLD = 12_000
+    private const val LARGE_STRING_FP_THRESHOLD = 2_048
     private const val MAX_ITEM_AGE_MS = 7L * 24L * 60L * 60L * 1000L // 7 days
     private const val MAX_UPLOADED_FINGERPRINTS = 300
     private const val SERVER_TIMESTAMP_SENTINEL = "__WKU_SERVER_TIMESTAMP__"
@@ -316,6 +319,67 @@ object OfflineFormSyncManager {
         )
     }
 
+    private fun estimatePayloadChars(payload: Map<String, Any>): Int {
+        var total = 0
+        for ((k, v) in payload) {
+            total += k.length
+            total += when (v) {
+                is String -> v.length
+                is List<*> -> v.sumOf { (it as? String)?.length ?: 16 }
+                is Map<*, *> -> v.size * 32
+                else -> 16
+            }
+        }
+        return total
+    }
+
+    private fun startDirectFirestoreWrite(
+        db: FirebaseFirestore,
+        collection: String,
+        documentId: String,
+        operation: String,
+        payload: Map<String, Any>
+    ): com.google.android.gms.tasks.Task<Void> {
+        val docRef = db.collection(collection).document(documentId)
+        return when (operation) {
+            "SET" -> docRef.set(payload)
+            "SET_MERGE" -> docRef.set(payload, SetOptions.merge())
+            "UPDATE" -> docRef.update(payload)
+            "DELETE" -> docRef.delete()
+            else -> docRef.set(payload)
+        }
+    }
+
+    private fun isNetworkException(e: Throwable): Boolean {
+        val fsErr = generateSequence(e) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        return (fsErr != null && fsErr.code in setOf(
+            FirebaseFirestoreException.Code.UNAVAILABLE,
+            FirebaseFirestoreException.Code.DEADLINE_EXCEEDED,
+            FirebaseFirestoreException.Code.ABORTED,
+            FirebaseFirestoreException.Code.UNKNOWN
+        )) || !isCurrentlyOnline()
+    }
+
+    private fun recordFingerprintAsync(
+        collection: String,
+        documentId: String,
+        operation: String,
+        payload: Map<String, Any>
+    ) {
+        val ctx = appContext ?: return
+        scope.launch {
+            runCatching {
+                val fp = computeSemanticFingerprintFromMap(collection, documentId, operation, payload)
+                synchronized(queueLock) {
+                    ensureFingerprintsLoadedLocked(ctx)
+                    recordUploadedFingerprintLocked(ctx, fp, System.currentTimeMillis())
+                }
+            }
+        }
+    }
+
     private suspend fun executeOrQueue(
         db: FirebaseFirestore,
         collection: String,
@@ -326,69 +390,64 @@ object OfflineFormSyncManager {
     ): OfflineWriteOutcome {
         val online = isCurrentlyOnline()
         if (!online) {
-            enqueueWrite(collection, documentId, operation, payload, labelAmharic)
+            scope.launch {
+                enqueueWrite(collection, documentId, operation, payload, labelAmharic)
+            }
             lastWriteCachedFlag = true
             return OfflineWriteOutcome.CACHED_OFFLINE
         }
 
+        val estimatedChars = estimatePayloadChars(payload)
+        val fastAckTimeout = if (estimatedChars >= LARGE_MEDIA_CHAR_THRESHOLD) {
+            LARGE_MEDIA_ACK_TIMEOUT_MS
+        } else {
+            FAST_ACK_TIMEOUT_MS
+        }
+
+        // Firestore commits to its persistent local SQLite cache in <5ms and updates all
+        // live snapshots() listeners immediately while streaming the write to the server.
+        val writeTask = startDirectFirestoreWrite(db, collection, documentId, operation, payload)
+
         return try {
-            withTimeout(ONLINE_WRITE_TIMEOUT_MS) {
-                performDirectFirestoreWrite(db, collection, documentId, operation, payload)
+            withTimeout(fastAckTimeout) {
+                writeTask.await()
             }
-            // Record the semantic fingerprint so any cached offline duplicate of this exact write is ignored
-            appContext?.let { ctx ->
-                val encoded = encodeTypedPayload(payload).toString()
-                val fp = computeSemanticFingerprint(collection, documentId, operation, encoded)
-                synchronized(queueLock) {
-                    ensureFingerprintsLoadedLocked(ctx)
-                    recordUploadedFingerprintLocked(ctx, fp, System.currentTimeMillis())
+            recordFingerprintAsync(collection, documentId, operation, payload)
+            lastWriteCachedFlag = false
+            OfflineWriteOutcome.SYNCED_NOW
+        } catch (_: TimeoutCancellationException) {
+            // The write is already persisted locally in Firestore's SQLite cache and actively
+            // uploading over gRPC. Do NOT stall the UI or double-upload; observe this same task
+            // in the background and only fall back to the disk queue if it actually fails.
+            scope.launch {
+                try {
+                    writeTask.await()
+                    recordFingerprintAsync(collection, documentId, operation, payload)
+                } catch (bgErr: Exception) {
+                    if (isNetworkException(bgErr)) {
+                        Log.w(TAG, "Background upload interrupted for $collection/$documentId; caching offline.", bgErr)
+                        enqueueWrite(collection, documentId, operation, payload, labelAmharic)
+                    } else {
+                        Log.w(TAG, "Background upload failed permanently for $collection/$documentId", bgErr)
+                    }
                 }
             }
             lastWriteCachedFlag = false
             OfflineWriteOutcome.SYNCED_NOW
-        } catch (e: TimeoutCancellationException) {
-            Log.w(TAG, "Online write timed out for $collection/$documentId; caching offline.")
-            enqueueWrite(collection, documentId, operation, payload, labelAmharic)
-            lastWriteCachedFlag = true
-            OfflineWriteOutcome.CACHED_OFFLINE
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val fsErr = generateSequence<Throwable>(e) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            val isNetworkFailure = fsErr != null && fsErr.code in setOf(
-                FirebaseFirestoreException.Code.UNAVAILABLE,
-                FirebaseFirestoreException.Code.DEADLINE_EXCEEDED,
-                FirebaseFirestoreException.Code.ABORTED,
-                FirebaseFirestoreException.Code.UNKNOWN
-            ) || !isCurrentlyOnline()
-
-            if (isNetworkFailure) {
+            if (isNetworkException(e)) {
                 Log.w(TAG, "Network failure during write to $collection/$documentId; caching offline.", e)
-                enqueueWrite(collection, documentId, operation, payload, labelAmharic)
+                scope.launch {
+                    enqueueWrite(collection, documentId, operation, payload, labelAmharic)
+                }
                 lastWriteCachedFlag = true
                 OfflineWriteOutcome.CACHED_OFFLINE
             } else {
                 lastWriteCachedFlag = false
                 throw e
             }
-        }
-    }
-
-    private suspend fun performDirectFirestoreWrite(
-        db: FirebaseFirestore,
-        collection: String,
-        documentId: String,
-        operation: String,
-        payload: Map<String, Any>
-    ) {
-        val docRef = db.collection(collection).document(documentId)
-        when (operation) {
-            "SET" -> docRef.set(payload).await()
-            "SET_MERGE" -> docRef.set(payload, SetOptions.merge()).await()
-            "UPDATE" -> docRef.update(payload).await()
-            "DELETE" -> docRef.delete().await()
         }
     }
 
@@ -413,8 +472,7 @@ object OfflineFormSyncManager {
         val ctx = appContext ?: return
         if (collection.isBlank() || documentId.isBlank()) return
         val now = System.currentTimeMillis()
-        val encodedJson = encodeTypedPayload(payload).toString()
-        val candidateFp = computeSemanticFingerprint(collection, documentId, operation, encodedJson)
+        val candidateFp = computeSemanticFingerprintFromMap(collection, documentId, operation, payload)
 
         synchronized(queueLock) {
             ensureFingerprintsLoadedLocked(ctx)
@@ -445,6 +503,8 @@ object OfflineFormSyncManager {
             val withoutSameDoc = current.filterNot {
                 it.collection == collection && it.documentId == documentId
             }
+
+            val encodedJson by lazy { encodeTypedPayload(payload).toString() }
 
             // Coalesce operations for the same document so redundant writes are eliminated:
             // - SET + DELETE -> drop both (doc was never created on server)
@@ -650,6 +710,69 @@ object OfflineFormSyncManager {
      * payloads (even with different random documentIds or server timestamps) are recognized
      * as duplicates and ignored if already queued or already uploaded.
      */
+    internal fun computeSemanticFingerprintFromMap(
+        collection: String,
+        documentId: String,
+        operation: String,
+        payload: Map<String, Any>
+    ): String {
+        val canonicalPayload = if (operation == "DELETE") {
+            "DELETE:$documentId"
+        } else {
+            canonicalizeDirectMap(payload)
+        }
+        return sha256Hex("$collection|$operation|$canonicalPayload")
+    }
+
+    private fun canonicalizeDirectMap(map: Map<*, *>): String {
+        val sortedKeys = map.keys.filterIsInstance<String>().sorted()
+        val sb = StringBuilder("{")
+        var first = true
+        for (k in sortedKeys) {
+            if (k in VOLATILE_KEYS) continue
+            val v = map[k]
+            if (v is FieldValue) continue
+            if (!first) sb.append(',')
+            first = false
+            sb.append('"').append(k).append("\":").append(canonicalizeDirectValue(v))
+        }
+        sb.append('}')
+        return sb.toString()
+    }
+
+    private fun canonicalizeStringForFingerprint(raw: String): String {
+        val trimmed = raw.trim()
+        val len = trimmed.length
+        if (len <= LARGE_STRING_FP_THRESHOLD) return "\"$trimmed\""
+        // O(1) deterministic summary for large Base64 photo/audio payloads (avoids copying 500 KB+)
+        val mid = (len / 2) - 32
+        return "\"__LARGE__:$len:${trimmed.substring(0, 64)}:${trimmed.substring(mid, mid + 64)}:${trimmed.substring(len - 64, len)}\""
+    }
+
+    private fun canonicalizeDirectValue(value: Any?): String {
+        return when (value) {
+            null -> "null"
+            is String -> canonicalizeStringForFingerprint(value)
+            is Boolean -> value.toString()
+            is Int -> "L:${value.toLong()}"
+            is Long -> "L:$value"
+            is Float -> "D:${value.toDouble()}"
+            is Double -> "D:$value"
+            is FieldValue -> "\"__TS__\""
+            is Map<*, *> -> canonicalizeDirectMap(value)
+            is List<*> -> {
+                val sb = StringBuilder("[")
+                for (i in value.indices) {
+                    if (i > 0) sb.append(',')
+                    sb.append(canonicalizeDirectValue(value[i]))
+                }
+                sb.append(']')
+                sb.toString()
+            }
+            else -> canonicalizeStringForFingerprint(value.toString())
+        }
+    }
+
     internal fun computeSemanticFingerprint(
         collection: String,
         documentId: String,
@@ -686,7 +809,7 @@ object OfflineFormSyncManager {
     private fun canonicalizeParsedValue(value: Any?): String {
         return when (value) {
             null -> "null"
-            is String -> "\"${value.trim()}\""
+            is String -> canonicalizeStringForFingerprint(value)
             is Boolean, is Number -> value.toString()
             is Map<*, *> -> {
                 val typeTag = value["__t"] as? String
@@ -696,6 +819,8 @@ object OfflineFormSyncManager {
                         "TS" -> "\"__TS__\""
                         "MAP" -> if (inner is Map<*, *>) canonicalizeMap(inner) else "{}"
                         "LIST" -> if (inner is List<*>) canonicalizeList(inner) else "[]"
+                        "S" -> canonicalizeStringForFingerprint(inner?.toString().orEmpty())
+                        "B" -> inner.toString()
                         else -> "$typeTag:${canonicalizeParsedValue(inner)}"
                     }
                 } else {

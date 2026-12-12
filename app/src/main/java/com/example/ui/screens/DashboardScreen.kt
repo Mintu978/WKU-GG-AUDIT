@@ -13,6 +13,7 @@ import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -76,18 +77,22 @@ fun DashboardScreen(
     val showUnpaidDubeAlert = isOwnerOrAdmin
     val showFinalReportAction = isOwnerOrAdmin
 
-    val realDepartmentsCount = departments.count { !ExecutiveOfficeIds.isExecutiveOffice(it) }
+    val realDepartmentsCount = remember(departments) {
+        departments.count { !ExecutiveOfficeIds.isExecutiveOffice(it) }
+    }
 
-    val roleFilteredBroadcasts = when (profile.role) {
-        UserRoles.VISITOR -> broadcasts.filter { it.targetTeam == "visitor" }
-        UserRoles.SIRA_ASFETSAMI -> broadcasts.filter { it.targetTeam == "sira_asfetsami" }
-        UserRoles.MAEKEL -> broadcasts.filter {
-            it.targetTeam in listOf("maekel", "all", "operational", "finance", "bread_shift")
+    val roleFilteredBroadcasts = remember(profile.role, broadcasts) {
+        when (profile.role) {
+            UserRoles.VISITOR -> broadcasts.filter { it.targetTeam == "visitor" }
+            UserRoles.SIRA_ASFETSAMI -> broadcasts.filter { it.targetTeam == "sira_asfetsami" }
+            UserRoles.MAEKEL -> broadcasts.filter {
+                it.targetTeam in listOf("maekel", "all", "operational", "finance", "bread_shift")
+            }
+            UserRoles.AUDITOR -> broadcasts.filter {
+                it.targetTeam in listOf("all", "operational", "finance", "bread_shift")
+            }
+            else -> broadcasts
         }
-        UserRoles.AUDITOR -> broadcasts.filter {
-            it.targetTeam in listOf("all", "operational", "finance", "bread_shift")
-        }
-        else -> broadcasts
     }
 
     LazyColumn(

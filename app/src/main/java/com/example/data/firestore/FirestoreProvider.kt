@@ -19,7 +19,6 @@ object FirebaseBootstrapFlags {
 }
 
 object FirestoreProvider {
-    private const val CACHE_SIZE_BYTES = 100L * 1024L * 1024L
     private val settingsApplied = AtomicBoolean(false)
 
     @SuppressLint("StaticFieldLeak")
@@ -40,7 +39,7 @@ object FirestoreProvider {
                     val settings = FirebaseFirestoreSettings.Builder()
                         .setLocalCacheSettings(
                             PersistentCacheSettings.newBuilder()
-                                .setSizeBytes(CACHE_SIZE_BYTES)
+                                .setSizeBytes(FirebaseFirestoreSettings.CACHE_SIZE_UNLIMITED)
                                 .build()
                         )
                         .build()

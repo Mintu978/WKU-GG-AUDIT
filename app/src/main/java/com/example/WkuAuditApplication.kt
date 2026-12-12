@@ -74,11 +74,11 @@ class WkuAuditApplication : Application(), Configuration.Provider {
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
+        com.example.utils.MediaAndExportUtils.initDiskCache(this)
 
         appScope.launch {
-            // Allow MainActivity to finish its initial SurfaceSyncGroup frame commit before
-            // competing for FirebaseApp locks, SharedPreferences I/O, SQLite, or JobScheduler IPC.
-            kotlinx.coroutines.delay(1_800L)
+            // Brief yield so Frame 1 commits cleanly, then warm Firestore + offline cache immediately.
+            kotlinx.coroutines.delay(350L)
 
             runCatching { com.example.notifications.NotificationPreferencesStore.init(this@WkuAuditApplication) }
                 .onFailure { Log.w(TAG, "Failed to init NotificationPreferencesStore", it) }
@@ -109,6 +109,11 @@ class WkuAuditApplication : Application(), Configuration.Provider {
             runCatching { BackgroundNotificationJobService.schedulePeriodic(this@WkuAuditApplication) }
                 .onFailure { Log.w(TAG, "Failed to schedule background job", it) }
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        com.example.utils.MediaAndExportUtils.trimMemoryCache(level)
     }
 
     @Synchronized

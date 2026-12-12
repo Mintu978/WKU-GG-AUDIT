@@ -80,16 +80,28 @@ fun DepartmentsScreen(
 
     if (selectedDept != null) {
         BackHandler { selectedDeptId = null }
+        val deptTasks = remember(selectedDept.id, strategicTasks) {
+            strategicTasks.filter { it.departmentId == selectedDept.id }
+        }
+        val deptMonthlyPlans = remember(selectedDept.id, monthlyPlans) {
+            monthlyPlans.filter { it.departmentId == selectedDept.id }
+        }
+        val deptLedger = remember(selectedDept.id, financeLedger) {
+            financeLedger.filter { it.departmentId == selectedDept.id }
+        }
+        val deptAnnualDocs = remember(selectedDept.id, annualDocuments) {
+            annualDocuments.filter { it.departmentId == selectedDept.id }
+        }
         DepartmentDetailWorkspace(
             dept = selectedDept,
             allDepartments = departments,
             profile = profile,
             fiscalYear = fiscalYear,
             settings = settings,
-            deptTasks = strategicTasks.filter { it.departmentId == selectedDept.id },
-            deptMonthlyPlans = monthlyPlans.filter { it.departmentId == selectedDept.id },
-            deptLedger = financeLedger.filter { it.departmentId == selectedDept.id },
-            deptAnnualDocs = annualDocuments.filter { it.departmentId == selectedDept.id },
+            deptTasks = deptTasks,
+            deptMonthlyPlans = deptMonthlyPlans,
+            deptLedger = deptLedger,
+            deptAnnualDocs = deptAnnualDocs,
             onBack = { selectedDeptId = null },
             onUpdateDepartment = onUpdateDepartment,
             onUpdateDepartmentBudgetFromFile = onUpdateDepartmentBudgetFromFile,
@@ -103,6 +115,12 @@ fun DepartmentsScreen(
         )
     } else {
         var searchQuery by remember { mutableStateOf("") }
+        val monthlyCountByDept = remember(monthlyPlans) {
+            monthlyPlans.groupingBy { it.departmentId }.eachCount()
+        }
+        val docCountByDept = remember(annualDocuments) {
+            annualDocuments.groupingBy { it.departmentId }.eachCount()
+        }
         val filteredDepartments = remember(realTenDepartments, searchQuery) {
             val q = searchQuery.trim()
             if (q.isBlank()) realTenDepartments
@@ -309,14 +327,18 @@ fun DepartmentsScreen(
                     )
                 }
             } else {
-                itemsIndexed(filteredDepartments, key = { _, it -> it.id }) { index, dept ->
+                itemsIndexed(
+                    items = filteredDepartments,
+                    key = { _, it -> it.id },
+                    contentType = { _, _ -> "department_card" }
+                ) { index, dept ->
                     val charter = remember(dept.id, dept.code, dept.sortOrder) {
                         DepartmentSubClassCatalog.findCharterForDepartment(dept)
                     }
                     val displayAmharic = charter?.officialAmharicName?.ifBlank { dept.amharicName } ?: dept.amharicName
                     val displayEnglish = charter?.officialEnglishName?.ifBlank { dept.englishName } ?: dept.englishName
-                    val deptPlanCount = monthlyPlans.count { it.departmentId == dept.id }
-                    val deptDocCount = annualDocuments.count { it.departmentId == dept.id }
+                    val deptPlanCount = monthlyCountByDept[dept.id] ?: 0
+                    val deptDocCount = docCountByDept[dept.id] ?: 0
                     val (deptIcon, deptAccent) = remember(dept.sortOrder, index) {
                         departmentVisualBadge(dept.sortOrder.toInt().takeIf { it > 0 } ?: (index + 1))
                     }

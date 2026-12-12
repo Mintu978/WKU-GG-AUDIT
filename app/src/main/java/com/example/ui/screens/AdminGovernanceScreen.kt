@@ -163,6 +163,23 @@ fun AdminGovernanceScreen(
             else -> 6
         }
 
+        val visitorAndPendingUsers = remember(allUsers) {
+            allUsers.filter {
+                it.role == UserRoles.VISITOR || it.status == UserStatuses.PENDING
+            }
+        }
+        val staffUsers = remember(allUsers) {
+            allUsers.filter {
+                it.role in listOf(
+                    UserRoles.OWNER,
+                    UserRoles.ADMIN,
+                    UserRoles.AUDITOR,
+                    UserRoles.SIRA_ASFETSAMI,
+                    UserRoles.MAEKEL
+                ) && it.status == UserStatuses.APPROVED
+            }
+        }
+
         LazyColumn(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -183,18 +200,6 @@ fun AdminGovernanceScreen(
                 }
                 1 -> {
                     if (isOwner) {
-                        val visitorAndPendingUsers = allUsers.filter {
-                            it.role == UserRoles.VISITOR || it.status == UserStatuses.PENDING
-                        }
-                        val staffUsers = allUsers.filter {
-                            it.role in listOf(
-                                UserRoles.OWNER,
-                                UserRoles.ADMIN,
-                                UserRoles.AUDITOR,
-                                UserRoles.SIRA_ASFETSAMI,
-                                UserRoles.MAEKEL
-                            ) && it.status == UserStatuses.APPROVED
-                        }
 
                         item {
                             PortalCard(accentColor = HeritageGold) {

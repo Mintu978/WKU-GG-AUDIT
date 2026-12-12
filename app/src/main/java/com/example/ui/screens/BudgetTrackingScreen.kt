@@ -77,8 +77,8 @@ fun BudgetTrackingScreen(
         photoTargetExistingBase64 = ""
         if (uris.isNotEmpty() && reqId != null) {
             scope.launch {
-                val combined = withContext(Dispatchers.IO) {
-                    MediaAndExportUtils.compressUrisToBase64List(
+                val combined = withContext(Dispatchers.Default) {
+                    MediaAndExportUtils.compressUrisToBase64ListParallel(
                         context = context,
                         uris = uris,
                         existingImages = existingPhotos,

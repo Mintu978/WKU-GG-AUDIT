@@ -129,7 +129,9 @@ class AuditPortalViewModel(
             ?: UserRoles.VISITOR
         val effective = NotificationPreferencesStore.effectiveForRole(prefs, role)
         list.count { !it.read && NotificationPreferencesStore.isInAppEnabledForCategory(effective, it.category) }
-    }.stateIn(viewModelScope, SharingStarted.Lazily, 0)
+    }.flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Lazily, 0)
 
     fun registerFcmTokenAndSyncQueue() {
         val repo = notificationRepo ?: return
@@ -335,11 +337,12 @@ class AuditPortalViewModel(
             if (session != null) {
                 financeBreadRepo.observeBreadMerchantSheets().map { list ->
                     list.sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
-                }
+                }.flowOn(Dispatchers.Default)
             } else {
                 flowOf(emptyList())
             }
         }
+        .distinctUntilChanged()
         .safeScopedStateIn(emptyList(), "bread_merchant_sheets")
 
     val teamRosters: StateFlow<List<TeamRosterMember>> = staffSessionFlow
@@ -376,11 +379,12 @@ class AuditPortalViewModel(
             if (session != null) {
                 financeBreadRepo.observeSpiritualTeachings().map { list ->
                     list.sortedByDescending { it.createdAt?.seconds ?: 0L }
-                }
+                }.flowOn(Dispatchers.Default)
             } else {
                 flowOf(emptyList())
             }
         }
+        .distinctUntilChanged()
         .safeStateIn(emptyList(), "spiritual_teachings")
 
     val dynamicForms: StateFlow<List<DynamicForm>> = staffSessionFlow

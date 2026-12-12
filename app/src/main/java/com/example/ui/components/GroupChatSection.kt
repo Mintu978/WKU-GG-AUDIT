@@ -137,11 +137,11 @@ fun GroupChatSection(
         if (uris.isNotEmpty()) {
             isProcessingAttachment = true
             scope.launch {
-                val combined = withContext(Dispatchers.IO) {
+                val combined = withContext(Dispatchers.Default) {
                     val existing = if (pendingAttachment?.type == "photo") {
                         MediaAndExportUtils.splitBase64Images(pendingAttachment?.base64.orEmpty())
                     } else emptyList()
-                    val merged = MediaAndExportUtils.compressUrisToBase64List(
+                    val merged = MediaAndExportUtils.compressUrisToBase64ListParallel(
                         context = context,
                         uris = uris,
                         existingImages = existing,

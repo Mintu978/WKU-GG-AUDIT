@@ -9,9 +9,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -128,11 +127,11 @@ class MainActivity : ComponentActivity() {
         scheduleAppCheckConfiguration(intent)
         pendingNotificationRoute.value = intent?.getStringExtra("open_route")
 
-        // Pre-warm Firestore (with 100MB persistent SQLite cache) on IO thread after Frame 1 commits
+        // Pre-warm Firestore (unlimited persistent SQLite cache) immediately after Frame 1
         if (!FirestoreProvider.isWarmedUp()) {
             val appContext = applicationContext
             lifecycleScope.launch(Dispatchers.IO) {
-                delay(1_200L)
+                delay(100L)
                 runCatching {
                     if (FirebaseApp.getApps(appContext).isNotEmpty()) {
                         FirestoreProvider.getInstance(appContext)
@@ -906,30 +905,34 @@ private fun ApprovedPortalWorkspace(
         else base + setOf("notifications")
     }
 
-    val navigateToDirect: (String) -> Unit = { route ->
-        if (route in allowedRoutes) {
-            navController.navigate(route) {
-                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                launchSingleTop = true
-                restoreState = true
+    val navigateToDirect: (String) -> Unit = remember(navController, allowedRoutes) {
+        { route: String ->
+            if (route in allowedRoutes) {
+                navController.navigate(route) {
+                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
+                }
             }
         }
     }
 
-    val navigateTo: (String) -> Unit = { route ->
-        when (route) {
-            "budget" -> {
-                if (profile.role != UserRoles.AUDITOR && profile.role != UserRoles.VISITOR) {
-                    selectedAuditTab = 1
-                    financeBudgetOpenTrigger += 1
-                    navigateToDirect("audit")
+    val navigateTo: (String) -> Unit = remember(profile.role, navigateToDirect) {
+        { route: String ->
+            when (route) {
+                "budget" -> {
+                    if (profile.role != UserRoles.AUDITOR && profile.role != UserRoles.VISITOR) {
+                        selectedAuditTab = 1
+                        financeBudgetOpenTrigger += 1
+                        navigateToDirect("audit")
+                    }
                 }
+                "ai_chat" -> {
+                    teamAiChatOpenTrigger += 1
+                    navigateToDirect("team")
+                }
+                else -> navigateToDirect(route)
             }
-            "ai_chat" -> {
-                teamAiChatOpenTrigger += 1
-                navigateToDirect("team")
-            }
-            else -> navigateToDirect(route)
         }
     }
 
@@ -1014,10 +1017,10 @@ private fun ApprovedPortalWorkspace(
                     NavHost(
                         navController = navController,
                         startDestination = "dashboard",
-                        enterTransition = { fadeIn(animationSpec = tween(140)) },
-                        exitTransition = { fadeOut(animationSpec = tween(140)) },
-                        popEnterTransition = { fadeIn(animationSpec = tween(140)) },
-                        popExitTransition = { fadeOut(animationSpec = tween(140)) }
+                        enterTransition = { EnterTransition.None },
+                        exitTransition = { ExitTransition.None },
+                        popEnterTransition = { EnterTransition.None },
+                        popExitTransition = { ExitTransition.None }
                     ) {
                         composable("dashboard") {
                             val isInitialSyncing by viewModel.isInitialSyncing.collectAsStateWithLifecycle()
@@ -1646,6 +1649,7 @@ private fun WorkspaceBackgroundMonitors(
         isOwnerOrAdmin
     ) {
         if (notifPermissionGranted && isOwnerOrAdmin) {
+            delay(400L)
             withContext(Dispatchers.IO) {
                 com.example.utils.DeadlineReminderManager.evaluateAndNotifyReminders(
                     context = workspaceContext,

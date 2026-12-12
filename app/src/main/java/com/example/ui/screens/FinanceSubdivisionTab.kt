@@ -135,9 +135,9 @@ fun FinanceSubdivisionTab(
         if (uris.isNotEmpty() && !targetId.isNullOrBlank()) {
             scope.launch {
                 isUploadingLedgerPhoto = true
-                val combined = withContext(Dispatchers.IO) {
+                val combined = withContext(Dispatchers.Default) {
                     val existingList = MediaAndExportUtils.splitBase64Images(existingRaw)
-                    val merged = MediaAndExportUtils.compressUrisToBase64List(
+                    val merged = MediaAndExportUtils.compressUrisToBase64ListParallel(
                         context = context,
                         uris = uris,
                         existingImages = existingList,
@@ -264,7 +264,11 @@ fun FinanceSubdivisionTab(
                             )
                         }
                     } else {
-                        items(ledger, key = { it.id }) { entry ->
+                        items(
+                            items = ledger,
+                            key = { it.id },
+                            contentType = { "ledger_entry_card" }
+                        ) { entry ->
                             val isIncome = entry.entryType == "income"
                             val accent = when {
                                 entry.unplannedFlag -> AlertCrimson
@@ -288,29 +292,28 @@ fun FinanceSubdivisionTab(
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text("${entry.departmentName} • ${entry.entryDate}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(entry.description, style = MaterialTheme.typography.bodySmall)
-                                val receiptLabel = remember(entry.minutesRef) {
-                                    FinanceLedgerBankCodec.extractReceiptLabel(entry)
-                                }
-                                val bankNameLabel = remember(entry.minutesRef) {
-                                    FinanceLedgerBankCodec.extractBankName(entry)
-                                }
-                                val keWechiTemelashVal = remember(entry.minutesRef) {
-                                    FinanceLedgerBankCodec.extractKeWechiTemelash(entry)
-                                }
-                                if (receiptLabel.isNotBlank() || bankNameLabel.isNotBlank() || keWechiTemelashVal > 0.0) {
-                                    val metaParts = buildList {
+                                val metaLine = remember(entry.minutesRef) {
+                                    val receiptLabel = FinanceLedgerBankCodec.extractReceiptLabel(entry)
+                                    val bankNameLabel = FinanceLedgerBankCodec.extractBankName(entry)
+                                    val keWechiTemelashVal = FinanceLedgerBankCodec.extractKeWechiTemelash(entry)
+                                    buildList {
                                         if (receiptLabel.isNotBlank()) add("ቃለ ጉባኤ / ደረሰኝ ቁ.: $receiptLabel")
                                         if (bankNameLabel.isNotBlank()) add("ባንክ: $bankNameLabel")
                                         if (keWechiTemelashVal > 0.0) add("ከወጪ ተመላሽ: ${MediaAndExportUtils.formatBirr(keWechiTemelashVal)}")
-                                    }
+                                    }.joinToString(" • ")
+                                }
+                                if (metaLine.isNotBlank()) {
                                     Text(
-                                        text = metaParts.joinToString(" • "),
+                                        text = metaLine,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
 
-                                val receiptPhotos = remember(entry.receiptPhotoBase64) {
+                                val photoKey = remember(entry.id, entry.receiptPhotoBase64.length) {
+                                    MediaAndExportUtils.fastImageCacheKey(entry.receiptPhotoBase64)
+                                }
+                                val receiptPhotos = remember(photoKey) {
                                     MediaAndExportUtils.splitBase64Images(entry.receiptPhotoBase64)
                                 }
                                 if (receiptPhotos.isNotEmpty()) {

@@ -61,12 +61,12 @@ import kotlinx.coroutines.withContext
 @Composable
 fun rememberDecodedBase64Bitmap(base64: String): ImageBitmap? {
     if (base64.isBlank()) return null
-    val cached = remember(base64) { MediaAndExportUtils.getCachedDecodedBitmap(base64) }
-    val decoded by produceState<ImageBitmap?>(initialValue = cached, base64) {
-        if (value == null) {
-            value = withContext(Dispatchers.Default) {
-                MediaAndExportUtils.decodeBase64ToImageBitmap(base64)
-            }
+    val fastKey = remember(base64) { MediaAndExportUtils.fastImageCacheKey(base64) }
+    val cached = remember(fastKey) { MediaAndExportUtils.getCachedDecodedBitmapByKey(fastKey) }
+    if (cached != null) return cached
+    val decoded by produceState<ImageBitmap?>(initialValue = null, fastKey) {
+        value = withContext(Dispatchers.Default) {
+            MediaAndExportUtils.decodeBase64ToImageBitmap(base64)
         }
     }
     return decoded
@@ -522,8 +522,8 @@ fun PhotoAttachmentPicker(
             isProcessing = true
             errorMessage = null
             scope.launch {
-                val combined = withContext(Dispatchers.IO) {
-                    MediaAndExportUtils.compressUrisToBase64List(
+                val combined = withContext(Dispatchers.Default) {
+                    MediaAndExportUtils.compressUrisToBase64ListParallel(
                         context = context,
                         uris = uris,
                         existingImages = photos,
@@ -547,7 +547,7 @@ fun PhotoAttachmentPicker(
             isProcessing = true
             errorMessage = null
             scope.launch {
-                val encoded = withContext(Dispatchers.IO) {
+                val encoded = withContext(Dispatchers.Default) {
                     MediaAndExportUtils.compressUriToBase64(context, uri)
                 }
                 isProcessing = false
@@ -690,7 +690,11 @@ fun MultiPhotoGalleryPreview(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        itemsIndexed(photos, key = { idx, b64 -> "${idx}_${b64.hashCode()}" }) { idx, b64 ->
+        itemsIndexed(
+            items = photos,
+            key = { idx, b64 -> "${idx}_${MediaAndExportUtils.fastImageCacheKey(b64)}" },
+            contentType = { _, _ -> "photo_thumb" }
+        ) { idx, b64 ->
             val thumbBmp = rememberDecodedBase64Bitmap(b64)
             Box(
                 modifier = Modifier
