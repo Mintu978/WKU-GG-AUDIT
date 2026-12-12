@@ -36,47 +36,37 @@ import com.example.ui.theme.HeritageGold
 import com.example.utils.MediaAndExportUtils
 
 /**
- * Encodes receipt reference (`ደረሰኝ`) and optional bank deposit amount (`ባንክ`)
+ * Encodes receipt reference (`ደረሰኝ`) and optional bank name (`የባንክ ስም`)
  * into `FinanceLedgerEntry.minutesRef` without altering Firestore schema rules.
  */
 object FinanceLedgerBankCodec {
     private const val BANK_MARKER = "| ባንክ:"
-    private val BANK_REGEX = Regex("""\|\s*ባንክ\s*:\s*([0-9]+(?:\.[0-9]+)?)""")
+    private val BANK_REGEX = Regex("""\|\s*ባንክ\s*:\s*(.*)$""")
 
-    fun encodeMinutesRef(receiptRef: String, bankAmountBirr: Double?): String {
-        val cleanRef = receiptRef.trim()
-        val bankVal = bankAmountBirr?.takeIf { it > 0.0 }
+    fun encodeMinutesRef(receiptRef: String, bankName: String): String {
+        val cleanRef = receiptRef.replace("|", " ").trim()
+        val cleanBank = bankName.replace("|", " ").trim()
         return when {
-            bankVal == null -> cleanRef
-            cleanRef.isBlank() -> "ባንክ:${formatCleanAmount(bankVal)}"
-            else -> "$cleanRef $BANK_MARKER${formatCleanAmount(bankVal)}"
+            cleanBank.isBlank() -> cleanRef
+            cleanRef.isBlank() -> "ባንክ:$cleanBank"
+            else -> "$cleanRef $BANK_MARKER$cleanBank"
         }.take(120)
     }
 
     fun extractReceiptLabel(entry: FinanceLedgerEntry): String {
         val raw = entry.minutesRef.trim()
         if (raw.isBlank()) return ""
-        val withoutMarker = BANK_REGEX.replace(raw, "").trim()
-        if (withoutMarker.startsWith("ባንክ:")) return ""
-        return withoutMarker
+        if (raw.startsWith("ባንክ:")) return ""
+        return BANK_REGEX.replace(raw, "").trim()
     }
 
-    fun extractBankAmount(entry: FinanceLedgerEntry): Double {
+    fun extractBankName(entry: FinanceLedgerEntry): String {
         val raw = entry.minutesRef.trim()
-        BANK_REGEX.find(raw)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { return it }
+        BANK_REGEX.find(raw)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
         if (raw.startsWith("ባንክ:")) {
-            raw.removePrefix("ባንክ:").trim().toDoubleOrNull()?.let { return it }
+            raw.removePrefix("ባንክ:").trim().takeIf { it.isNotBlank() }?.let { return it }
         }
-        val combinedText = "${entry.category} ${entry.description}".lowercase()
-        val isBankEntry = combinedText.contains("ባንክ") ||
-            combinedText.contains("bank") ||
-            combinedText.contains("cbe") ||
-            combinedText.contains("ተቀማጭ")
-        return if (isBankEntry && entry.entryType == "income") entry.amount.coerceAtLeast(0.0) else 0.0
-    }
-
-    private fun formatCleanAmount(value: Double): String {
-        return if (value % 1.0 == 0.0) value.toLong().toString() else String.format(java.util.Locale.US, "%.2f", value)
+        return ""
     }
 }
 
@@ -87,7 +77,7 @@ data class FinanceReportTableRow(
     val wechi: Double,
     val tekemach: Double,
     val keri: Double,
-    val bank: Double,
+    val bank: String,
     val deresegn: String,
     val hasReceiptPhoto: Boolean,
     val mkneyat: String
@@ -118,7 +108,7 @@ fun buildFinanceLedgerReportRows(
         val keriAfter = tekemachBefore + gebi - wechi
         runningBalance = keriAfter
 
-        val bankAmount = FinanceLedgerBankCodec.extractBankAmount(entry)
+        val bankName = FinanceLedgerBankCodec.extractBankName(entry).ifBlank { "—" }
         val receiptNum = FinanceLedgerBankCodec.extractReceiptLabel(entry)
         val hasPhoto = entry.receiptPhotoBase64.isNotBlank()
         val receiptDisplay = when {
@@ -145,7 +135,7 @@ fun buildFinanceLedgerReportRows(
             wechi = wechi,
             tekemach = tekemachBefore,
             keri = keriAfter,
-            bank = bankAmount,
+            bank = bankName,
             deresegn = receiptDisplay,
             hasReceiptPhoto = hasPhoto,
             mkneyat = reasonDisplay
@@ -187,7 +177,7 @@ fun FinanceLedgerReportTableTab(
     val totalGebi = visibleRows.sumOf { it.gebi }
     val totalWechi = visibleRows.sumOf { it.wechi }
     val finalKeri = visibleRows.lastOrNull()?.keri ?: openingTekemach
-    val totalBank = visibleRows.sumOf { it.bank }
+    val bankEntriesCount = visibleRows.count { it.bank != "—" }
     val receiptCount = visibleRows.count { it.deresegn != "—" }
 
     LazyColumn(
@@ -306,7 +296,7 @@ fun FinanceLedgerReportTableTab(
                     val colWechi = 96.dp
                     val colTekemach = 104.dp
                     val colKeri = 104.dp
-                    val colBank = 96.dp
+                    val colBank = 118.dp
                     val colDeresegn = 112.dp
                     val colMkneyat = 190.dp
                     val rowHeight = 46.dp
@@ -377,11 +367,11 @@ fun FinanceLedgerReportTableTab(
                                     backgroundColor = rowBg
                                 )
                                 LedgerTableCell(
-                                    text = if (row.bank > 0.0) formatMoneyCell(row.bank) else "—",
+                                    text = row.bank,
                                     width = colBank,
                                     height = rowHeight,
-                                    bold = row.bank > 0.0,
-                                    textColor = if (row.bank > 0.0) HeritageGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    bold = row.bank != "—",
+                                    textColor = if (row.bank != "—") HeritageGold else MaterialTheme.colorScheme.onSurfaceVariant,
                                     backgroundColor = rowBg
                                 )
                                 // Deresegn cell (clickable to preview receipt photo if attached)
@@ -465,7 +455,7 @@ fun FinanceLedgerReportTableTab(
                                 backgroundColor = totalBg
                             )
                             LedgerTableCell(
-                                text = formatMoneyCell(totalBank),
+                                text = "$bankEntriesCount በባንክ",
                                 width = colBank,
                                 height = 48.dp,
                                 bold = true,
@@ -512,7 +502,7 @@ fun FinanceLedgerReportTableTab(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text("የመጨረሻ ቀሪ፡ ${MediaAndExportUtils.formatBirr(finalKeri)}", style = MaterialTheme.typography.labelMedium, color = if (finalKeri >= 0.0) ComplianceEmerald else AlertCrimson, fontWeight = FontWeight.Bold)
-                                Text("ባንክ ጠቅላላ፡ ${MediaAndExportUtils.formatBirr(totalBank)}", style = MaterialTheme.typography.labelMedium, color = HeritageGold, fontWeight = FontWeight.Bold)
+                                Text("በባንክ የተመዘገቡ፡ $bankEntriesCount", style = MaterialTheme.typography.labelMedium, color = HeritageGold, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -521,10 +511,10 @@ fun FinanceLedgerReportTableTab(
                     val buildExportSections = {
                         val tableLines = listOf("ቀን | ገቢ | ወጪ | ተቀማጭ | ቀሪ | ባንክ | ደረሰኝ | ምክንያት") +
                             visibleRows.map { r ->
-                                "${r.date} | ${formatMoneyCell(r.gebi)} | ${formatMoneyCell(r.wechi)} | ${formatMoneyCell(r.tekemach)} | ${formatMoneyCell(r.keri)} | ${formatMoneyCell(r.bank)} | ${r.deresegn} | ${r.mkneyat}"
+                                "${r.date} | ${formatMoneyCell(r.gebi)} | ${formatMoneyCell(r.wechi)} | ${formatMoneyCell(r.tekemach)} | ${formatMoneyCell(r.keri)} | ${r.bank} | ${r.deresegn} | ${r.mkneyat}"
                             } +
                             listOf(
-                                "ድምር | ${formatMoneyCell(totalGebi)} | ${formatMoneyCell(totalWechi)} | ${formatMoneyCell(openingTekemach)} | ${formatMoneyCell(finalKeri)} | ${formatMoneyCell(totalBank)} | $receiptCount ደረሰኝ | ጠቅላላ ${visibleRows.size} ግብይቶች"
+                                "ድምር | ${formatMoneyCell(totalGebi)} | ${formatMoneyCell(totalWechi)} | ${formatMoneyCell(openingTekemach)} | ${formatMoneyCell(finalKeri)} | $bankEntriesCount በባንክ | $receiptCount ደረሰኝ | ጠቅላላ ${visibleRows.size} ግብይቶች"
                             )
                         listOf(
                             "የገቢ እና ወጪ ሒሳብ ማጠቃለያ" to listOf(
@@ -532,7 +522,7 @@ fun FinanceLedgerReportTableTab(
                                 "ጠቅላላ ገቢ፡ ${MediaAndExportUtils.formatBirr(totalGebi)}",
                                 "ጠቅላላ ወጪ፡ ${MediaAndExportUtils.formatBirr(totalWechi)}",
                                 "የመጨረሻ ቀሪ ሒሳብ፡ ${MediaAndExportUtils.formatBirr(finalKeri)}",
-                                "ባንክ የገባ ጠቅላላ፡ ${MediaAndExportUtils.formatBirr(totalBank)}"
+                                "በባንክ የተመዘገቡ ግብይቶች፡ $bankEntriesCount"
                             ),
                             "የገቢ/ወጪ ሪፖርት ሠንጠረዥ" to tableLines
                         )
@@ -614,7 +604,7 @@ fun FinanceLedgerReportTableTab(
                                             formatMoneyCell(r.wechi),
                                             formatMoneyCell(r.tekemach),
                                             formatMoneyCell(r.keri),
-                                            formatMoneyCell(r.bank),
+                                            r.bank,
                                             r.deresegn,
                                             r.mkneyat
                                         )
@@ -625,7 +615,7 @@ fun FinanceLedgerReportTableTab(
                                             formatMoneyCell(totalWechi),
                                             formatMoneyCell(openingTekemach),
                                             formatMoneyCell(finalKeri),
-                                            formatMoneyCell(totalBank),
+                                            "$bankEntriesCount በባንክ",
                                             "$receiptCount ደረሰኝ",
                                             "ጠቅላላ ${visibleRows.size} ግብይቶች"
                                         )

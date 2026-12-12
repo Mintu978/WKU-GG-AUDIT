@@ -217,20 +217,7 @@ fun DashboardScreen(
             return@LazyColumn
         }
 
-        // 2. Scheduled Annual Plan Workflow Tracker
-        // - Sira Asfetsami sees ONLY their matched department's work & scheduled tasks
-        // - Owner, Admin, Maekel see all 10 departments' workflows
-        if (isOwnerOrAdmin || isSiraAsfetsami || isMaekel) {
-            item(key = "annual_plan_schedule_tracker") {
-                AnnualPlanScheduleDashboardSection(
-                    profile = profile,
-                    departments = departments,
-                    annualDocuments = annualDocuments,
-                    onUpdateScheduledPlanTasks = onUpdateScheduledPlanTasks,
-                    onOpenDepartments = { onNavigateToRoute("departments") }
-                )
-            }
-        }
+        // Annual Plan Schedule Tracker has been relocated to ክፍላት (10) (DepartmentsScreen).
 
         // Seed CTA if templates haven't been loaded yet (Owner & Admin only)
         if (!isInitialSyncing && departments.isEmpty() && isOwnerOrAdmin) {

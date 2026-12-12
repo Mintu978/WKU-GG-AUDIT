@@ -506,8 +506,8 @@ object AnnualPlanAnalyzer {
         val cleaned = (descriptionCandidates.ifEmpty {
             planLines.map { it.removePrefix("• ").replace(Regex("""^\[[^\]]+]\s*"""), "").trim() }
         })
-            .map { it.trim() }
-            .filter { it.length >= 5 }
+            .map { sanitizeDisplayText(it).trim() }
+            .filter { it.length >= 5 && !isPdfOrBinaryNoiseLine(it) }
             .distinct()
             .take(6)
 
@@ -867,6 +867,10 @@ object AnnualPlanAnalyzer {
         """^(?:[•\-*]\s*)?(?:\[[^\]]+]\s*)?(?:[-+]?\d+(?:\.\d+)?\s+)+(?:m|l|c|v|y|h|re|rg|RG|g|G|k|K|cm|d0|d1|q|Q|f|f\*|F|S|s|B|B\*|b|b\*|W|W\*|n|gs|cs|CS|sc|SC|scn|SCN|Tf|Td|TD|Tm|TL|Tc|Tw|Tz|Tr|Ts|T\*|Do|sh|ri|i|j|J|M|w|d|BT|ET)$"""
     )
 
+    private val pdfEmbeddedGraphicsOpRegex = Regex(
+        """(?:^|[\s•|])[-+]?\d+(?:\.\d+)?\s+[-+]?\d+(?:\.\d+)?(?:\s+[-+]?\d+(?:\.\d+)?){0,4}\s+(?:m|l|c|v|y|h|re|rg|RG|g|G|k|K|cm|d0|d1|Tm|Td|TD|Tf)(?=$|[\s•|])"""
+    )
+
     private val pdfObjectHeaderRegex = Regex("""^(?:[•\-*]\s*)?(?:\[[^\]]+]\s*)?\d+\s+\d+\s+(?:obj|R)\b.*$""")
 
     private fun isPdfBytes(bytes: ByteArray): Boolean {
@@ -886,11 +890,25 @@ object AnnualPlanAnalyzer {
 
     /**
      * Detects raw PDF object syntax, vector graphics coordinate commands (`239990 661.119995 l`,
-     * `0 0 0 rg`, `600 0 94 -714 505 0 d1`), and binary/FlateDecode mojibake so corrupted streams
-     * are never stored or rendered to users.
+     * `0 0 0 rg`, `600 0 94 -714 505 0 d1`), bullet-joined coordinate runs, and binary/FlateDecode
+     * mojibake so corrupted streams are never stored or rendered to users.
      */
     fun isPdfOrBinaryNoiseLine(rawLine: String): Boolean {
         val line = rawLine.trim()
+        if (line.isBlank()) return true
+
+        // Handle legacy stored strings where multiple PDF vector lines were joined by " • "
+        if (line.contains('•')) {
+            val segments = line.split('•').map { it.trim() }.filter { it.isNotBlank() }
+            if (segments.size >= 2 && segments.all { isPdfOrBinaryNoiseSegment(it) }) {
+                return true
+            }
+        }
+        return isPdfOrBinaryNoiseSegment(line)
+    }
+
+    private fun isPdfOrBinaryNoiseSegment(rawSegment: String): Boolean {
+        val line = rawSegment.trim()
         if (line.isBlank()) return true
         val stripped = line
             .removePrefix("•")
@@ -921,8 +939,12 @@ object AnnualPlanAnalyzer {
             return true
         }
 
-        // 2. PDF vector drawing / glyph outline commands (e.g. "94 -714 l", "0.000000 rg", "600 0 94 -714 505 0 d1")
+        // 2. PDF vector drawing / glyph outline commands (single or embedded sequence)
         if (pdfGraphicsOpLineRegex.matches(stripped)) {
+            return true
+        }
+        val embeddedOpMatches = pdfEmbeddedGraphicsOpRegex.findAll(stripped).count()
+        if (embeddedOpMatches >= 2) {
             return true
         }
 
@@ -931,6 +953,7 @@ object AnnualPlanAnalyzer {
         var mojibakeCount = 0
         var ethiopicCount = 0
         var asciiLetterCount = 0
+        var digitCount = 0
         var maxConsecutiveAsciiLetters = 0
         var currentAsciiRun = 0
         for (ch in stripped) {
@@ -954,6 +977,10 @@ object AnnualPlanAnalyzer {
                         maxConsecutiveAsciiLetters = currentAsciiRun
                     }
                 }
+                ch in '0'..'9' -> {
+                    digitCount++
+                    currentAsciiRun = 0
+                }
                 else -> currentAsciiRun = 0
             }
         }
@@ -961,8 +988,16 @@ object AnnualPlanAnalyzer {
         if (mojibakeCount >= 2) return true
         if (mojibakeCount == 1 && ethiopicCount == 0 && asciiLetterCount < 4) return true
 
+        // Reject embedded vector coordinate-operator command when there is no Ethiopic or real word
+        if (embeddedOpMatches >= 1 && ethiopicCount == 0 && maxConsecutiveAsciiLetters <= 3) return true
+
         // Reject lines with zero Ethiopic text and no real 2+ letter word (pure coordinates/symbols)
         if (ethiopicCount == 0 && maxConsecutiveAsciiLetters < 2) return true
+
+        // Reject coordinate/color strings like "000000 0.000000 0.000000 rg" (only 2-letter PDF op + mostly digits)
+        if (ethiopicCount == 0 && maxConsecutiveAsciiLetters <= 2 && digitCount >= 4 && digitCount > asciiLetterCount * 2) {
+            return true
+        }
 
         // Reject lines where >35% of non-space chars are bizarre punctuation/symbols
         val nonSpace = stripped.count { !it.isWhitespace() }
@@ -976,13 +1011,24 @@ object AnnualPlanAnalyzer {
     }
 
     /**
-     * Filters any PDF/binary noise lines out of stored or extracted text for safe UI display.
+     * Filters any PDF/binary noise lines (and bullet-joined vector coordinate segments)
+     * out of stored or extracted text for safe UI display.
      */
     fun sanitizeDisplayText(raw: String): String {
         if (raw.isBlank()) return ""
         return raw.lines()
-            .map { it.trim() }
-            .filter { it.isNotBlank() && !isPdfOrBinaryNoiseLine(it) }
+            .mapNotNull { rawLine ->
+                val trimmed = rawLine.trim()
+                if (trimmed.isBlank()) return@mapNotNull null
+                if (trimmed.contains('•')) {
+                    val cleanSegments = trimmed.split('•')
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() && !isPdfOrBinaryNoiseSegment(it) }
+                    if (cleanSegments.isEmpty()) null else cleanSegments.joinToString(" • ")
+                } else {
+                    if (isPdfOrBinaryNoiseSegment(trimmed)) null else trimmed
+                }
+            }
             .joinToString("\n")
     }
 

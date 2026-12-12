@@ -1084,6 +1084,7 @@ private fun ApprovedPortalWorkspace(
                                 onEditMonthlyPlan = viewModel::editMonthlyActionPlan,
                                 onDeleteMonthlyPlan = viewModel::deleteMonthlyActionPlan,
                                 onSaveGlobalSettings = viewModel::saveGlobalSettings,
+                                onUpdateScheduledPlanTasks = viewModel::updateScheduledPlanTasks,
                                 onSeedOfficialTemplates = {
                                     viewModel.seedWorkspaceNow(profile.role == UserRoles.OWNER)
                                 }

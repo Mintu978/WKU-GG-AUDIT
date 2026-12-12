@@ -54,7 +54,8 @@ fun AnnualPlanScheduleDashboardSection(
     departments: List<GibiGubaeDepartment>,
     annualDocuments: List<DepartmentAnnualDocument>,
     onUpdateScheduledPlanTasks: (docId: String, scheduledTasksJson: String) -> Unit,
-    onOpenDepartments: () -> Unit
+    onOpenDepartments: () -> Unit = {},
+    showOpenDepartmentsAction: Boolean = true
 ) {
     val isSiraAsfetsami = profile.role == UserRoles.SIRA_ASFETSAMI
     val isFullOrgViewer = profile.role == UserRoles.OWNER ||
@@ -84,12 +85,14 @@ fun AnnualPlanScheduleDashboardSection(
                 doc.departmentId == dept.id ||
                     (dept.amharicName.isNotBlank() && doc.departmentName.equals(dept.amharicName, ignoreCase = true))
             }
-            val workDesc = AnnualPlanAnalyzer.sanitizeDisplayText(
-                dept.workDescription.ifBlank {
-                    docsForDept.firstOrNull { it.workDescription.isNotBlank() }?.workDescription
-                        ?: dept.budgetIntendedAim
-                }
-            ).trim()
+            val workDesc = (
+                listOf(dept.workDescription) +
+                    docsForDept.map { it.workDescription } +
+                    listOf(dept.budgetIntendedAim)
+                )
+                .map { AnnualPlanAnalyzer.sanitizeDisplayText(it).trim() }
+                .firstOrNull { it.isNotBlank() }
+                .orEmpty()
             val entries = docsForDept.flatMap { doc ->
                 val items = AnnualPlanAnalyzer.resolveDocumentScheduledItems(doc)
                 items.map { item ->
@@ -129,9 +132,10 @@ fun AnnualPlanScheduleDashboardSection(
         }
         orphanDocs.groupBy { it.departmentId.ifBlank { it.departmentName } }.forEach { (key, docs) ->
             val first = docs.first()
-            val workDesc = AnnualPlanAnalyzer.sanitizeDisplayText(
-                docs.firstOrNull { it.workDescription.isNotBlank() }?.workDescription.orEmpty()
-            ).trim()
+            val workDesc = docs
+                .map { AnnualPlanAnalyzer.sanitizeDisplayText(it.workDescription).trim() }
+                .firstOrNull { it.isNotBlank() }
+                .orEmpty()
             val entries = docs.flatMap { doc ->
                 val items = AnnualPlanAnalyzer.resolveDocumentScheduledItems(doc)
                 items.map { item ->
@@ -234,14 +238,20 @@ fun AnnualPlanScheduleDashboardSection(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "በ«10 ክፍላት» ውስጥ «የዓመቱ ተግባርና በጀት ሰነድ» ሲያስገቡ የክፍላት ሥራ መግለጫ እና የጊዜ ሰሌዳ እዚህ ዳሽቦርድ ላይ ይታያል።",
+                            text = if (showOpenDepartmentsAction) {
+                                "በ«10 ክፍላት» ውስጥ «የዓመቱ ተግባርና በጀት ሰነድ» ሲያስገቡ የክፍላት ሥራ መግለጫ እና የጊዜ ሰሌዳ እዚህ ይታያል።"
+                            } else {
+                                "ከታች ካሉት ክፍላት ውስጥ «የዓመቱ ተግባርና በጀት ሰነድ» ሲያስገቡ የክፍላት ሥራ መግለጫ እና የጊዜ ሰሌዳ እዚህ ይታያል።"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    TextButton(onClick = onOpenDepartments) {
-                        Text("ክፍላት")
+                    if (showOpenDepartmentsAction) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        TextButton(onClick = onOpenDepartments) {
+                            Text("ክፍላት")
+                        }
                     }
                 }
             }

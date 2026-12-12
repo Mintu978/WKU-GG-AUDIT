@@ -55,6 +55,7 @@ fun DepartmentsScreen(
     onEditMonthlyPlan: (planId: String, plan: MonthlyActionPlan) -> Unit = { _, _ -> },
     onDeleteMonthlyPlan: (planId: String) -> Unit = {},
     onSaveGlobalSettings: (SystemSettings) -> Unit = {},
+    onUpdateScheduledPlanTasks: (docId: String, scheduledTasksJson: String) -> Unit = { _, _ -> },
     onSeedOfficialTemplates: () -> Unit
 ) {
     val canManage = profile.role == UserRoles.OWNER || profile.role == UserRoles.ADMIN
@@ -170,6 +171,25 @@ fun DepartmentsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("departments_search_input")
+                    )
+                }
+            }
+
+            // Relocated Annual Plan Workflow & Schedule Tracker (visible for Owner, Admin, Maekel, and Sira Asfetsami)
+            if (searchQuery.isBlank() && (
+                    profile.role == UserRoles.OWNER ||
+                        profile.role == UserRoles.ADMIN ||
+                        profile.role == UserRoles.MAEKEL ||
+                        profile.role == UserRoles.SIRA_ASFETSAMI
+                    )
+            ) {
+                item(key = "annual_plan_schedule_tracker") {
+                    AnnualPlanScheduleDashboardSection(
+                        profile = profile,
+                        departments = departments,
+                        annualDocuments = annualDocuments,
+                        onUpdateScheduledPlanTasks = onUpdateScheduledPlanTasks,
+                        showOpenDepartmentsAction = false
                     )
                 }
             }
@@ -660,10 +680,14 @@ private fun DepartmentDetailWorkspace(
                             }
                         }
                     }
-                    val resolvedWorkDescription = dept.workDescription.ifBlank {
-                        deptAnnualDocs.firstOrNull { it.workDescription.isNotBlank() }?.workDescription
-                            ?: dept.budgetIntendedAim
-                    }.trim()
+                    val resolvedWorkDescription = (
+                        listOf(dept.workDescription) +
+                            deptAnnualDocs.map { it.workDescription } +
+                            listOf(dept.budgetIntendedAim)
+                        )
+                        .map { com.example.utils.AnnualPlanAnalyzer.sanitizeDisplayText(it).trim() }
+                        .firstOrNull { it.isNotBlank() }
+                        .orEmpty()
                     val resolvedScheduled = deptAnnualDocs.flatMap { doc ->
                         com.example.utils.AnnualPlanAnalyzer.resolveDocumentScheduledItems(doc)
                     }

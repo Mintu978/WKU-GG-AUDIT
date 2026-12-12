@@ -269,8 +269,22 @@ fun FinanceSubdivisionTab(
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text("${entry.departmentName} • ${entry.entryDate}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(entry.description, style = MaterialTheme.typography.bodySmall)
-                                if (entry.minutesRef.isNotBlank()) {
-                                    Text("ቃለ ጉባኤ / ደረሰኝ ቁ.: ${entry.minutesRef}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                val receiptLabel = remember(entry.minutesRef) {
+                                    FinanceLedgerBankCodec.extractReceiptLabel(entry)
+                                }
+                                val bankNameLabel = remember(entry.minutesRef) {
+                                    FinanceLedgerBankCodec.extractBankName(entry)
+                                }
+                                if (receiptLabel.isNotBlank() || bankNameLabel.isNotBlank()) {
+                                    val metaParts = buildList {
+                                        if (receiptLabel.isNotBlank()) add("ቃለ ጉባኤ / ደረሰኝ ቁ.: $receiptLabel")
+                                        if (bankNameLabel.isNotBlank()) add("ባንክ: $bankNameLabel")
+                                    }
+                                    Text(
+                                        text = metaParts.joinToString(" • "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
 
                                 val receiptPhotos = remember(entry.receiptPhotoBase64) {
@@ -887,13 +901,12 @@ fun FinanceSubdivisionTab(
         var amount by remember { mutableStateOf("") }
         var date by remember { mutableStateOf(com.example.utils.EthiopianCalendarUtils.todayFormatted()) }
         var minutesRef by remember { mutableStateOf("") }
-        var bankAmountText by remember { mutableStateOf("") }
+        var bankNameText by remember { mutableStateOf("") }
         var unplanned by remember { mutableStateOf(false) }
         var photo by remember { mutableStateOf("") }
         var selectedDeptIdx by remember { mutableIntStateOf(0) }
         val selectedDept = departments.getOrNull(selectedDeptIdx)
         val parsedAmount = amount.replace(",", "").trim().toDoubleOrNull() ?: 0.0
-        val parsedBankAmount = bankAmountText.replace(",", "").trim().toDoubleOrNull()
 
         AlertDialog(
             onDismissRequest = { showAddLedgerDialog = false },
@@ -968,14 +981,14 @@ fun FinanceSubdivisionTab(
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
-                        value = bankAmountText,
-                        onValueChange = { bankAmountText = filterDecimalInput(it) },
-                        label = { Text("ባንክ የገባ / የባንክ መጠን (ብር - አማራጭ)") },
-                        placeholder = { Text("0.00") },
+                        value = bankNameText,
+                        onValueChange = { bankNameText = it },
+                        label = { Text("የባንክ ስም (አማራጭ)") },
+                        placeholder = { Text("ለምሳሌ፡ የኢትዮጵያ ንግድ ባንክ / CBE") },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("ledger_bank_amount_input")
+                            .testTag("ledger_bank_name_input")
                     )
                     if (entryType == "expense") {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1012,7 +1025,7 @@ fun FinanceSubdivisionTab(
                                 description = desc.trim(),
                                 amount = parsedAmount,
                                 entryDate = date.trim().ifBlank { com.example.utils.EthiopianCalendarUtils.todayFormatted() },
-                                minutesRef = FinanceLedgerBankCodec.encodeMinutesRef(minutesRef, parsedBankAmount),
+                                minutesRef = FinanceLedgerBankCodec.encodeMinutesRef(minutesRef, bankNameText),
                                 unplannedFlag = entryType == "expense" && unplanned,
                                 settledFlag = entryType == "income",
                                 receiptPhotoBase64 = photo

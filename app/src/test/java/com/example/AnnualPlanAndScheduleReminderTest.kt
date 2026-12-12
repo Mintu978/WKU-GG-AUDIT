@@ -199,6 +199,18 @@ class AnnualPlanAndScheduleReminderTest {
         assertFalse("Must strip PDF Type3 d1", cleaned.contains("d1"))
         assertFalse("Must strip mojibake", cleaned.contains("FlateDecode"))
         assertTrue("Must preserve real Amharic plan text", cleaned.contains("የበጎ አድራጎት ገቢ ማሰባሰብ"))
+
+        val exactBulletJoinedNoise =
+            "239990 661.119995 l • 280029 661.119995 l • 000000 0.000000 0.000000 rg • 239990 658.080017 m • 000000 658.080017 l"
+        assertEquals("", AnnualPlanAnalyzer.sanitizeDisplayText(exactBulletJoinedNoise))
+        assertTrue(AnnualPlanAnalyzer.isPdfOrBinaryNoiseLine(exactBulletJoinedNoise))
+
+        val mixedBulletJoined =
+            "የበጎ አድራጎት ገቢ ማሰባሰብ • 239990 661.119995 l • 000000 0.000000 0.000000 rg • ለነዳያን ድጋፍ ማድረግ"
+        assertEquals(
+            "የበጎ አድራጎት ገቢ ማሰባሰብ • ለነዳያን ድጋፍ ማድረግ",
+            AnnualPlanAnalyzer.sanitizeDisplayText(mixedBulletJoined)
+        )
     }
 
     @Test
@@ -259,29 +271,30 @@ class AnnualPlanAndScheduleReminderTest {
                 description = "ሳምንታዊ የዳቦ ሽያጭ",
                 amount = 5000.0,
                 entryDate = "2019-06-10",
-                minutesRef = com.example.ui.components.FinanceLedgerBankCodec.encodeMinutesRef("ደረሰኝ-01", 4500.0)
+                minutesRef = com.example.ui.components.FinanceLedgerBankCodec.encodeMinutesRef("ደረሰኝ-01", "የኢትዮጵያ ንግድ ባንክ (CBE)")
             )
         )
 
         val rows = com.example.ui.components.buildFinanceLedgerReportRows(entries, openingTekemach = 1000.0)
         assertEquals(2, rows.size)
 
-        // Row 1 (2019-06-10): opening 1000 + gebi 5000 = keri 6000, bank 4500
+        // Row 1 (2019-06-10): opening 1000 + gebi 5000 = keri 6000, bank = CBE
         assertEquals("2019-06-10", rows[0].date)
         assertEquals(5000.0, rows[0].gebi, 0.01)
         assertEquals(0.0, rows[0].wechi, 0.01)
         assertEquals(1000.0, rows[0].tekemach, 0.01)
         assertEquals(6000.0, rows[0].keri, 0.01)
-        assertEquals(4500.0, rows[0].bank, 0.01)
+        assertEquals("የኢትዮጵያ ንግድ ባንክ (CBE)", rows[0].bank)
         assertEquals("ደረሰኝ-01", rows[0].deresegn)
         assertTrue(rows[0].mkneyat.contains("ሳምንታዊ የዳቦ ሽያጭ"))
 
-        // Row 2 (2019-06-12): tekemach 6000 - wechi 1200 = keri 4800
+        // Row 2 (2019-06-12): tekemach 6000 - wechi 1200 = keri 4800, bank = —
         assertEquals("2019-06-12", rows[1].date)
         assertEquals(0.0, rows[1].gebi, 0.01)
         assertEquals(1200.0, rows[1].wechi, 0.01)
         assertEquals(6000.0, rows[1].tekemach, 0.01)
         assertEquals(4800.0, rows[1].keri, 0.01)
+        assertEquals("—", rows[1].bank)
         assertEquals("ደረሰኝ-02", rows[1].deresegn)
     }
 }
