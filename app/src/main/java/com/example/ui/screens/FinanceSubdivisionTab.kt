@@ -38,6 +38,7 @@ import kotlinx.coroutines.withContext
 
 private enum class FinanceSubTab(val label: String) {
     LEDGER("ገቢ/ወጪ"),
+    LEDGER_REPORT("ገቢ/ወጪ ሪፖርት"),
     BUDGET("በጀት"),
     REPORT("ሪፖርት"),
     FIXED_ASSETS("ቋሚ ንብረት"),
@@ -93,6 +94,7 @@ fun FinanceSubdivisionTab(
             UserRoles.SIRA_ASFETSAMI -> listOf(FinanceSubTab.BUDGET, FinanceSubTab.FIXED_ASSETS, FinanceSubTab.DEV_ASSETS)
             else -> listOf(
                 FinanceSubTab.LEDGER,
+                FinanceSubTab.LEDGER_REPORT,
                 FinanceSubTab.BUDGET,
                 FinanceSubTab.REPORT,
                 FinanceSubTab.FIXED_ASSETS,
@@ -199,6 +201,20 @@ fun FinanceSubdivisionTab(
                     onAttachBudgetRequestPhoto = onAttachBudgetRequestPhoto
                 )
             }
+        } else if (selectedTab == FinanceSubTab.LEDGER_REPORT) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                FinanceLedgerReportTableTab(
+                    settings = settings,
+                    ledger = ledger,
+                    canManage = canManage,
+                    onAddLedgerClick = { showAddLedgerDialog = true },
+                    onPreviewReceiptPhoto = { previewLedgerPhotoBase64 = it }
+                )
+            }
         } else {
         LazyColumn(
             contentPadding = PaddingValues(16.dp),
@@ -208,7 +224,7 @@ fun FinanceSubdivisionTab(
                 .fillMaxWidth()
         ) {
             when (selectedTab) {
-                FinanceSubTab.BUDGET -> Unit
+                FinanceSubTab.BUDGET, FinanceSubTab.LEDGER_REPORT -> Unit
                 FinanceSubTab.LEDGER -> {
                     item {
                         SectionHeader(
@@ -871,11 +887,13 @@ fun FinanceSubdivisionTab(
         var amount by remember { mutableStateOf("") }
         var date by remember { mutableStateOf(com.example.utils.EthiopianCalendarUtils.todayFormatted()) }
         var minutesRef by remember { mutableStateOf("") }
+        var bankAmountText by remember { mutableStateOf("") }
         var unplanned by remember { mutableStateOf(false) }
         var photo by remember { mutableStateOf("") }
         var selectedDeptIdx by remember { mutableIntStateOf(0) }
         val selectedDept = departments.getOrNull(selectedDeptIdx)
         val parsedAmount = amount.replace(",", "").trim().toDoubleOrNull() ?: 0.0
+        val parsedBankAmount = bankAmountText.replace(",", "").trim().toDoubleOrNull()
 
         AlertDialog(
             onDismissRequest = { showAddLedgerDialog = false },
@@ -949,6 +967,16 @@ fun FinanceSubdivisionTab(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(
+                        value = bankAmountText,
+                        onValueChange = { bankAmountText = filterDecimalInput(it) },
+                        label = { Text("ባንክ የገባ / የባንክ መጠን (ብር - አማራጭ)") },
+                        placeholder = { Text("0.00") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ledger_bank_amount_input")
+                    )
                     if (entryType == "expense") {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = unplanned, onCheckedChange = { unplanned = it })
@@ -984,7 +1012,7 @@ fun FinanceSubdivisionTab(
                                 description = desc.trim(),
                                 amount = parsedAmount,
                                 entryDate = date.trim().ifBlank { com.example.utils.EthiopianCalendarUtils.todayFormatted() },
-                                minutesRef = minutesRef.trim(),
+                                minutesRef = FinanceLedgerBankCodec.encodeMinutesRef(minutesRef, parsedBankAmount),
                                 unplannedFlag = entryType == "expense" && unplanned,
                                 settledFlag = entryType == "income",
                                 receiptPhotoBase64 = photo

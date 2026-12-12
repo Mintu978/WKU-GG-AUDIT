@@ -115,6 +115,7 @@ class BreadMerchantDubeState(
 ) {
     var activeSheetId by mutableStateOf("")
     var sheetTitle by mutableStateOf("")
+    var weekNumber by mutableStateOf("")
     var dateOne by mutableStateOf(defaultDayOne)
     var dateTwo by mutableStateOf(defaultDayTwo)
     var sheetNotes by mutableStateOf("")
@@ -141,6 +142,7 @@ class BreadMerchantDubeState(
     fun loadSavedSheet(sheet: BreadMerchantSheet, scrollToEditor: Boolean = false) {
         activeSheetId = sheet.id
         sheetTitle = sheet.sheetTitle
+        weekNumber = extractWeekNumberFromSheetTitle(sheet.sheetTitle)
         dateOne = sheet.dateOne.ifBlank { defaultDayOne }
         dateTwo = sheet.dateTwo.ifBlank { defaultDayTwo }
         sheetNotes = sheet.notes
@@ -160,6 +162,24 @@ class BreadMerchantDubeState(
             ).show()
             scope.launch { listState.animateScrollToItem(0) }
         }
+    }
+}
+
+private val MERCHANT_SHEET_WEEK_REGEX = Regex("(?:([1-9][0-9]?)\\s*ኛ|ሳምንት\\s*[:#]?\\s*([1-9][0-9]?))")
+
+private fun extractWeekNumberFromSheetTitle(title: String): String {
+    val match = MERCHANT_SHEET_WEEK_REGEX.find(title) ?: return ""
+    val num = (match.groupValues[1].ifBlank { match.groupValues[2] }).toLongOrNull() ?: return ""
+    return if (num in 1L..20L) num.toString() else ""
+}
+
+private fun buildWeekTaggedMerchantTitle(rawTitle: String, weekNumber: String, dateOne: String, dateTwo: String): String {
+    val base = rawTitle.trim().ifBlank { "${dateOne.trim()} – ${dateTwo.trim()}" }
+    val wk = weekNumber.trim().toLongOrNull()?.takeIf { it in 1L..20L } ?: return base
+    return if (MERCHANT_SHEET_WEEK_REGEX.containsMatchIn(base)) {
+        base
+    } else {
+        "${wk}ኛ ሳምንት • $base"
     }
 }
 
@@ -222,7 +242,8 @@ fun LazyListScope.breadMerchantDubeItems(
     onSettleMerchantDube: (logId: String, collected: Double) -> Unit,
     onSaveMerchantSheet: (BreadMerchantSheet, (String) -> Unit) -> Unit,
     syncDateButtonLabel: String? = null,
-    onSyncWithDailyDate: (() -> String)? = null
+    onSyncWithDailyDate: (() -> String)? = null,
+    onSyncWithDailyWeek: (() -> String)? = null
 ) {
     val context = state.context
     val visibleMerchantSheets = merchantSheets.filterNot { it.sheetTitle.startsWith(WEEKLY_META_SHEET_PREFIX) }
@@ -281,7 +302,7 @@ fun LazyListScope.breadMerchantDubeItems(
     val hasUnsavedSheetChanges = if (activeCloudSheet == null) {
         true
     } else {
-        val effectiveTitle = state.sheetTitle.trim().ifBlank { "${dateOne.trim()} – ${dateTwo.trim()}" }
+        val effectiveTitle = buildWeekTaggedMerchantTitle(state.sheetTitle, state.weekNumber, dateOne, dateTwo)
         activeCloudSheet.sheetTitle != effectiveTitle ||
             activeCloudSheet.dateOne != dateOne.trim() ||
             activeCloudSheet.dateTwo != dateTwo.trim() ||
@@ -350,6 +371,10 @@ fun LazyListScope.breadMerchantDubeItems(
                         if (dailyDate.isNotBlank()) {
                             state.dateOne = dailyDate
                         }
+                        val dailyWeek = onSyncWithDailyWeek?.invoke()?.trim().orEmpty()
+                        if (dailyWeek.isNotBlank()) {
+                            state.weekNumber = dailyWeek
+                        }
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -377,6 +402,18 @@ fun LazyListScope.breadMerchantDubeItems(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                OutlinedTextField(
+                    value = state.weekNumber,
+                    onValueChange = { state.weekNumber = it.filter(Char::isDigit).take(2) },
+                    enabled = canFillAndEdit,
+                    label = { Text("ሳምንት", fontSize = 11.sp) },
+                    placeholder = { Text("ለምሳሌ 1", fontSize = 11.sp) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(0.75f)
+                        .testTag("form1_week_input")
+                )
                 OutlinedTextField(
                     value = dateOne,
                     onValueChange = { state.dateOne = it },
@@ -409,7 +446,12 @@ fun LazyListScope.breadMerchantDubeItems(
                 if (canFillAndEdit) {
                     Button(
                         onClick = {
-                            val effectiveTitle = state.sheetTitle.trim().ifBlank { "${dateOne.trim()} – ${dateTwo.trim()}" }
+                            val effectiveTitle = buildWeekTaggedMerchantTitle(
+                                rawTitle = state.sheetTitle,
+                                weekNumber = state.weekNumber,
+                                dateOne = dateOne,
+                                dateTwo = dateTwo
+                            )
                             val payload = BreadMerchantSheet(
                                 id = state.activeSheetId,
                                 sheetTitle = effectiveTitle,
@@ -1243,9 +1285,17 @@ fun BreadMerchantDubeDialogs(
             ?.let { formatPriceNumber(it) }
             ?: state.dialogPresetPriceBirr.ifBlank { "10" }
 
+        val initialWeekFromLog = currentEditing?.dailyReportId
+            ?.takeIf { it.startsWith("week_") }
+            ?.removePrefix("week_")
+            ?: currentEditing?.dailyReportId
+                ?.let { id -> dailyReports.firstOrNull { it.id == id }?.weekNumber?.toString() }
+            ?: state.weekNumber
+
         var merchant by remember(currentEditing, state.dialogPresetMerchant) { mutableStateOf(currentEditing?.merchantName ?: state.dialogPresetMerchant) }
         var priceBirrText by remember(currentEditing, state.dialogPresetPriceBirr) { mutableStateOf(initialPrice) }
         var date by remember(currentEditing, state.dialogPresetDate) { mutableStateOf(currentEditing?.reportDate ?: state.dialogPresetDate.ifBlank { dateOne }) }
+        var dialogWeek by remember(currentEditing, state.weekNumber) { mutableStateOf(initialWeekFromLog) }
         var count by remember(currentEditing) { mutableStateOf(currentEditing?.breadCount?.takeIf { it > 0L }?.toString() ?: "") }
         var birr by remember(currentEditing) { mutableStateOf(currentEditing?.breadBirr?.takeIf { it > 0.0 }?.let { formatPriceNumber(it) } ?: "") }
         var birrManuallyEdited by remember(currentEditing) { mutableStateOf(currentEditing != null && currentEditing.breadBirr > 0.0) }
@@ -1337,8 +1387,19 @@ fun BreadMerchantDubeDialogs(
                             label = { Text("የዕለቱ ቀን *") },
                             singleLine = true,
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(1.1f)
                                 .testTag("merchant_dialog_date_input")
+                        )
+                        OutlinedTextField(
+                            value = dialogWeek,
+                            onValueChange = { dialogWeek = it.filter(Char::isDigit).take(2) },
+                            label = { Text("ሳምንት") },
+                            placeholder = { Text("1") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(0.65f)
+                                .testTag("merchant_dialog_week_input")
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1453,11 +1514,20 @@ fun BreadMerchantDubeDialogs(
                         val birrVal = birr.toDoubleOrNull() ?: (qtyVal.toDouble() * unitPrice)
                         val unpaidVal = if (creditConfirmedPaid) 0.0 else (unpaidToday.toDoubleOrNull() ?: 0.0)
                         val isSettled = creditConfirmedPaid || unpaidVal <= 0.0
+                        val explicitWeek = dialogWeek.toLongOrNull()?.takeIf { it in 1L..20L }
+                        val matchedDaily = dailyReports.firstOrNull { dr ->
+                            dr.reportDate.trim() == date.trim() &&
+                                (explicitWeek == null || dr.weekNumber == explicitWeek)
+                        } ?: dailyReports.firstOrNull { it.reportDate.trim() == date.trim() }
+                        val resolvedDailyReportId = when {
+                            matchedDaily != null -> matchedDaily.id
+                            explicitWeek != null -> "week_$explicitWeek"
+                            !currentEditing?.dailyReportId.isNullOrBlank() -> currentEditing!!.dailyReportId
+                            else -> "standalone"
+                        }
                         val payload = BreadMerchantLog(
                             id = currentEditing?.id.orEmpty(),
-                            dailyReportId = currentEditing?.dailyReportId?.ifBlank { null }
-                                ?: dailyReports.firstOrNull { it.reportDate.trim() == date.trim() }?.id
-                                ?: "standalone",
+                            dailyReportId = resolvedDailyReportId,
                             reportDate = date.trim(),
                             merchantName = merchant.trim(),
                             grade = formatMerchantPriceStorage(unitPrice),

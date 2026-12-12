@@ -48,25 +48,51 @@ import com.example.utils.MediaAndExportUtils
 private data class WeeklyMergedDayRow(
     val weekNumber: Long,
     val reportDate: String,
-    val dailyReport: BreadDailyReport?
+    val dailyReport: BreadDailyReport?,
+    val matchedMerchantLogs: List<BreadMerchantLog> = emptyList(),
+    val effectiveIssued: Long = 0L,
+    val effectiveNeedy: Long = 0L,
+    val effectiveSoldCount: Long = 0L,
+    val effectiveSoldBirr: Double = 0.0,
+    val effectiveBankBirr: Double = 0.0,
+    val merchantSoldCount: Long = 0L,
+    val merchantSoldBirr: Double = 0.0,
+    val merchantUnpaidDube: Double = 0.0
 )
 
-private val WEEK_NUMBER_REGEX = Regex("([1-9][0-9]?)\\s*ኛ")
+private val WEEK_NUMBER_REGEX = Regex("(?:([1-9][0-9]?)\\s*ኛ|ሳምንት\\s*[:#]?\\s*([1-9][0-9]?))")
 
-private fun inferWeekForMerchantOnlyDate(
-    dateKey: String,
-    dateIndexInSorted: Int,
-    merchantSheets: List<BreadMerchantSheet>
+private fun resolveWeekForMerchantLog(
+    log: BreadMerchantLog,
+    dailyById: Map<String, BreadDailyReport>,
+    dailyByDate: Map<String, List<BreadDailyReport>>,
+    merchantSheets: List<BreadMerchantSheet>,
+    fallbackDateIndex: Int
 ): Long {
+    // 1. Direct link to a daily report ID
+    dailyById[log.dailyReportId]?.let { linked ->
+        return linked.weekNumber.coerceIn(1L, 20L)
+    }
+    // 2. Explicit week tag encoded on merchant log ("week_2")
+    if (log.dailyReportId.startsWith("week_")) {
+        log.dailyReportId.removePrefix("week_").toLongOrNull()?.takeIf { it in 1L..20L }?.let { return it }
+    }
+    val dateKey = log.reportDate.trim()
+    // 3. Matching daily report by date
+    dailyByDate[dateKey]?.firstOrNull()?.let { matchedDaily ->
+        return matchedDaily.weekNumber.coerceIn(1L, 20L)
+    }
+    // 4. Matching saved merchant sheet containing this date with week in title
     val matchingSheet = merchantSheets.firstOrNull {
         !it.sheetTitle.startsWith(WEEKLY_META_SHEET_PREFIX) &&
             (it.dateOne.trim() == dateKey || it.dateTwo.trim() == dateKey)
     }
     if (matchingSheet != null) {
-        val fromTitle = WEEK_NUMBER_REGEX.find(matchingSheet.sheetTitle)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        val m = WEEK_NUMBER_REGEX.find(matchingSheet.sheetTitle)
+        val fromTitle = m?.let { (it.groupValues[1].ifBlank { it.groupValues[2] }).toLongOrNull() }
         if (fromTitle != null && fromTitle in 1L..20L) return fromTitle
     }
-    return ((dateIndexInSorted / 5) + 1L).coerceIn(1L, 20L)
+    return ((fallbackDateIndex / 5) + 1L).coerceIn(1L, 20L)
 }
 
 /**
@@ -114,40 +140,74 @@ fun BreadWeeklySummaryFormTab(
     }
 
     val mergedRows = remember(filteredDailyReports, filteredMerchantLogs, merchantSheets) {
-        val rows = mutableListOf<WeeklyMergedDayRow>()
-        val consumedDates = mutableSetOf<String>()
+        val dailyById = filteredDailyReports.associateBy { it.id }
+        val dailyByDate = filteredDailyReports
+            .filter { it.reportDate.trim().isNotBlank() }
+            .groupBy { it.reportDate.trim() }
 
-        filteredDailyReports.sortedWith(compareBy({ it.weekNumber }, { it.reportDate })).forEach { report ->
-            val dateKey = report.reportDate.trim()
-            if (dateKey.isNotBlank()) consumedDates.add(dateKey)
-            rows.add(
-                WeeklyMergedDayRow(
-                    weekNumber = report.weekNumber.coerceIn(1L, 20L),
-                    reportDate = report.reportDate,
-                    dailyReport = report
-                )
-            )
-        }
+        val dailyGroups = filteredDailyReports
+            .groupBy { it.weekNumber.coerceIn(1L, 20L) to it.reportDate.trim() }
 
-        // Include dates recorded only in merchant logs so every active day is still tracked under its week
-        val orphanMerchantDates = filteredMerchantLogs
+        val sortedMerchantDates = filteredMerchantLogs
             .map { it.reportDate.trim() }
-            .filter { it.isNotBlank() && it !in consumedDates }
+            .filter { it.isNotBlank() }
             .distinct()
             .sorted()
+        val merchantDateIndexMap = sortedMerchantDates.withIndex().associate { it.value to it.index }
 
-        orphanMerchantDates.forEachIndexed { idx, dateKey ->
-            val weekNum = inferWeekForMerchantOnlyDate(dateKey, idx, merchantSheets)
-            rows.add(
-                WeeklyMergedDayRow(
-                    weekNumber = weekNum,
-                    reportDate = dateKey,
-                    dailyReport = null
+        val merchantGroups = filteredMerchantLogs
+            .filter { it.reportDate.trim().isNotBlank() }
+            .groupBy { log ->
+                val dateKey = log.reportDate.trim()
+                val wk = resolveWeekForMerchantLog(
+                    log = log,
+                    dailyById = dailyById,
+                    dailyByDate = dailyByDate,
+                    merchantSheets = merchantSheets,
+                    fallbackDateIndex = merchantDateIndexMap[dateKey] ?: 0
                 )
-            )
-        }
+                wk to dateKey
+            }
 
-        rows.sortedWith(compareBy({ it.weekNumber }, { it.reportDate }))
+        val allKeys = (dailyGroups.keys + merchantGroups.keys).distinct()
+        allKeys.map { key ->
+            val (weekNum, dateKey) = key
+            val dailyList = dailyGroups[key].orEmpty()
+            val primaryDaily = dailyList.firstOrNull()
+            val matchedLogs = merchantGroups[key].orEmpty()
+
+            val dailyIssued = dailyList.sumOf { it.totalIssued.coerceAtLeast(0L) }
+            val dailyNeedy = dailyList.sumOf { it.givenToNeedy.coerceAtLeast(0L) }
+            val dailySold = dailyList.sumOf { it.soldCount.coerceAtLeast(0L) }
+            val dailyBirr = dailyList.sumOf { it.totalRevenueBirr.coerceAtLeast(0.0) }
+            val dailyBank = dailyList.sumOf { it.bankDepositedBirr.coerceAtLeast(0.0) }
+
+            val merchantQty = matchedLogs.sumOf { it.breadCount.coerceAtLeast(0L) }
+            val merchantBirr = matchedLogs.sumOf { it.breadBirr.coerceAtLeast(0.0) }
+            val merchantUnpaid = matchedLogs
+                .filter { !it.settled && it.unpaidCreditToday > 0.0 }
+                .sumOf { it.unpaidCreditToday }
+
+            val effSoldCount = maxOf(dailySold, merchantQty)
+            val effSoldBirr = maxOf(dailyBirr, merchantBirr)
+            val effNeedy = dailyNeedy
+            val effIssued = if (dailyIssued > 0L) dailyIssued else (effSoldCount + effNeedy)
+
+            WeeklyMergedDayRow(
+                weekNumber = weekNum,
+                reportDate = dateKey,
+                dailyReport = primaryDaily,
+                matchedMerchantLogs = matchedLogs,
+                effectiveIssued = effIssued,
+                effectiveNeedy = effNeedy,
+                effectiveSoldCount = effSoldCount,
+                effectiveSoldBirr = effSoldBirr,
+                effectiveBankBirr = dailyBank,
+                merchantSoldCount = merchantQty,
+                merchantSoldBirr = merchantBirr,
+                merchantUnpaidDube = merchantUnpaid
+            )
+        }.sortedWith(compareBy({ it.weekNumber }, { it.reportDate }))
     }
 
     val byWeek = remember(mergedRows) {
@@ -170,10 +230,12 @@ fun BreadWeeklySummaryFormTab(
     val maxWeek = maxOf(4L, dataMaxWeek, addedMaxWeek).coerceAtMost(20L)
     val weeksToDisplay = (1L..maxWeek).toList()
 
-    val autoTotalIssued = filteredDailyReports.sumOf { it.totalIssued }
-    val autoTotalSold = filteredDailyReports.sumOf { it.soldCount }
-    val autoTotalNeedy = filteredDailyReports.sumOf { it.givenToNeedy }
-    val totalBank = filteredDailyReports.sumOf { it.bankDepositedBirr }
+    val autoTotalIssued = mergedRows.sumOf { it.effectiveIssued }
+    val autoTotalSold = mergedRows.sumOf { it.effectiveSoldCount }
+    val autoTotalNeedy = mergedRows.sumOf { it.effectiveNeedy }
+    val autoMerchantTotalQty = mergedRows.sumOf { it.merchantSoldCount }
+    val autoMerchantTotalBirr = mergedRows.sumOf { it.merchantSoldBirr }
+    val totalBank = mergedRows.sumOf { it.effectiveBankBirr }
     val totalUnpaidDube = filteredMerchantLogs.filter { !it.settled && it.unpaidCreditToday > 0.0 }.sumOf { it.unpaidCreditToday }
 
     val savedNeedyFromNotes = remember(metaSheet?.notes) {
@@ -181,17 +243,18 @@ fun BreadWeeklySummaryFormTab(
     }
 
     // Editable overrides for auto-summed top 3 summary rows
-    var issuedSummaryOverride by remember(filteredDailyReports.size, autoTotalIssued, selectedMonth, metaSheet?.id, metaSheet?.d2RemainingBirr) {
+    var issuedSummaryOverride by remember(mergedRows.size, autoTotalIssued, selectedMonth, metaSheet?.id, metaSheet?.d2RemainingBirr) {
         mutableStateOf(metaSheet?.d2RemainingBirr?.takeIf { it.isNotBlank() })
     }
-    var soldSummaryOverride by remember(filteredDailyReports.size, autoTotalSold, selectedMonth, metaSheet?.id, metaSheet?.d2NetIncomeBirr) {
+    var soldSummaryOverride by remember(mergedRows.size, autoTotalSold, selectedMonth, metaSheet?.id, metaSheet?.d2NetIncomeBirr) {
         mutableStateOf(metaSheet?.d2NetIncomeBirr?.takeIf { it.isNotBlank() })
     }
-    var needySummaryOverride by remember(filteredDailyReports.size, autoTotalNeedy, selectedMonth, metaSheet?.id, savedNeedyFromNotes) {
+    var needySummaryOverride by remember(mergedRows.size, autoTotalNeedy, selectedMonth, metaSheet?.id, savedNeedyFromNotes) {
         mutableStateOf(savedNeedyFromNotes)
     }
 
     // 6 Manual fields requested for የወሩ ጠቅላላ ድምር ትንታኔ ማስቀመጫ ሰንጠረዥ
+    // Merchant Qty & Birr auto-default from cross-checked merchant logs unless manually overridden
     var studentQtyText by remember(selectedMonth, metaSheet?.id, metaSheet?.d1SoldBread) {
         mutableStateOf(metaSheet?.d1SoldBread.orEmpty())
     }
@@ -204,12 +267,15 @@ fun BreadWeeklySummaryFormTab(
     var individualBirrText by remember(selectedMonth, metaSheet?.id, metaSheet?.d2SoldBirr) {
         mutableStateOf(metaSheet?.d2SoldBirr.orEmpty())
     }
-    var merchantQtyManualText by remember(selectedMonth, metaSheet?.id, metaSheet?.d1RemainingBirr) {
-        mutableStateOf(metaSheet?.d1RemainingBirr.orEmpty())
+    var merchantQtyOverride by remember(selectedMonth, metaSheet?.id, metaSheet?.d1RemainingBirr) {
+        mutableStateOf(metaSheet?.d1RemainingBirr?.takeIf { it.isNotBlank() })
     }
-    var merchantBirrManualText by remember(selectedMonth, metaSheet?.id, metaSheet?.d1NetIncomeBirr) {
-        mutableStateOf(metaSheet?.d1NetIncomeBirr.orEmpty())
+    var merchantBirrOverride by remember(selectedMonth, metaSheet?.id, metaSheet?.d1NetIncomeBirr) {
+        mutableStateOf(metaSheet?.d1NetIncomeBirr?.takeIf { it.isNotBlank() })
     }
+
+    val merchantQtyDisplayText = merchantQtyOverride ?: if (autoMerchantTotalQty > 0L) autoMerchantTotalQty.toString() else ""
+    val merchantBirrDisplayText = merchantBirrOverride ?: if (autoMerchantTotalBirr > 0.0) formatPriceNumber(autoMerchantTotalBirr) else ""
 
     fun persistMonthlyMeta(targetMaxWeek: Long = maxWeek, showToast: Boolean = false) {
         val sheetPayload = BreadMerchantSheet(
@@ -221,8 +287,8 @@ fun BreadWeeklySummaryFormTab(
             d1SoldBirr = studentBirrText.trim().take(40),
             d2SoldBread = individualQtyText.trim().take(40),
             d2SoldBirr = individualBirrText.trim().take(40),
-            d1RemainingBirr = merchantQtyManualText.trim().take(40),
-            d1NetIncomeBirr = merchantBirrManualText.trim().take(40),
+            d1RemainingBirr = merchantQtyOverride.orEmpty().trim().take(40),
+            d1NetIncomeBirr = merchantBirrOverride.orEmpty().trim().take(40),
             d2RemainingBirr = issuedSummaryOverride.orEmpty().trim().take(40),
             d2NetIncomeBirr = soldSummaryOverride.orEmpty().trim().take(40),
             notes = needySummaryOverride.orEmpty().trim().let { if (it.isNotEmpty()) "needy=$it" else "" },
@@ -243,8 +309,8 @@ fun BreadWeeklySummaryFormTab(
     val studentBirrVal = studentBirrText.toDoubleOrNull() ?: 0.0
     val individualQtyVal = individualQtyText.toLongOrNull() ?: 0L
     val individualBirrVal = individualBirrText.toDoubleOrNull() ?: 0.0
-    val merchantQtyVal = merchantQtyManualText.toLongOrNull() ?: 0L
-    val merchantBirrVal = merchantBirrManualText.toDoubleOrNull() ?: 0.0
+    val merchantQtyVal = merchantQtyDisplayText.toLongOrNull() ?: 0L
+    val merchantBirrVal = merchantBirrDisplayText.toDoubleOrNull() ?: 0.0
 
     var showWeeklyEntryDialog by remember { mutableStateOf(false) }
     var editingRow by remember { mutableStateOf<WeeklyMergedDayRow?>(null) }
@@ -279,7 +345,7 @@ fun BreadWeeklySummaryFormTab(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "ከዕለታዊ ቅጽ (${filteredDailyReports.size} ቀናት) የተጠቃለለ — ማንኛውንም ረድፍ ነክተው ማስተካከልና ሳምንት መጨመር ይችላሉ",
+                            text = "ከዕለታዊ ዳቦ ቅጽ (${filteredDailyReports.size} ቀናት) እና ከነጋዴ ዱቤ (${filteredMerchantLogs.size} መዛግብት) በቀን እና በሳምንት ተገናዝቦ የተጠቃለለ",
                             style = MaterialTheme.typography.labelSmall,
                             color = AuditSapphire
                         )
@@ -425,15 +491,15 @@ fun BreadWeeklySummaryFormTab(
                                         }
                                     ) {
                                         PaperTableDataCell(row?.reportDate ?: "", colDate, height = rowHeight, bold = row != null)
-                                        PaperTableDataCell(entry?.let { formatTableCount(it.totalIssued) } ?: "", colIssued, height = rowHeight)
-                                        PaperTableDataCell(entry?.let { formatTableCount(it.givenToNeedy) } ?: "", colNeedy, height = rowHeight)
-                                        PaperTableDataCell(entry?.let { formatTableCount(it.soldCount) } ?: "", colSold, height = rowHeight)
+                                        PaperTableDataCell(row?.let { formatTableCount(it.effectiveIssued) } ?: "", colIssued, height = rowHeight)
+                                        PaperTableDataCell(row?.let { formatTableCount(it.effectiveNeedy) } ?: "", colNeedy, height = rowHeight)
+                                        PaperTableDataCell(row?.let { formatTableCount(it.effectiveSoldCount) } ?: "", colSold, height = rowHeight)
                                         PaperTableDataCell(
-                                            text = entry?.let { formatTableNumber(it.totalRevenueBirr) } ?: "",
+                                            text = row?.let { formatTableNumber(it.effectiveSoldBirr) } ?: "",
                                             width = colBirr,
                                             height = rowHeight,
-                                            bold = entry != null,
-                                            textColor = if (entry != null) ComplianceEmerald else MaterialTheme.colorScheme.onSurface
+                                            bold = row != null && row.effectiveSoldBirr > 0.0,
+                                            textColor = if (row != null && row.effectiveSoldBirr > 0.0) ComplianceEmerald else MaterialTheme.colorScheme.onSurface
                                         )
                                     }
                                 }
@@ -537,8 +603,8 @@ fun BreadWeeklySummaryFormTab(
                     )
                     EditableSummaryAnalysisRow(
                         label = "ለነጋዴ የተሸጠ ብዛት ድምር",
-                        value = merchantQtyManualText,
-                        onValueChange = { merchantQtyManualText = it },
+                        value = merchantQtyDisplayText,
+                        onValueChange = { merchantQtyOverride = it.ifEmpty { null } },
                         decimal = false,
                         enabled = canFillAndEdit,
                         backgroundColor = MaterialTheme.colorScheme.surface,
@@ -546,8 +612,8 @@ fun BreadWeeklySummaryFormTab(
                     )
                     EditableSummaryAnalysisRow(
                         label = "ለነጋዴ የተሸጠ ዳቦ በብር ድምር",
-                        value = merchantBirrManualText,
-                        onValueChange = { merchantBirrManualText = it },
+                        value = merchantBirrDisplayText,
+                        onValueChange = { merchantBirrOverride = it.ifEmpty { null } },
                         decimal = true,
                         suffix = "ብር",
                         enabled = canFillAndEdit,
@@ -613,8 +679,7 @@ fun BreadWeeklySummaryFormTab(
                                 listOf("${wk}ኛ ሳምንት | — | 0 | 0 | 0 | 0.00 ብር")
                             } else {
                                 items.map { row ->
-                                    val dr = row.dailyReport
-                                    "${wk}ኛ ሳምንት | ${row.reportDate} | ${dr?.totalIssued ?: 0} | ${dr?.givenToNeedy ?: 0} | ${dr?.soldCount ?: 0} | ${MediaAndExportUtils.formatBirr(dr?.totalRevenueBirr ?: 0.0)}"
+                                    "${wk}ኛ ሳምንት | ${row.reportDate} | ${row.effectiveIssued} | ${row.effectiveNeedy} | ${row.effectiveSoldCount} | ${MediaAndExportUtils.formatBirr(row.effectiveSoldBirr)}"
                                 }
                             }
                         }
@@ -733,11 +798,11 @@ fun BreadWeeklySummaryFormTab(
                                     listOf(
                                         "${row.weekNumber}ኛ ሳምንት",
                                         row.reportDate,
-                                        (dr?.totalIssued ?: 0L).toString(),
-                                        (dr?.givenToNeedy ?: 0L).toString(),
-                                        (dr?.soldCount ?: 0L).toString(),
-                                        (dr?.totalRevenueBirr ?: 0.0).toString(),
-                                        (dr?.bankDepositedBirr ?: 0.0).toString(),
+                                        row.effectiveIssued.toString(),
+                                        row.effectiveNeedy.toString(),
+                                        row.effectiveSoldCount.toString(),
+                                        row.effectiveSoldBirr.toString(),
+                                        row.effectiveBankBirr.toString(),
                                         dr?.auditorOnDuty.orEmpty()
                                     )
                                 },
@@ -765,11 +830,11 @@ fun BreadWeeklySummaryFormTab(
         val current = currentRow?.dailyReport
         var date by remember(currentRow, dialogPresetWeek) { mutableStateOf(currentRow?.reportDate ?: com.example.utils.EthiopianCalendarUtils.todayFormatted()) }
         var weekText by remember(currentRow, dialogPresetWeek) { mutableStateOf((currentRow?.weekNumber ?: dialogPresetWeek).toString()) }
-        var issuedText by remember(currentRow) { mutableStateOf(current?.totalIssued?.takeIf { it > 0L }?.toString() ?: "") }
-        var needyText by remember(currentRow) { mutableStateOf(current?.givenToNeedy?.takeIf { it > 0L }?.toString() ?: "") }
-        var soldText by remember(currentRow) { mutableStateOf(current?.soldCount?.takeIf { it > 0L }?.toString() ?: "") }
-        var birrText by remember(currentRow) { mutableStateOf(current?.totalRevenueBirr?.takeIf { it > 0.0 }?.let { formatPriceNumber(it) } ?: "") }
-        var bankText by remember(currentRow) { mutableStateOf(current?.bankDepositedBirr?.takeIf { it > 0.0 }?.let { formatPriceNumber(it) } ?: "") }
+        var issuedText by remember(currentRow) { mutableStateOf((currentRow?.effectiveIssued ?: 0L).takeIf { it > 0L }?.toString() ?: "") }
+        var needyText by remember(currentRow) { mutableStateOf((currentRow?.effectiveNeedy ?: 0L).takeIf { it > 0L }?.toString() ?: "") }
+        var soldText by remember(currentRow) { mutableStateOf((currentRow?.effectiveSoldCount ?: 0L).takeIf { it > 0L }?.toString() ?: "") }
+        var birrText by remember(currentRow) { mutableStateOf((currentRow?.effectiveSoldBirr ?: 0.0).takeIf { it > 0.0 }?.let { formatPriceNumber(it) } ?: "") }
+        var bankText by remember(currentRow) { mutableStateOf((currentRow?.effectiveBankBirr ?: 0.0).takeIf { it > 0.0 }?.let { formatPriceNumber(it) } ?: "") }
         var auditor by remember(currentRow) { mutableStateOf(current?.auditorOnDuty ?: "") }
 
         AlertDialog(

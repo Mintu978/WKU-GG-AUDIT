@@ -12,7 +12,6 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.SetOptions
-import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +33,7 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -55,23 +55,33 @@ data class QueuedFirestoreWrite(
 )
 
 /**
- * Durable offline write cache & automatic connectivity-driven sync engine for ALL app forms.
+ * Silent, durable offline write cache & automatic background sync engine for ALL app forms.
  *
- * - When online: writes directly to Firestore with an 8-second network timeout. If the network
- *   drops or times out, transparently caches the exact typed payload to internal storage.
- * - When offline: immediately persists the typed payload to `filesDir/wku_offline_write_queue.json`
- *   so forms close cleanly without hanging, survive app restarts, and auto-upload to Firestore
- *   the moment internet connectivity returns.
+ * - Runs completely in the background without any visible upload banner.
+ * - Uses SHA-256 semantic payload fingerprinting (ignoring volatile timestamps/IDs) persisted
+ *   on disk so redundant offline writes whose content is already queued or already uploaded
+ *   to Firestore are silently ignored instead of uploaded twice.
  */
 object OfflineFormSyncManager {
 
     private const val TAG = "OfflineFormSync"
     private const val QUEUE_FILE_NAME = "wku_offline_write_queue.json"
+    private const val UPLOADED_FPS_FILE_NAME = "wku_offline_uploaded_fps.json"
     private const val ONLINE_WRITE_TIMEOUT_MS = 8_000L
     private const val MAX_ITEM_AGE_MS = 7L * 24L * 60L * 60L * 1000L // 7 days
+    private const val MAX_UPLOADED_FINGERPRINTS = 300
     private const val SERVER_TIMESTAMP_SENTINEL = "__WKU_SERVER_TIMESTAMP__"
 
     private const val AUTO_SYNC_COOLDOWN_MS = 6_000L
+
+    private val VOLATILE_KEYS = setOf(
+        "id",
+        "createdAt",
+        "updatedAt",
+        "timestamp",
+        "submittedAt",
+        "lastModifiedAt"
+    )
 
     private val initialized = AtomicBoolean(false)
     private val syncMutex = Mutex()
@@ -83,6 +93,10 @@ object OfflineFormSyncManager {
 
     @Volatile
     private var lastAutoSyncEpochMs: Long = 0L
+
+    // Semantic fingerprint -> uploaded epoch millis (protected by queueLock)
+    private val uploadedFingerprints = LinkedHashMap<String, Long>()
+    private var fingerprintsLoaded = false
 
     private val _isOnline = MutableStateFlow(true)
     val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
@@ -226,9 +240,6 @@ object OfflineFormSyncManager {
                 syncPendingNow(db, manualTrigger = manualTrigger)
             }.onFailure { err ->
                 Log.w(TAG, "triggerAutoSync failed", err)
-                if (manualTrigger) {
-                    _syncEvents.tryEmit("ዳታቤዝ ማዘመን አልተቻለም፤ እባክዎ ኢንተርኔትዎን ያረጋግጡ።")
-                }
             }
         }
     }
@@ -242,7 +253,6 @@ object OfflineFormSyncManager {
             persistQueueToDiskLocked(ctx, updated)
             if (updated.isEmpty()) OfflineFormSyncWorker.cancel(ctx)
         }
-        _syncEvents.tryEmit("የተቀመጠው ቅጽ ከመጠባበቂያ ዝርዝር ተወግዷል።")
     }
 
     fun clearAllPendingWrites() {
@@ -253,7 +263,6 @@ object OfflineFormSyncManager {
             persistQueueToDiskLocked(ctx, emptyList())
             OfflineFormSyncWorker.cancel(ctx)
         }
-        _syncEvents.tryEmit("ሁሉም በመጠባበቅ ላይ የነበሩ ቅጾች ጸድተዋል።")
     }
 
     suspend fun setDocument(
@@ -326,6 +335,15 @@ object OfflineFormSyncManager {
             withTimeout(ONLINE_WRITE_TIMEOUT_MS) {
                 performDirectFirestoreWrite(db, collection, documentId, operation, payload)
             }
+            // Record the semantic fingerprint so any cached offline duplicate of this exact write is ignored
+            appContext?.let { ctx ->
+                val encoded = encodeTypedPayload(payload).toString()
+                val fp = computeSemanticFingerprint(collection, documentId, operation, encoded)
+                synchronized(queueLock) {
+                    ensureFingerprintsLoadedLocked(ctx)
+                    recordUploadedFingerprintLocked(ctx, fp, System.currentTimeMillis())
+                }
+            }
             lastWriteCachedFlag = false
             OfflineWriteOutcome.SYNCED_NOW
         } catch (e: TimeoutCancellationException) {
@@ -395,8 +413,32 @@ object OfflineFormSyncManager {
         val ctx = appContext ?: return
         if (collection.isBlank() || documentId.isBlank()) return
         val now = System.currentTimeMillis()
+        val encodedJson = encodeTypedPayload(payload).toString()
+        val candidateFp = computeSemanticFingerprint(collection, documentId, operation, encodedJson)
+
         synchronized(queueLock) {
+            ensureFingerprintsLoadedLocked(ctx)
+            // Ignore silently if this exact content was already uploaded to Firestore
+            if (isAlreadyUploadedLocked(candidateFp, now)) {
+                Log.d(TAG, "Ignoring already-uploaded offline write for $collection/$documentId")
+                return
+            }
+
             val current = _pendingWrites.value
+            // Ignore silently if an identical semantic payload is already waiting in the queue
+            val duplicateQueued = current.any { existing ->
+                computeSemanticFingerprint(
+                    existing.collection,
+                    existing.documentId,
+                    existing.operation,
+                    existing.payloadJson
+                ) == candidateFp
+            }
+            if (duplicateQueued) {
+                Log.d(TAG, "Ignoring duplicate queued offline write for $collection/$documentId")
+                return
+            }
+
             val existingSameDoc = current.lastOrNull {
                 it.collection == collection && it.documentId == documentId
             }
@@ -416,7 +458,7 @@ object OfflineFormSyncManager {
                     collection = collection,
                     documentId = documentId,
                     operation = operation,
-                    payloadJson = encodeTypedPayload(payload).toString(),
+                    payloadJson = encodedJson,
                     labelAmharic = labelAmharic,
                     createdAtMillis = now
                 )
@@ -442,7 +484,7 @@ object OfflineFormSyncManager {
                     collection = collection,
                     documentId = documentId,
                     operation = operation,
-                    payloadJson = encodeTypedPayload(payload).toString(),
+                    payloadJson = encodedJson,
                     labelAmharic = labelAmharic,
                     createdAtMillis = now
                 )
@@ -461,29 +503,24 @@ object OfflineFormSyncManager {
     }
 
     /**
-     * Replays all cached offline form writes in FIFO order once online and signed in.
-     * Automatically clears permanently rejected / stale writes so the sync banner never loops forever.
+     * Silently replays all unique, not-yet-uploaded cached offline form writes in FIFO order
+     * once online and signed in. Skips/ignores any write whose semantic fingerprint was already
+     * uploaded so redundant uploads never occur.
      */
     suspend fun syncPendingNow(
         db: FirebaseFirestore,
         manualTrigger: Boolean = false
     ): Int {
         val ctx = appContext ?: return 0
-        if (!isCurrentlyOnline()) {
-            if (manualTrigger) {
-                _syncEvents.tryEmit("ኢንተርኔት የለም — ቅጾቹ ኢንተርኔት ሲኖር ወዲያውኑ ይጫናሉ።")
-            }
-            return 0
-        }
-        if (!isUserSignedIn()) {
-            if (manualTrigger) {
-                _syncEvents.tryEmit("እባክዎ መጀመሪያ በመለያዎ ይግቡ።")
-            }
+        if (!isCurrentlyOnline() || !isUserSignedIn()) {
             return 0
         }
 
         return syncMutex.withLock {
-            val snapshot = synchronized(queueLock) { _pendingWrites.value.toList() }
+            val snapshot = synchronized(queueLock) {
+                ensureFingerprintsLoadedLocked(ctx)
+                _pendingWrites.value.toList()
+            }
             if (snapshot.isEmpty()) {
                 OfflineFormSyncWorker.cancel(ctx)
                 return@withLock 0
@@ -491,15 +528,28 @@ object OfflineFormSyncManager {
 
             _isSyncing.value = true
             var syncedCount = 0
-            var droppedCount = 0
             val remaining = mutableListOf<QueuedFirestoreWrite>()
+            val seenFingerprintsInPass = mutableSetOf<String>()
 
             try {
                 for (item in snapshot) {
                     if (item.collection.isBlank() || item.documentId.isBlank()) {
-                        droppedCount++
                         continue
                     }
+                    val fp = computeSemanticFingerprint(
+                        item.collection,
+                        item.documentId,
+                        item.operation,
+                        item.payloadJson
+                    )
+                    val alreadyDone = synchronized(queueLock) {
+                        isAlreadyUploadedLocked(fp, System.currentTimeMillis())
+                    }
+                    if (alreadyDone || !seenFingerprintsInPass.add(fp)) {
+                        Log.d(TAG, "Skipping already-uploaded/duplicate cached item ${item.collection}/${item.documentId}")
+                        continue
+                    }
+
                     if (!isCurrentlyOnline()) {
                         remaining.add(item)
                         continue
@@ -509,7 +559,6 @@ object OfflineFormSyncManager {
                             val docRef = db.collection(item.collection).document(item.documentId)
                             when (item.operation) {
                                 "SET" -> {
-                                    // Direct idempotent write using the pre-generated documentId (no redundant server GET)
                                     val restored = decodeTypedPayload(JSONObject(item.payloadJson))
                                     docRef.set(restored).await()
                                 }
@@ -530,6 +579,9 @@ object OfflineFormSyncManager {
 
                     if (outcome.isSuccess) {
                         syncedCount++
+                        synchronized(queueLock) {
+                            recordUploadedFingerprintLocked(ctx, fp, System.currentTimeMillis())
+                        }
                     } else {
                         val err = outcome.exceptionOrNull()
                         val fsErr = generateSequence(err) { it.cause }
@@ -562,7 +614,6 @@ object OfflineFormSyncManager {
 
                         if (isPermanentFailure || (manualTrigger && item.retryCount >= 1 && !isTransientNetwork) || item.retryCount >= 12) {
                             Log.w(TAG, "Pruning unrecoverable cached write ${item.collection}/${item.documentId}: ${err?.message}")
-                            droppedCount++
                         } else {
                             val errReason = fsErr?.code?.name ?: err?.javaClass?.simpleName ?: "NETWORK"
                             remaining.add(
@@ -576,7 +627,6 @@ object OfflineFormSyncManager {
                 }
             } finally {
                 synchronized(queueLock) {
-                    // Preserve any brand-new items queued while this sync pass was running
                     val processedIds = snapshot.map { it.id }.toSet()
                     val newlyAdded = _pendingWrites.value.filterNot { it.id in processedIds }
                     val finalList = remaining + newlyAdded
@@ -591,35 +641,245 @@ object OfflineFormSyncManager {
                 }
                 _isSyncing.value = false
             }
+            syncedCount
+        }
+    }
 
-            when {
-                syncedCount > 0 && droppedCount == 0 -> {
-                    _syncEvents.tryEmit(
-                        "ከኢንተርኔት ውጭ ተቀምጠው የነበሩ $syncedCount ቅጾች ወደ ዳታቤዝ በተሳካ ሁኔታ ተጭነዋል!"
-                    )
-                }
-                syncedCount > 0 && droppedCount > 0 -> {
-                    _syncEvents.tryEmit(
-                        "$syncedCount ቅጾች ወደ ዳታቤዝ ተጭነዋል፤ $droppedCount ጊዜ ያለፈባቸው መዛግብት ጸድተዋል።"
-                    )
-                }
-                droppedCount > 0 -> {
-                    _syncEvents.tryEmit(
-                        "ተደጋግሞ ያልተጫነው $droppedCount የቆየ መዝገብ ከመጠባበቂያ ተጸድቷል።"
-                    )
-                }
-                manualTrigger && remaining.isNotEmpty() -> {
-                    _syncEvents.tryEmit(
-                        "አንዳንድ ቅጾች በኔትወርክ ምክንያት ገና አልተጫኑም፤ ዝርዝሩን ነክተው ማየት ወይም ማጽዳት ይችላሉ።"
-                    )
+    /**
+     * Computes a deterministic SHA-256 semantic fingerprint for a Firestore write so identical
+     * payloads (even with different random documentIds or server timestamps) are recognized
+     * as duplicates and ignored if already queued or already uploaded.
+     */
+    internal fun computeSemanticFingerprint(
+        collection: String,
+        documentId: String,
+        operation: String,
+        payloadJson: String
+    ): String {
+        val canonicalPayload = if (operation == "DELETE") {
+            "DELETE:$documentId"
+        } else {
+            val parsed = runCatching { MiniJsonParser(payloadJson).parseValue() }.getOrNull()
+            if (parsed is Map<*, *>) canonicalizeMap(parsed) else payloadJson.trim()
+        }
+        val raw = "$collection|$operation|$canonicalPayload"
+        return sha256Hex(raw)
+    }
+
+    private fun canonicalizeMap(map: Map<*, *>): String {
+        val sortedKeys = map.keys.filterIsInstance<String>().sorted()
+        val sb = StringBuilder("{")
+        var first = true
+        for (k in sortedKeys) {
+            if (k in VOLATILE_KEYS) continue
+            val v = map[k]
+            // Skip typed server timestamps so re-submissions produce identical fingerprints
+            if (v is Map<*, *> && v["__t"] == "TS") continue
+            if (!first) sb.append(',')
+            first = false
+            sb.append('"').append(k).append("\":").append(canonicalizeParsedValue(v))
+        }
+        sb.append('}')
+        return sb.toString()
+    }
+
+    private fun canonicalizeParsedValue(value: Any?): String {
+        return when (value) {
+            null -> "null"
+            is String -> "\"${value.trim()}\""
+            is Boolean, is Number -> value.toString()
+            is Map<*, *> -> {
+                val typeTag = value["__t"] as? String
+                if (typeTag != null && value.containsKey("v")) {
+                    val inner = value["v"]
+                    when (typeTag) {
+                        "TS" -> "\"__TS__\""
+                        "MAP" -> if (inner is Map<*, *>) canonicalizeMap(inner) else "{}"
+                        "LIST" -> if (inner is List<*>) canonicalizeList(inner) else "[]"
+                        else -> "$typeTag:${canonicalizeParsedValue(inner)}"
+                    }
+                } else {
+                    canonicalizeMap(value)
                 }
             }
-            syncedCount
+            is List<*> -> canonicalizeList(value)
+            else -> value.toString()
+        }
+    }
+
+    private fun canonicalizeList(list: List<*>): String {
+        val sb = StringBuilder("[")
+        for (i in list.indices) {
+            if (i > 0) sb.append(',')
+            sb.append(canonicalizeParsedValue(list[i]))
+        }
+        sb.append(']')
+        return sb.toString()
+    }
+
+    private class MiniJsonParser(private val src: String) {
+        private var pos = 0
+
+        fun parseValue(): Any? {
+            skipWhitespace()
+            if (pos >= src.length) return null
+            return when (src[pos]) {
+                '{' -> parseObject()
+                '[' -> parseArray()
+                '"' -> parseString()
+                't' -> { pos += 4; true }
+                'f' -> { pos += 5; false }
+                'n' -> { pos += 4; null }
+                else -> parseNumber()
+            }
+        }
+
+        private fun parseObject(): Map<String, Any?> {
+            pos++ // skip '{'
+            val map = LinkedHashMap<String, Any?>()
+            skipWhitespace()
+            if (pos < src.length && src[pos] == '}') {
+                pos++
+                return map
+            }
+            while (pos < src.length) {
+                skipWhitespace()
+                val key = parseString()
+                skipWhitespace()
+                if (pos < src.length && src[pos] == ':') pos++
+                val value = parseValue()
+                map[key] = value
+                skipWhitespace()
+                if (pos < src.length && src[pos] == ',') {
+                    pos++
+                } else {
+                    if (pos < src.length && src[pos] == '}') pos++
+                    break
+                }
+            }
+            return map
+        }
+
+        private fun parseArray(): List<Any?> {
+            pos++ // skip '['
+            val list = ArrayList<Any?>()
+            skipWhitespace()
+            if (pos < src.length && src[pos] == ']') {
+                pos++
+                return list
+            }
+            while (pos < src.length) {
+                list.add(parseValue())
+                skipWhitespace()
+                if (pos < src.length && src[pos] == ',') {
+                    pos++
+                } else {
+                    if (pos < src.length && src[pos] == ']') pos++
+                    break
+                }
+            }
+            return list
+        }
+
+        private fun parseString(): String {
+            if (pos < src.length && src[pos] == '"') pos++
+            val sb = StringBuilder()
+            while (pos < src.length) {
+                val ch = src[pos++]
+                when {
+                    ch == '"' -> return sb.toString()
+                    ch == '\\' && pos < src.length -> {
+                        when (val esc = src[pos++]) {
+                            '"', '\\', '/' -> sb.append(esc)
+                            'b' -> sb.append('\b')
+                            'f' -> sb.append('\u000C')
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            'u' -> if (pos + 4 <= src.length) {
+                                val code = src.substring(pos, pos + 4).toIntOrNull(16)
+                                if (code != null) sb.append(code.toChar())
+                                pos += 4
+                            }
+                            else -> sb.append(esc)
+                        }
+                    }
+                    else -> sb.append(ch)
+                }
+            }
+            return sb.toString()
+        }
+
+        private fun parseNumber(): Number {
+            val start = pos
+            while (pos < src.length && src[pos] in "-+0123456789.eE") pos++
+            val token = src.substring(start, pos)
+            return token.toLongOrNull() ?: token.toDoubleOrNull() ?: 0
+        }
+
+        private fun skipWhitespace() {
+            while (pos < src.length && src[pos] <= ' ') pos++
+        }
+    }
+
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun ensureFingerprintsLoadedLocked(context: Context) {
+        if (fingerprintsLoaded) return
+        fingerprintsLoaded = true
+        val file = File(context.filesDir, UPLOADED_FPS_FILE_NAME)
+        if (!file.exists()) return
+        val now = System.currentTimeMillis()
+        runCatching {
+            val obj = JSONObject(file.readText())
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val fp = keys.next()
+                val ts = obj.optLong(fp, 0L)
+                if (ts > 0L && now - ts <= MAX_ITEM_AGE_MS) {
+                    uploadedFingerprints[fp] = ts
+                }
+            }
+        }
+    }
+
+    private fun isAlreadyUploadedLocked(fingerprint: String, now: Long): Boolean {
+        val ts = uploadedFingerprints[fingerprint] ?: return false
+        if (now - ts > MAX_ITEM_AGE_MS) {
+            uploadedFingerprints.remove(fingerprint)
+            return false
+        }
+        return true
+    }
+
+    private fun recordUploadedFingerprintLocked(context: Context, fingerprint: String, now: Long) {
+        uploadedFingerprints.remove(fingerprint)
+        uploadedFingerprints[fingerprint] = now
+        val iter = uploadedFingerprints.entries.iterator()
+        while (iter.hasNext() && uploadedFingerprints.size > MAX_UPLOADED_FINGERPRINTS) {
+            iter.next()
+            iter.remove()
+        }
+        persistFingerprintsToDiskLocked(context)
+    }
+
+    private fun persistFingerprintsToDiskLocked(context: Context) {
+        runCatching {
+            val file = File(context.filesDir, UPLOADED_FPS_FILE_NAME)
+            val obj = JSONObject()
+            uploadedFingerprints.forEach { (fp, ts) -> obj.put(fp, ts) }
+            val tmp = File(context.filesDir, "$UPLOADED_FPS_FILE_NAME.tmp")
+            tmp.writeText(obj.toString())
+            tmp.renameTo(file)
         }
     }
 
     private fun loadQueueFromDisk(context: Context) {
         synchronized(queueLock) {
+            ensureFingerprintsLoadedLocked(context)
             val file = File(context.filesDir, QUEUE_FILE_NAME)
             if (!file.exists()) {
                 _pendingWrites.value = emptyList()
@@ -655,10 +915,23 @@ object OfflineFormSyncManager {
                     }
                 }
             }.getOrDefault(emptyList())
-            // Deduplicate any historical redundant entries on disk per (collection, documentId)
-            val deduped = linkedMapOf<String, QueuedFirestoreWrite>()
-            loaded.forEach { deduped["${it.collection}/${it.documentId}"] = it }
-            val cleanList = deduped.values.toList()
+
+            // Deduplicate per (collection, documentId), ignore items already uploaded,
+            // and ignore duplicate semantic payloads across different document IDs.
+            val dedupedByDoc = linkedMapOf<String, QueuedFirestoreWrite>()
+            loaded.forEach { dedupedByDoc["${it.collection}/${it.documentId}"] = it }
+
+            val seenFps = mutableSetOf<String>()
+            val cleanList = dedupedByDoc.values.filter { item ->
+                val fp = computeSemanticFingerprint(
+                    item.collection,
+                    item.documentId,
+                    item.operation,
+                    item.payloadJson
+                )
+                !isAlreadyUploadedLocked(fp, now) && seenFps.add(fp)
+            }
+
             _pendingWrites.value = cleanList
             _pendingCount.value = cleanList.size
             if (cleanList.size != rawCount) {

@@ -174,4 +174,115 @@ class AnnualPlanAndScheduleReminderTest {
             assertTrue("Expected inAppDigests ON for $role", effective.inAppDigests)
         }
     }
+
+    @Test
+    fun `sanitizeDisplayText strips raw PDF coordinates objects FlateDecode and mojibake while keeping real Amharic text`() {
+        val corrupted = """
+            • 239990 661.119995 l
+            • 000000 0.000000 0.000000 rg
+            • 239990 658.080017 m
+            • endobj
+            • 273 0 obj
+            • [ጥር] <</Filter /FlateDecode
+            • [ጥር] /Length 322>> stream
+            • [ጥር] 600 0 94 -714 505 0 d1
+            • [ጥር] 666656 -424.33334 122.333336 -443.66666 95 -475 c
+            • [ጥር] ÕKbïMCj£ÏË Ñ W!¡&Lv¡Yý·g?
+            • [ጥር] የበጎ አድራጎት ገቢ ማሰባሰብ እና ድጋፍ ማድረግ
+        """.trimIndent()
+
+        val cleaned = AnnualPlanAnalyzer.sanitizeDisplayText(corrupted)
+        assertFalse("Must strip PDF line operators", cleaned.contains("661.119995"))
+        assertFalse("Must strip PDF rg color commands", cleaned.contains("0.000000 rg"))
+        assertFalse("Must strip PDF endobj", cleaned.contains("endobj"))
+        assertFalse("Must strip PDF FlateDecode", cleaned.contains("FlateDecode"))
+        assertFalse("Must strip PDF Type3 d1", cleaned.contains("d1"))
+        assertFalse("Must strip mojibake", cleaned.contains("FlateDecode"))
+        assertTrue("Must preserve real Amharic plan text", cleaned.contains("የበጎ አድራጎት ገቢ ማሰባሰብ"))
+    }
+
+    @Test
+    fun `analyzeRawText ignores binary PDF streams when mistakenly passed as raw text`() {
+        val rawPdfSnippet = """
+            %PDF-1.7
+            273 0 obj
+            <</Filter /FlateDecode /Length 322>>
+            stream
+            600 0 94 -714 505 0 d1
+            94 0 m
+            94 -714 l
+            endstream
+            endobj
+        """.trimIndent()
+
+        val result = AnnualPlanAnalyzer.analyzeRawText("plan.pdf", rawPdfSnippet)
+        assertTrue(result.extractedPlan.isBlank())
+        assertTrue(result.scheduledItems.isEmpty())
+    }
+
+    @Test
+    fun `OfflineFormSyncManager semantic fingerprint ignores volatile timestamps and doc IDs`() {
+        val payloadA = """{"reportDate":{"__t":"S","v":"2019-06-10"},"soldCount":{"__t":"L","v":120},"createdAt":{"__t":"TS","v":"__WKU_SERVER_TIMESTAMP__"},"id":{"__t":"S","v":"doc_a"}}"""
+        val payloadB = """{"id":{"__t":"S","v":"doc_b"},"soldCount":{"__t":"L","v":120},"reportDate":{"__t":"S","v":"2019-06-10"},"updatedAt":{"__t":"TS","v":"__WKU_SERVER_TIMESTAMP__"}}"""
+        val payloadDifferent = """{"reportDate":{"__t":"S","v":"2019-06-10"},"soldCount":{"__t":"L","v":135}}"""
+
+        val fpA = com.example.data.offline.OfflineFormSyncManager.computeSemanticFingerprint(
+            "bread_daily_reports", "random_id_1", "SET", payloadA
+        )
+        val fpB = com.example.data.offline.OfflineFormSyncManager.computeSemanticFingerprint(
+            "bread_daily_reports", "random_id_2", "SET", payloadB
+        )
+        val fpDiff = com.example.data.offline.OfflineFormSyncManager.computeSemanticFingerprint(
+            "bread_daily_reports", "random_id_3", "SET", payloadDifferent
+        )
+
+        assertEquals("Identical semantic writes must produce identical fingerprints", fpA, fpB)
+        assertFalse("Modified content must produce a distinct fingerprint", fpA == fpDiff)
+    }
+
+    @Test
+    fun `buildFinanceLedgerReportRows syncs gebi wechi tekemach keri bank deresegn and mkneyat accurately`() {
+        val entries = listOf(
+            com.example.data.model.FinanceLedgerEntry(
+                id = "e2",
+                entryType = "expense",
+                category = "ጽሕፈት መሣሪያ",
+                description = "ወረቀትና ቀለም ግዥ",
+                amount = 1200.0,
+                entryDate = "2019-06-12",
+                minutesRef = "ደረሰኝ-02"
+            ),
+            com.example.data.model.FinanceLedgerEntry(
+                id = "e1",
+                entryType = "income",
+                category = "የጾም ዳቦ ገቢ",
+                description = "ሳምንታዊ የዳቦ ሽያጭ",
+                amount = 5000.0,
+                entryDate = "2019-06-10",
+                minutesRef = com.example.ui.components.FinanceLedgerBankCodec.encodeMinutesRef("ደረሰኝ-01", 4500.0)
+            )
+        )
+
+        val rows = com.example.ui.components.buildFinanceLedgerReportRows(entries, openingTekemach = 1000.0)
+        assertEquals(2, rows.size)
+
+        // Row 1 (2019-06-10): opening 1000 + gebi 5000 = keri 6000, bank 4500
+        assertEquals("2019-06-10", rows[0].date)
+        assertEquals(5000.0, rows[0].gebi, 0.01)
+        assertEquals(0.0, rows[0].wechi, 0.01)
+        assertEquals(1000.0, rows[0].tekemach, 0.01)
+        assertEquals(6000.0, rows[0].keri, 0.01)
+        assertEquals(4500.0, rows[0].bank, 0.01)
+        assertEquals("ደረሰኝ-01", rows[0].deresegn)
+        assertTrue(rows[0].mkneyat.contains("ሳምንታዊ የዳቦ ሽያጭ"))
+
+        // Row 2 (2019-06-12): tekemach 6000 - wechi 1200 = keri 4800
+        assertEquals("2019-06-12", rows[1].date)
+        assertEquals(0.0, rows[1].gebi, 0.01)
+        assertEquals(1200.0, rows[1].wechi, 0.01)
+        assertEquals(6000.0, rows[1].tekemach, 0.01)
+        assertEquals(4800.0, rows[1].keri, 0.01)
+        assertEquals("ደረሰኝ-02", rows[1].deresegn)
+    }
 }
+

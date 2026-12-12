@@ -110,9 +110,16 @@ object AnnualPlanAnalyzer {
                 return emptyAnalyzedDocument(fileName)
             }
 
+            val isPdfMagic = isPdfBytes(rawBytes)
+            val isZipMagic = rawBytes.size >= 4 &&
+                rawBytes[0] == 0x50.toByte() && rawBytes[1] == 0x4B.toByte() &&
+                rawBytes[2] == 0x03.toByte() && rawBytes[3] == 0x04.toByte()
+
             val extractedRawText = when {
-                lowerName.endsWith(".docx") || mime.contains("wordprocessingml") -> extractDocxText(rawBytes)
-                lowerName.endsWith(".pdf") || mime == "application/pdf" -> extractPdfText(rawBytes)
+                isPdfMagic || lowerName.endsWith(".pdf") || mime == "application/pdf" ->
+                    extractPdfText(rawBytes)
+                isZipMagic || lowerName.endsWith(".docx") || mime.contains("wordprocessingml") ->
+                    extractDocxText(rawBytes)
                 mime.startsWith("text/") ||
                     mime.contains("csv") ||
                     mime.contains("json") ||
@@ -120,10 +127,10 @@ object AnnualPlanAnalyzer {
                     lowerName.endsWith(".csv") ||
                     lowerName.endsWith(".tsv") ||
                     lowerName.endsWith(".json") ->
-                    rawBytes.toString(StandardCharsets.UTF_8).take(MAX_EXTRACTED_CHARS)
+                    sanitizeDisplayText(rawBytes.toString(StandardCharsets.UTF_8).take(MAX_EXTRACTED_CHARS))
                 else -> {
                     val utfCandidate = rawBytes.toString(StandardCharsets.UTF_8).take(MAX_EXTRACTED_CHARS)
-                    if (isMostlyReadableText(utfCandidate)) utfCandidate else ""
+                    if (isMostlyReadableText(utfCandidate)) sanitizeDisplayText(utfCandidate) else ""
                 }
             }.take(MAX_EXTRACTED_CHARS)
 
@@ -167,7 +174,10 @@ object AnnualPlanAnalyzer {
 
         val lines = cleanText.lines()
             .map { it.replace(Regex("""\s+"""), " ").trim() }
-            .filter { it.isNotBlank() }
+            .filter { it.isNotBlank() && !isPdfOrBinaryNoiseLine(it) }
+        if (lines.isEmpty()) {
+            return emptyAnalyzedDocument(fileName)
+        }
 
         val planLines = mutableListOf<String>()
         val budgetLines = mutableListOf<String>()
@@ -312,7 +322,7 @@ object AnnualPlanAnalyzer {
             fileName = fileName,
             rawText = cleanText,
             workDescription = synthesizedWorkDesc,
-            extractedPlan = distinctPlanLines.joinToString("\n").ifBlank { cleanText.take(2000) },
+            extractedPlan = distinctPlanLines.joinToString("\n"),
             extractedBudget = distinctBudgetLines.joinToString("\n"),
             totalBudgetBirr = runningBudgetTotal,
             scheduledItems = scheduledItems.distinctBy { "${it.scheduledTimeLabel}|${it.taskTitle}" },
@@ -654,7 +664,7 @@ object AnnualPlanAnalyzer {
                     }
                 }
                 val title = fields["taskTitle"]?.trim().orEmpty()
-                if (title.isNotBlank()) {
+                if (title.isNotBlank() && !isPdfOrBinaryNoiseLine(title)) {
                     val i = result.size
                     result.add(
                         ScheduledPlanWorkItem(
@@ -853,19 +863,139 @@ object AnnualPlanAnalyzer {
         }
     }
 
+    private val pdfGraphicsOpLineRegex = Regex(
+        """^(?:[•\-*]\s*)?(?:\[[^\]]+]\s*)?(?:[-+]?\d+(?:\.\d+)?\s+)+(?:m|l|c|v|y|h|re|rg|RG|g|G|k|K|cm|d0|d1|q|Q|f|f\*|F|S|s|B|B\*|b|b\*|W|W\*|n|gs|cs|CS|sc|SC|scn|SCN|Tf|Td|TD|Tm|TL|Tc|Tw|Tz|Tr|Ts|T\*|Do|sh|ri|i|j|J|M|w|d|BT|ET)$"""
+    )
+
+    private val pdfObjectHeaderRegex = Regex("""^(?:[•\-*]\s*)?(?:\[[^\]]+]\s*)?\d+\s+\d+\s+(?:obj|R)\b.*$""")
+
+    private fun isPdfBytes(bytes: ByteArray): Boolean {
+        val limit = minOf(bytes.size, 1024)
+        for (i in 0..(limit - 5)) {
+            if (bytes[i] == '%'.code.toByte() &&
+                bytes[i + 1] == 'P'.code.toByte() &&
+                bytes[i + 2] == 'D'.code.toByte() &&
+                bytes[i + 3] == 'F'.code.toByte() &&
+                bytes[i + 4] == '-'.code.toByte()
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Detects raw PDF object syntax, vector graphics coordinate commands (`239990 661.119995 l`,
+     * `0 0 0 rg`, `600 0 94 -714 505 0 d1`), and binary/FlateDecode mojibake so corrupted streams
+     * are never stored or rendered to users.
+     */
+    fun isPdfOrBinaryNoiseLine(rawLine: String): Boolean {
+        val line = rawLine.trim()
+        if (line.isBlank()) return true
+        val stripped = line
+            .removePrefix("•")
+            .removePrefix("-")
+            .removePrefix("*")
+            .trim()
+            .replace(Regex("""^\[[^\]]+]\s*"""), "")
+            .trim()
+        if (stripped.isBlank()) return true
+
+        val lower = stripped.lowercase(Locale.ROOT)
+        // 1. Raw PDF structural tokens / dictionaries / stream headers
+        if (lower == "endobj" || lower == "stream" || lower == "endstream" ||
+            lower == "xref" || lower == "trailer" || lower == "startxref" ||
+            lower.startsWith("%pdf-") ||
+            stripped.contains("/FlateDecode") ||
+            stripped.contains("/Filter") ||
+            stripped.contains("/Length") ||
+            stripped.contains("/Subtype") ||
+            stripped.contains("/FontDescriptor") ||
+            stripped.contains("/ToUnicode") ||
+            stripped.contains("/MediaBox") ||
+            stripped.contains("/Resources") ||
+            stripped.contains("<<") ||
+            stripped.contains(">>") ||
+            pdfObjectHeaderRegex.matches(stripped)
+        ) {
+            return true
+        }
+
+        // 2. PDF vector drawing / glyph outline commands (e.g. "94 -714 l", "0.000000 rg", "600 0 94 -714 505 0 d1")
+        if (pdfGraphicsOpLineRegex.matches(stripped)) {
+            return true
+        }
+
+        // 3. Binary replacement characters, control characters, or Latin-1 mojibake from compressed streams
+        var controlOrReplacement = 0
+        var mojibakeCount = 0
+        var ethiopicCount = 0
+        var asciiLetterCount = 0
+        var maxConsecutiveAsciiLetters = 0
+        var currentAsciiRun = 0
+        for (ch in stripped) {
+            when {
+                ch == '\uFFFD' || (ch.code < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') || (ch.code in 0x7F..0x9F) -> {
+                    controlOrReplacement++
+                    currentAsciiRun = 0
+                }
+                ch in '\u00A1'..'\u00FF' -> {
+                    mojibakeCount++
+                    currentAsciiRun = 0
+                }
+                ch in '\u1200'..'\u137F' -> {
+                    ethiopicCount++
+                    currentAsciiRun = 0
+                }
+                ch in 'A'..'Z' || ch in 'a'..'z' -> {
+                    asciiLetterCount++
+                    currentAsciiRun++
+                    if (currentAsciiRun > maxConsecutiveAsciiLetters) {
+                        maxConsecutiveAsciiLetters = currentAsciiRun
+                    }
+                }
+                else -> currentAsciiRun = 0
+            }
+        }
+        if (controlOrReplacement > 0) return true
+        if (mojibakeCount >= 2) return true
+        if (mojibakeCount == 1 && ethiopicCount == 0 && asciiLetterCount < 4) return true
+
+        // Reject lines with zero Ethiopic text and no real 2+ letter word (pure coordinates/symbols)
+        if (ethiopicCount == 0 && maxConsecutiveAsciiLetters < 2) return true
+
+        // Reject lines where >35% of non-space chars are bizarre punctuation/symbols
+        val nonSpace = stripped.count { !it.isWhitespace() }
+        if (nonSpace > 0) {
+            val cleanChars = stripped.count { ch ->
+                ch.isLetterOrDigit() || ch in '\u1200'..'\u137F' || ch in ".,:-/()•[]\"'%&+#"
+            }
+            if (cleanChars.toFloat() / nonSpace.toFloat() < 0.65f) return true
+        }
+        return false
+    }
+
+    /**
+     * Filters any PDF/binary noise lines out of stored or extracted text for safe UI display.
+     */
+    fun sanitizeDisplayText(raw: String): String {
+        if (raw.isBlank()) return ""
+        return raw.lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !isPdfOrBinaryNoiseLine(it) }
+            .joinToString("\n")
+    }
+
     private fun extractPdfText(bytes: ByteArray): String {
         return try {
             val latinContent = String(bytes, StandardCharsets.ISO_8859_1)
-            val collected = StringBuilder()
+            val inflatedStreams = mutableListOf<String>()
 
-            // 1. Scan literal text operators from uncompressed PDF sections (linear O(N), zero regex backtracking)
-            collectPdfStringsLinear(latinContent, collected)
-
-            // 2. Iteratively locate stream..endstream blocks and inflate FlateDecode streams safely
+            // 1. Locate stream..endstream blocks and safely inflate FlateDecode streams
             var cursor = 0
             var streamsProcessed = 0
-            val maxStreams = 80
-            while (cursor < latinContent.length && streamsProcessed < maxStreams && collected.length < MAX_EXTRACTED_CHARS) {
+            val maxStreams = 140
+            while (cursor < latinContent.length && streamsProcessed < maxStreams) {
                 val streamIdx = latinContent.indexOf("stream", cursor)
                 if (streamIdx < 0) break
                 var dataStart = streamIdx + 6
@@ -884,77 +1014,425 @@ object AnnualPlanAnalyzer {
 
                 streamsProcessed++
                 val rawStreamBytes = latinContent.substring(dataStart, endIdx).toByteArray(StandardCharsets.ISO_8859_1)
-                val inflated = tryInflateBytes(rawStreamBytes) ?: continue
-                val text = String(inflated, StandardCharsets.ISO_8859_1)
-                if (text.contains("Tj") || text.contains("TJ")) {
-                    collectPdfStringsLinear(text, collected)
-                } else {
-                    val utf = String(inflated, StandardCharsets.UTF_8)
-                    if (isMostlyReadableText(utf)) {
-                        collected.append(utf.take(MAX_EXTRACTED_CHARS - collected.length)).append('\n')
-                    }
+                val inflated = tryInflateBytes(rawStreamBytes)
+                if (inflated != null && inflated.isNotEmpty()) {
+                    inflatedStreams.add(String(inflated, StandardCharsets.ISO_8859_1))
                 }
             }
 
-            val result = collected.toString()
-                .replace(Regex("""[ \t]+"""), " ")
-                .replace(Regex("""\n{3,}"""), "\n\n")
-                .trim()
-            if (isMostlyReadableText(result)) result else ""
+            // 2. Build merged ToUnicode CMap (decodes CIDFont hex strings for Amharic/Ethiopic & Unicode PDFs)
+            val toUnicodeMap = mutableMapOf<Int, String>()
+            parseToUnicodeCMap(latinContent, toUnicodeMap)
+            inflatedStreams.forEach { streamText ->
+                if (streamText.contains("beginbfchar") || streamText.contains("beginbfrange")) {
+                    parseToUnicodeCMap(streamText, toUnicodeMap)
+                }
+            }
+
+            // 3. Extract ONLY real text operators (Tj, TJ, ', ") inside BT..ET / text streams
+            // NEVER dump raw vector graphics or font-outline streams!
+            val collected = StringBuilder()
+            collectPdfTextOperators(latinContent, toUnicodeMap, collected)
+            for (streamText in inflatedStreams) {
+                if (collected.length >= MAX_EXTRACTED_CHARS) break
+                if (streamText.contains("beginbfchar") || streamText.contains("beginbfrange")) continue
+                if (streamText.contains("Tj") || streamText.contains("TJ") || streamText.contains("BT")) {
+                    collectPdfTextOperators(streamText, toUnicodeMap, collected)
+                }
+            }
+
+            val sanitized = sanitizeDisplayText(
+                collected.toString()
+                    .replace(Regex("""[ \t]+"""), " ")
+                    .replace(Regex("""\n{3,}"""), "\n\n")
+                    .trim()
+            )
+            if (isMostlyReadableText(sanitized)) sanitized else ""
         } catch (_: Throwable) {
             ""
         }
     }
 
     /**
-     * Linear O(N) scanner for PDF literal text strings `(text) Tj` / `'` / `"`
-     * avoiding Java Regex recursive backtracking StackOverflowError on large PDFs.
+     * Parses PDF ToUnicode CMap `beginbfchar` and `beginbfrange` sections into [outMap].
      */
-    private fun collectPdfStringsLinear(streamText: String, out: StringBuilder) {
+    private fun parseToUnicodeCMap(text: String, outMap: MutableMap<Int, String>) {
+        // Parse beginbfchar ... endbfchar
+        var pos = 0
+        while (pos < text.length && outMap.size < 32_000) {
+            val start = text.indexOf("beginbfchar", pos)
+            if (start < 0) break
+            val end = text.indexOf("endbfchar", start + 11)
+            if (end < 0) break
+            val block = text.substring(start + 11, end)
+            var i = 0
+            while (i < block.length) {
+                val h1Start = block.indexOf('<', i)
+                if (h1Start < 0) break
+                val h1End = block.indexOf('>', h1Start + 1)
+                if (h1End < 0) break
+                val h2Start = block.indexOf('<', h1End + 1)
+                if (h2Start < 0) break
+                val h2End = block.indexOf('>', h2Start + 1)
+                if (h2End < 0) break
+                val srcHex = block.substring(h1Start + 1, h1End).trim()
+                val dstHex = block.substring(h2Start + 1, h2End).trim()
+                val code = srcHex.toIntOrNull(16)
+                val unicodeStr = decodeUtf16BeHex(dstHex)
+                if (code != null && unicodeStr.isNotEmpty()) {
+                    outMap[code] = unicodeStr
+                }
+                i = h2End + 1
+            }
+            pos = end + 9
+        }
+
+        // Parse beginbfrange ... endbfrange
+        pos = 0
+        while (pos < text.length && outMap.size < 32_000) {
+            val start = text.indexOf("beginbfrange", pos)
+            if (start < 0) break
+            val end = text.indexOf("endbfrange", start + 12)
+            if (end < 0) break
+            val block = text.substring(start + 12, end)
+            var i = 0
+            while (i < block.length) {
+                val h1Start = block.indexOf('<', i)
+                if (h1Start < 0) break
+                val h1End = block.indexOf('>', h1Start + 1)
+                if (h1End < 0) break
+                val h2Start = block.indexOf('<', h1End + 1)
+                if (h2Start < 0) break
+                val h2End = block.indexOf('>', h2Start + 1)
+                if (h2End < 0) break
+                val startCode = block.substring(h1Start + 1, h1End).trim().toIntOrNull(16)
+                val endCode = block.substring(h2Start + 1, h2End).trim().toIntOrNull(16)
+
+                var j = h2End + 1
+                while (j < block.length && block[j].isWhitespace()) j++
+                if (j >= block.length) break
+
+                if (block[j] == '[') {
+                    val arrEnd = block.indexOf(']', j + 1)
+                    if (arrEnd < 0) break
+                    if (startCode != null && endCode != null && endCode >= startCode && (endCode - startCode) <= 2048) {
+                        var k = j + 1
+                        var curCode = startCode
+                        while (k < arrEnd && curCode <= endCode) {
+                            val hs = block.indexOf('<', k)
+                            if (hs < 0 || hs >= arrEnd) break
+                            val he = block.indexOf('>', hs + 1)
+                            if (he < 0 || he >= arrEnd) break
+                            val uni = decodeUtf16BeHex(block.substring(hs + 1, he).trim())
+                            if (uni.isNotEmpty()) outMap[curCode] = uni
+                            curCode++
+                            k = he + 1
+                        }
+                    }
+                    i = arrEnd + 1
+                } else if (block[j] == '<') {
+                    val h3End = block.indexOf('>', j + 1)
+                    if (h3End < 0) break
+                    val dstHex = block.substring(j + 1, h3End).trim()
+                    val baseUni = dstHex.toIntOrNull(16)
+                    if (startCode != null && endCode != null && baseUni != null && endCode >= startCode && (endCode - startCode) <= 2048) {
+                        for (offset in 0..(endCode - startCode)) {
+                            val chCode = baseUni + offset
+                            if (chCode in 0x20..0xFFFF) {
+                                outMap[startCode + offset] = chCode.toChar().toString()
+                            }
+                        }
+                    }
+                    i = h3End + 1
+                } else {
+                    i = j + 1
+                }
+            }
+            pos = end + 10
+        }
+    }
+
+    private fun decodeUtf16BeHex(hexInput: String): String {
+        val hex = hexInput.filter { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+        if (hex.length < 2) return ""
+        val sb = StringBuilder()
+        var idx = 0
+        if (hex.length >= 4 && hex.length % 4 == 0) {
+            while (idx + 4 <= hex.length) {
+                val cp = hex.substring(idx, idx + 4).toIntOrNull(16) ?: 0
+                if (cp >= 0x20 || cp == 0x0A || cp == 0x09) {
+                    sb.append(cp.toChar())
+                }
+                idx += 4
+            }
+        } else {
+            while (idx + 2 <= hex.length) {
+                val cp = hex.substring(idx, idx + 2).toIntOrNull(16) ?: 0
+                if (cp >= 0x20) sb.append(cp.toChar())
+                idx += 2
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun decodePdfHexString(rawHex: String, toUnicodeMap: Map<Int, String>): String {
+        val hex = rawHex.filter { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+        if (hex.length < 2) return ""
+        // UTF-16BE with BOM
+        if (hex.startsWith("FEFF", ignoreCase = true) && hex.length >= 8) {
+            return decodeUtf16BeHex(hex.substring(4))
+        }
+        val sb = StringBuilder()
+        if (toUnicodeMap.isNotEmpty()) {
+            // Try 2-byte CID chunks first (standard for Identity-H / Amharic Unicode PDFs)
+            if (hex.length >= 4 && hex.length % 4 == 0) {
+                var matched2 = 0
+                val total2 = hex.length / 4
+                val sb2 = StringBuilder()
+                var i = 0
+                while (i + 4 <= hex.length) {
+                    val code = hex.substring(i, i + 4).toIntOrNull(16) ?: -1
+                    val mapped = toUnicodeMap[code]
+                    if (mapped != null) {
+                        sb2.append(mapped)
+                        matched2++
+                    }
+                    i += 4
+                }
+                if (matched2 > 0 && matched2 * 2 >= total2) {
+                    return sb2.toString()
+                }
+            }
+            // Try 1-byte CID chunks
+            var matched1 = 0
+            val total1 = hex.length / 2
+            var i = 0
+            while (i + 2 <= hex.length) {
+                val code = hex.substring(i, i + 2).toIntOrNull(16) ?: -1
+                val mapped = toUnicodeMap[code]
+                if (mapped != null) {
+                    sb.append(mapped)
+                    matched1++
+                }
+                i += 2
+            }
+            if (matched1 > 0 && matched1 * 2 >= total1) {
+                return sb.toString()
+            }
+        }
+        // Fallback: direct 2-byte Unicode (Ethiopic U+1200..U+137F or ASCII 0x0020..0x007E)
+        if (hex.length >= 4 && hex.length % 4 == 0) {
+            val candidate = StringBuilder()
+            var valid = 0
+            var i = 0
+            while (i + 4 <= hex.length) {
+                val cp = hex.substring(i, i + 4).toIntOrNull(16) ?: 0
+                if (cp in 0x20..0x7E || cp in 0x1200..0x137F) {
+                    candidate.append(cp.toChar())
+                    valid++
+                }
+                i += 4
+            }
+            if (valid > 0 && valid * 4 >= hex.length / 2) {
+                return candidate.toString()
+            }
+        }
+        return ""
+    }
+
+    private fun decodePdfLiteralString(raw: String, toUnicodeMap: Map<Int, String>): String {
+        if (raw.isEmpty()) return ""
+        if (raw.length >= 2 && raw[0].code == 0xFE && raw[1].code == 0xFF) {
+            val sb = StringBuilder()
+            var i = 2
+            while (i + 1 < raw.length) {
+                val cp = ((raw[i].code and 0xFF) shl 8) or (raw[i + 1].code and 0xFF)
+                if (cp >= 0x20 || cp == 0x0A || cp == 0x09) sb.append(cp.toChar())
+                i += 2
+            }
+            return sb.toString()
+        }
+        val bytes = raw.toByteArray(StandardCharsets.ISO_8859_1)
+        val utf8 = String(bytes, StandardCharsets.UTF_8)
+        if (!utf8.contains('\uFFFD') && utf8.any { it in '\u1200'..'\u137F' || it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' }) {
+            return utf8
+        }
+        if (toUnicodeMap.isNotEmpty() && bytes.size >= 2 && bytes.size % 2 == 0) {
+            val sb = StringBuilder()
+            var matched = 0
+            var i = 0
+            while (i + 1 < bytes.size) {
+                val cid = ((bytes[i].toInt() and 0xFF) shl 8) or (bytes[i + 1].toInt() and 0xFF)
+                val mapped = toUnicodeMap[cid]
+                if (mapped != null) {
+                    sb.append(mapped)
+                    matched++
+                }
+                i += 2
+            }
+            if (matched > 0) return sb.toString()
+        }
+        return raw.filter { it.code in 0x20..0x7E || it == '\n' || it == '\t' }
+    }
+
+    /**
+     * Linear O(N) scanner for PDF text operators (`(text) Tj`, `<hex> Tj`, `[...] TJ`, `'`, `"`)
+     * with ToUnicode CMap decoding and zero regex backtracking.
+     */
+    private fun collectPdfTextOperators(
+        streamText: String,
+        toUnicodeMap: Map<Int, String>,
+        out: StringBuilder
+    ) {
         val len = streamText.length
         var i = 0
-        val token = StringBuilder()
-        while (i < len && out.length < MAX_EXTRACTED_CHARS) {
-            if (streamText[i] == '(') {
-                i++
-                token.clear()
-                var depth = 1
-                var escaped = false
-                while (i < len && depth > 0 && token.length < 4096) {
-                    val ch = streamText[i]
-                    if (escaped) {
-                        when (ch) {
-                            'n', 'r' -> token.append('\n')
-                            't' -> token.append(' ')
-                            else -> token.append(ch)
+
+        fun readLiteralString(): String {
+            // Assumes streamText[i] == '('
+            i++
+            val token = StringBuilder()
+            var depth = 1
+            var escaped = false
+            while (i < len && depth > 0 && token.length < 4096) {
+                val ch = streamText[i]
+                if (escaped) {
+                    when (ch) {
+                        'n', 'r' -> token.append('\n')
+                        't' -> token.append(' ')
+                        in '0'..'7' -> {
+                            var oct = ch - '0'
+                            var digits = 1
+                            while (digits < 3 && i + 1 < len && streamText[i + 1] in '0'..'7') {
+                                i++
+                                oct = (oct shl 3) or (streamText[i] - '0')
+                                digits++
+                            }
+                            token.append((oct and 0xFF).toChar())
                         }
-                        escaped = false
-                    } else if (ch == '\\') {
-                        escaped = true
-                    } else if (ch == '(') {
-                        depth++
-                        token.append(ch)
-                    } else if (ch == ')') {
-                        depth--
-                        if (depth > 0) token.append(ch)
+                        else -> token.append(ch)
+                    }
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '(') {
+                    depth++
+                    token.append(ch)
+                } else if (ch == ')') {
+                    depth--
+                    if (depth > 0) token.append(ch)
+                } else {
+                    token.append(ch)
+                }
+                i++
+            }
+            return decodePdfLiteralString(token.toString(), toUnicodeMap)
+        }
+
+        fun readHexString(): String {
+            // Assumes streamText[i] == '<' and next != '<'
+            val end = streamText.indexOf('>', i + 1)
+            if (end < 0 || end - i > 8192) {
+                i++
+                return ""
+            }
+            val hex = streamText.substring(i + 1, end)
+            i = end + 1
+            return decodePdfHexString(hex, toUnicodeMap)
+        }
+
+        while (i < len && out.length < MAX_EXTRACTED_CHARS) {
+            when (streamText[i]) {
+                '(' -> {
+                    val decoded = readLiteralString()
+                    var j = i
+                    while (j < len && streamText[j].isWhitespace()) j++
+                    val isTextOp = (j + 1 < len && streamText[j] == 'T' && streamText[j + 1] == 'j') ||
+                        (j < len && (streamText[j] == '\'' || streamText[j] == '"'))
+                    if (isTextOp && decoded.isNotBlank()) {
+                        out.append(decoded)
+                        if (j < len && (streamText[j] == '\'' || streamText[j] == '"')) {
+                            out.append('\n')
+                        } else {
+                            out.append(' ')
+                        }
+                        i = if (streamText[j] == 'T') j + 2 else j + 1
+                    }
+                }
+                '<' -> {
+                    if (i + 1 < len && streamText[i + 1] == '<') {
+                        i += 2
                     } else {
-                        token.append(ch)
+                        val decoded = readHexString()
+                        var j = i
+                        while (j < len && streamText[j].isWhitespace()) j++
+                        val isTextOp = (j + 1 < len && streamText[j] == 'T' && streamText[j + 1] == 'j') ||
+                            (j < len && (streamText[j] == '\'' || streamText[j] == '"'))
+                        if (isTextOp && decoded.isNotBlank()) {
+                            out.append(decoded)
+                            if (j < len && (streamText[j] == '\'' || streamText[j] == '"')) {
+                                out.append('\n')
+                            } else {
+                                out.append(' ')
+                            }
+                            i = if (streamText[j] == 'T') j + 2 else j + 1
+                        }
+                    }
+                }
+                '[' -> {
+                    // Parse TJ array: [ (abc) -180 <0041> ] TJ
+                    i++
+                    val arrBuf = StringBuilder()
+                    var iterations = 0
+                    while (i < len && streamText[i] != ']' && iterations < 4096) {
+                        iterations++
+                        when {
+                            streamText[i] == '(' -> arrBuf.append(readLiteralString())
+                            streamText[i] == '<' && (i + 1 >= len || streamText[i + 1] != '<') -> arrBuf.append(readHexString())
+                            streamText[i] == '-' || streamText[i].isDigit() -> {
+                                val numStart = i
+                                if (streamText[i] == '-') i++
+                                while (i < len && (streamText[i].isDigit() || streamText[i] == '.')) i++
+                                val kern = streamText.substring(numStart, i).toDoubleOrNull() ?: 0.0
+                                // Large negative kerning in PDF TJ represents a word space
+                                if (kern <= -120.0 && arrBuf.isNotEmpty() && !arrBuf.endsWith(" ")) {
+                                    arrBuf.append(' ')
+                                }
+                            }
+                            else -> i++
+                        }
+                    }
+                    if (i < len && streamText[i] == ']') i++
+                    var j = i
+                    while (j < len && streamText[j].isWhitespace()) j++
+                    if (j + 1 < len && streamText[j] == 'T' && streamText[j + 1] == 'J') {
+                        val segment = arrBuf.toString().trim()
+                        if (segment.isNotBlank()) {
+                            out.append(segment).append(' ')
+                        }
+                        i = j + 2
+                    }
+                }
+                'T' -> {
+                    if (i + 1 < len && (streamText[i + 1] == '*' || streamText[i + 1] == 'd' || streamText[i + 1] == 'D' || streamText[i + 1] == 'm')) {
+                        val beforeOk = i == 0 || streamText[i - 1].isWhitespace()
+                        val afterOk = i + 2 >= len || streamText[i + 2].isWhitespace()
+                        if (beforeOk && afterOk && out.isNotEmpty() && !out.endsWith("\n")) {
+                            out.append('\n')
+                        }
                     }
                     i++
                 }
-                // Check if followed by Tj, ', or "
-                var j = i
-                while (j < len && streamText[j].isWhitespace()) j++
-                val isTextOp = (j + 1 < len && streamText[j] == 'T' && streamText[j + 1] == 'j') ||
-                    (j < len && (streamText[j] == '\'' || streamText[j] == '"'))
-                if (isTextOp) {
-                    val cleaned = token.toString().trim()
-                    if (cleaned.isNotBlank()) {
-                        out.append(cleaned).append('\n')
+                'E' -> {
+                    if (i + 1 < len && streamText[i + 1] == 'T') {
+                        val beforeOk = i == 0 || streamText[i - 1].isWhitespace()
+                        val afterOk = i + 2 >= len || streamText[i + 2].isWhitespace()
+                        if (beforeOk && afterOk && out.isNotEmpty() && !out.endsWith("\n")) {
+                            out.append('\n')
+                        }
                     }
+                    i++
                 }
-            } else {
-                i++
+                else -> i++
             }
         }
     }
@@ -992,7 +1470,8 @@ object AnnualPlanAnalyzer {
         val readable = sample.count { ch ->
             ch.isLetterOrDigit() || ch.isWhitespace() || ch in ".,:-/()•[]\"'%፩፪፫፬፭፮፯፰፱፲" || ch in '\u1200'..'\u137F'
         }
-        return readable.toFloat() / sample.length.toFloat() >= 0.65f
+        val hasRealLetters = sample.any { it in '\u1200'..'\u137F' || it in 'A'..'Z' || it in 'a'..'z' }
+        return hasRealLetters && (readable.toFloat() / sample.length.toFloat() >= 0.70f)
     }
 
     private fun unescapeXml(raw: String): String =

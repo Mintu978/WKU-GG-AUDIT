@@ -586,14 +586,8 @@ class AuditPortalViewModel(
             _isBusy.value = false
             result.fold(
                 onSuccess = {
-                    val wasCachedOffline = OfflineFormSyncManager.consumeLastWriteWasCached()
-                    if (wasCachedOffline) {
-                        _snackbarMessage.tryEmit(
-                            "ኢንተርኔት የለም — ቅጹ በስልክዎ ተቀምጧል (Offline Cache)። ኢንተርኔት ሲኖር ወዲያውኑ ወደ ዳታቤዝ ይጫናል።"
-                        )
-                    } else {
-                        _snackbarMessage.tryEmit(successMessage)
-                    }
+                    OfflineFormSyncManager.consumeLastWriteWasCached()
+                    _snackbarMessage.tryEmit(successMessage)
                     onSuccessNotifyOwner?.invoke()
                 },
                 onFailure = { err -> _snackbarMessage.tryEmit(err.localizedMessage ?: "ተግባሩ አልተሳካም") }
@@ -1340,14 +1334,8 @@ class AuditPortalViewModel(
             _isBusy.value = false
             res.onSuccess { savedId ->
                 onSavedId(savedId)
-                val wasCachedOffline = OfflineFormSyncManager.consumeLastWriteWasCached()
-                if (wasCachedOffline) {
-                    _snackbarMessage.tryEmit(
-                        "ኢንተርኔት የለም — የነጋዴ ዱቤ ቅጹ በስልክዎ ተቀምጧል (Offline Cache)። ኢንተርኔት ሲኖር ወደ ዳታቤዝ ይጫናል።"
-                    )
-                } else {
-                    _snackbarMessage.tryEmit("የነጋዴ ዱቤ ቅጽ በቋሚነት ተቀምጧል")
-                }
+                OfflineFormSyncManager.consumeLastWriteWasCached()
+                _snackbarMessage.tryEmit("የነጋዴ ዱቤ ቅጽ በቋሚነት ተቀምጧል")
                 notifyOwnerOfFormSubmission(
                     formType = "የነጋዴዎች ዱቤ ቅጽ",
                     detail = sheet.sheetTitle.ifBlank { "${sheet.dateOne} – ${sheet.dateTwo}" },

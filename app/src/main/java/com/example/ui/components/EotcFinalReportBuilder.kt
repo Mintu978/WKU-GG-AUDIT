@@ -719,12 +719,12 @@ private fun buildAnnualBreakdownForUnit(
     var budgetTotal = 0.0
 
     matchingDocs.forEach { doc ->
-        doc.extractedPlan.lines()
+        com.example.utils.AnnualPlanAnalyzer.sanitizeDisplayText(doc.extractedPlan).lines()
             .map { cleanActivityLine(it) }
             .filter { it.isNotBlank() && it.length >= 2 }
             .forEach { activities.add(it) }
 
-        doc.extractedBudget.lines()
+        com.example.utils.AnnualPlanAnalyzer.sanitizeDisplayText(doc.extractedBudget).lines()
             .map { it.trim().removePrefix("•").removePrefix("-").trim() }
             .filter { it.isNotBlank() }
             .forEach { budgetLines.add(it) }
@@ -1384,7 +1384,10 @@ fun buildMkEotcFinalPdfSections(
         part3Depts.add("$unitHeader — ከዕቅድ ጋር መጣጣም፡ ${rel.alignmentLevel.labelAmharic}")
         if (rel.annualDocuments.isNotEmpty()) {
             rel.annualDocuments.forEach { doc ->
-                val planSnippet = doc.extractedPlan.replace("\n", " ").take(240)
+                val planSnippet = com.example.utils.AnnualPlanAnalyzer
+                    .sanitizeDisplayText(doc.extractedPlan)
+                    .replace("\n", " ")
+                    .take(240)
                 part3Depts.add("   • የዓመቱ ዕቅድ ሰነድ (${doc.documentTitle.ifBlank { doc.fileName }})፡ ${planSnippet.ifBlank { "ተጭኗል" }}")
             }
         }

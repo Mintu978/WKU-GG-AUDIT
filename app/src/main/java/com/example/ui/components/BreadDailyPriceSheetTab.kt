@@ -89,7 +89,7 @@ fun BreadDailyPriceSheetTab(
     // Interactive Form 1 inputs
     var editingReportId by remember { mutableStateOf<String?>(null) }
     var reportDate by remember { mutableStateOf(com.example.utils.EthiopianCalendarUtils.todayFormatted()) }
-    var weekNumber by remember { mutableStateOf("1") }
+    var weekNumber by remember { mutableStateOf("") }
     var monthLabel by remember { mutableStateOf(com.example.utils.EthiopianCalendarUtils.currentMonthAmharic()) }
     var totalIssuedText by remember { mutableStateOf("") }
     var givenToNeedyText by remember { mutableStateOf("") }
@@ -127,9 +127,17 @@ fun BreadDailyPriceSheetTab(
     fun aggregateMerchantsForDate(targetDate: String): Map<Int, MerchantTierAggregate> {
         val cleanDate = targetDate.trim()
         if (cleanDate.isBlank()) return emptyMap()
+        val selectedWeek = weekNumber.toLongOrNull()
         val result = mutableMapOf<Int, MerchantTierAggregate>()
         merchantLogs
-            .filter { it.reportDate.trim() == cleanDate }
+            .filter { log ->
+                if (log.reportDate.trim() != cleanDate) return@filter false
+                val logExplicitWeek = log.dailyReportId
+                    .takeIf { it.startsWith("week_") }
+                    ?.removePrefix("week_")
+                    ?.toLongOrNull()
+                selectedWeek == null || logExplicitWeek == null || logExplicitWeek == selectedWeek
+            }
             .forEach { log ->
                 val unitPrice = parseMerchantBreadPriceBirr(log)
                 if (unitPrice <= 0.0) return@forEach
@@ -224,8 +232,13 @@ fun BreadDailyPriceSheetTab(
         lastSyncedDateKey = currentDate
     }
 
-    LaunchedEffect(reportDate, merchantLogs, priceInputs.toList()) {
+    LaunchedEffect(reportDate, weekNumber, merchantLogs, priceInputs.toList()) {
         applyMerchantDeltaSync()
+    }
+    LaunchedEffect(weekNumber) {
+        if (weekNumber.isNotBlank() && merchantState.activeSheetId.isBlank()) {
+            merchantState.weekNumber = weekNumber
+        }
     }
 
     fun resetFormInputs() {
@@ -403,7 +416,7 @@ fun BreadDailyPriceSheetTab(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             ) {
                                 Text(
-                                    text = "በማስተካከል ላይ: $reportDate (${weekNumber}ኛ ሳምንት)",
+                                    text = "በማስተካከል ላይ: $reportDate (${weekNumber.ifBlank { "1" }}ኛ ሳምንት)",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface,
@@ -438,11 +451,14 @@ fun BreadDailyPriceSheetTab(
                         )
                         OutlinedTextField(
                             value = weekNumber,
-                            onValueChange = { weekNumber = it.filter(Char::isDigit) },
-                            label = { Text("ሳምንት #", fontSize = 11.sp) },
+                            onValueChange = { weekNumber = it.filter(Char::isDigit).take(2) },
+                            label = { Text("ሳምንት", fontSize = 11.sp) },
+                            placeholder = { Text("ለምሳሌ 1", fontSize = 11.sp) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(0.75f)
+                            modifier = Modifier
+                                .weight(0.8f)
+                                .testTag("form3_week_input")
                         )
                         OutlinedTextField(
                             value = monthLabel,
@@ -842,7 +858,7 @@ fun BreadDailyPriceSheetTab(
                         }
                         listOf(
                             "1. ዕለታዊ የኦዲትና ምዘና ማጠቃለያ" to listOf(
-                                "ቀን፡ ${reportDate.trim()} | ሳምንት፡ ${weekNumber}ኛ (${monthLabel.trim()})",
+                                "ቀን፡ ${reportDate.trim()} | ሳምንት፡ ${weekNumber.ifBlank { "1" }}ኛ (${monthLabel.trim()})",
                                 "ጠቅላላ በዕለቱ የወጣ የዳቦ ብዛት፡ $effectiveIssued | ለነዳያን የተሰጠ ዳቦ፡ $givenToNeedyVal | የተሸጠ ዳቦ፡ $computedSoldCount"
                             ),
                             "2. በዋጋ ደረጃ የተከፋፈለ የዳቦ ሽያጭና የዱቤ መዝገብ" to tierLines,
@@ -909,8 +925,9 @@ fun BreadDailyPriceSheetTab(
             merchantSheets = merchantSheets,
             onSettleMerchantDube = onSettleMerchantDube,
             onSaveMerchantSheet = onSaveMerchantSheet,
-            syncDateButtonLabel = "የክፍል 1 ቀን ($reportDate) ወደ ነጋዴ ዱቤ አምጣ",
-            onSyncWithDailyDate = { reportDate }
+            syncDateButtonLabel = "የክፍል 1 ቀን ($reportDate) እና ሳምንት (${weekNumber.ifBlank { "1" }}ኛ) ወደ ነጋዴ ዱቤ አምጣ",
+            onSyncWithDailyDate = { reportDate },
+            onSyncWithDailyWeek = { weekNumber }
         )
 
         // SAVED OFFICIAL DAILY SLIPS

@@ -84,10 +84,12 @@ fun AnnualPlanScheduleDashboardSection(
                 doc.departmentId == dept.id ||
                     (dept.amharicName.isNotBlank() && doc.departmentName.equals(dept.amharicName, ignoreCase = true))
             }
-            val workDesc = dept.workDescription.ifBlank {
-                docsForDept.firstOrNull { it.workDescription.isNotBlank() }?.workDescription
-                    ?: dept.budgetIntendedAim
-            }.trim()
+            val workDesc = AnnualPlanAnalyzer.sanitizeDisplayText(
+                dept.workDescription.ifBlank {
+                    docsForDept.firstOrNull { it.workDescription.isNotBlank() }?.workDescription
+                        ?: dept.budgetIntendedAim
+                }
+            ).trim()
             val entries = docsForDept.flatMap { doc ->
                 val items = AnnualPlanAnalyzer.resolveDocumentScheduledItems(doc)
                 items.map { item ->
@@ -127,7 +129,9 @@ fun AnnualPlanScheduleDashboardSection(
         }
         orphanDocs.groupBy { it.departmentId.ifBlank { it.departmentName } }.forEach { (key, docs) ->
             val first = docs.first()
-            val workDesc = docs.firstOrNull { it.workDescription.isNotBlank() }?.workDescription.orEmpty().trim()
+            val workDesc = AnnualPlanAnalyzer.sanitizeDisplayText(
+                docs.firstOrNull { it.workDescription.isNotBlank() }?.workDescription.orEmpty()
+            ).trim()
             val entries = docs.flatMap { doc ->
                 val items = AnnualPlanAnalyzer.resolveDocumentScheduledItems(doc)
                 items.map { item ->

@@ -315,9 +315,15 @@ fun DepartmentAnnualPlanBudgetDocumentsCard(
                                             color = ComplianceEmerald
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
-                                        if (doc.workDescription.isNotBlank()) {
+                                        val cleanWorkDesc = remember(doc.workDescription) {
+                                            AnnualPlanAnalyzer.sanitizeDisplayText(doc.workDescription)
+                                        }
+                                        val cleanPlanText = remember(doc.extractedPlan) {
+                                            AnnualPlanAnalyzer.sanitizeDisplayText(doc.extractedPlan)
+                                        }
+                                        if (cleanWorkDesc.isNotBlank()) {
                                             Text(
-                                                text = "የክፍሉ የሥራ መግለጫ፡ ${doc.workDescription}",
+                                                text = "የክፍሉ የሥራ መግለጫ፡ $cleanWorkDesc",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = MaterialTheme.colorScheme.onSurface
@@ -325,7 +331,13 @@ fun DepartmentAnnualPlanBudgetDocumentsCard(
                                             Spacer(modifier = Modifier.height(4.dp))
                                         }
                                         Text(
-                                            text = doc.extractedPlan.ifBlank { "የዕቅድ ዝርዝር አልተጻፈም።" },
+                                            text = cleanPlanText.ifBlank {
+                                                if (doc.extractedPlan.isNotBlank()) {
+                                                    "የዚህ PDF ሰነድ ጽሑፍ በራስ-ሰር ሊነበብ አልቻለም፤ እባክዎ ሰርዘው እንደገና ይጫኑ ወይም የዕቅዱን ዝርዝር በእጅ ያስገቡ።"
+                                                } else {
+                                                    "የዕቅድ ዝርዝር አልተጻፈም።"
+                                                }
+                                            },
                                             style = MaterialTheme.typography.bodySmall
                                         )
                                         val scheduled = remember(doc.scheduledTasksJson, doc.extractedPlan) {

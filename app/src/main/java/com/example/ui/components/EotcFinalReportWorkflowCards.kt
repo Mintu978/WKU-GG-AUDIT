@@ -138,8 +138,12 @@ fun DepartmentWorkflowDetailBlock(
 
                 if (relation.annualDocuments.isNotEmpty()) {
                     relation.annualDocuments.forEach { doc ->
+                        val cleanPlan = com.example.utils.AnnualPlanAnalyzer
+                            .sanitizeDisplayText(doc.extractedPlan)
+                            .ifBlank { "ሰነዱ ተጭኗል" }
+                            .take(200)
                         Text(
-                            text = "• የዓመቱ ሰነድ (${doc.documentTitle.ifBlank { doc.fileName }})፡ ${doc.extractedPlan.ifBlank { "ሰነዱ ተጭኗል" }.take(200)}",
+                            text = "• የዓመቱ ሰነድ (${doc.documentTitle.ifBlank { doc.fileName }})፡ $cleanPlan",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
