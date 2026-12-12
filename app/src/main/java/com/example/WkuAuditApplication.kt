@@ -6,20 +6,16 @@ import android.util.Log
 import androidx.work.Configuration
 import com.example.data.firestore.FirebaseBootstrapFlags
 import com.example.data.firestore.FirestoreProvider
+import com.example.data.model.AppNotificationItem
 import com.example.data.model.BroadcastNotice
 import com.example.data.model.ChatChannels
-import com.example.data.model.CourseInspectionReport
 import com.example.data.model.GroupChatMessage
-import com.example.data.model.InspectionReport
-import com.example.data.model.MonthlyActionPlan
-import com.example.data.model.MonthlyAuditSummaryReport
 import com.example.data.model.SpiritualTeaching
-import com.example.data.model.TrainingReport
 import com.example.data.model.UserRoles
 import com.example.data.model.WORKSPACE_ID
 import com.example.data.offline.OfflineFormSyncManager
+import com.example.notifications.PortalNotificationEngine
 import com.example.utils.BackgroundNotificationJobService
-import com.example.utils.FormSubmissionAlert
 import com.example.utils.SpiritualTeachingNotifier
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
@@ -110,8 +106,6 @@ class WkuAuditApplication : Application(), Configuration.Provider {
 
             runCatching { OfflineFormSyncManager.init(this@WkuAuditApplication) }
                 .onFailure { Log.w(TAG, "Failed to init OfflineFormSyncManager", it) }
-            runCatching { com.example.data.offline.OfflineFormSyncWorker.enqueueIfPending(this@WkuAuditApplication) }
-                .onFailure { Log.w(TAG, "Failed to schedule pending offline sync worker", it) }
             runCatching { BackgroundNotificationJobService.schedulePeriodic(this@WkuAuditApplication) }
                 .onFailure { Log.w(TAG, "Failed to schedule background job", it) }
         }
@@ -205,110 +199,34 @@ class WkuAuditApplication : Application(), Configuration.Provider {
                     chatListeners.add(registration)
                 }
 
-                // Real-time form submission listeners for Owner & Admin
+                // Single lightweight user_notifications listener for real-time Owner/Admin alerts
+                // (replaces 5 heavy full-collection form listeners to keep memory & CPU lean)
+                val knownNotifIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+                var notifInitialized = false
                 formListeners.add(
-                    db.collection("inspection_reports")
+                    db.collection("user_notifications")
                         .whereEqualTo("workspaceId", WORKSPACE_ID)
+                        .whereEqualTo("recipientUid", uid)
                         .addSnapshotListener(backgroundSnapshotExecutor) { snap, err ->
                             if (err != null || snap == null) return@addSnapshotListener
-                            val current = SpiritualTeachingNotifier.getFullUserContext(this)
-                            val alerts = snap.documents.mapNotNull { doc ->
-                                runCatching { doc.toObject(InspectionReport::class.java, est) }.getOrNull()?.let { r ->
-                                    FormSubmissionAlert(
-                                        uniqueKey = "insp_${r.id}",
-                                        formTypeLabel = "የስብሰባ ኢንስፔክሽን ቅጽ",
-                                        title = r.auditedDepartment.ifBlank { r.meetingTitle },
-                                        subtitle = r.auditorNamePlaceholder.ifBlank { r.meetingDate },
-                                        submittedByUid = r.createdBy,
-                                        createdAtSec = r.createdAt?.seconds
-                                    )
+                            val items = snap.documents.mapNotNull { doc ->
+                                runCatching { doc.toObject(AppNotificationItem::class.java, est) }.getOrNull()
+                            }
+                            if (!notifInitialized) {
+                                notifInitialized = true
+                                items.forEach { knownNotifIds.add(it.id) }
+                            } else {
+                                val unreadCount = items.count { !it.read }.coerceAtLeast(1)
+                                items.forEach { item ->
+                                    if (knownNotifIds.add(item.id) && !item.read) {
+                                        PortalNotificationEngine.dispatchNotification(
+                                            context = this,
+                                            item = item,
+                                            unreadBadgeCount = unreadCount
+                                        )
+                                    }
                                 }
                             }
-                            SpiritualTeachingNotifier.notifyNewFormSubmissionsIfAny(this, alerts, current.uid.ifBlank { uid }, current.role)
-                        }
-                )
-                formListeners.add(
-                    db.collection("course_inspection_reports")
-                        .whereEqualTo("workspaceId", WORKSPACE_ID)
-                        .addSnapshotListener(backgroundSnapshotExecutor) { snap, err ->
-                            if (err != null || snap == null) return@addSnapshotListener
-                            val current = SpiritualTeachingNotifier.getFullUserContext(this)
-                            val alerts = snap.documents.mapNotNull { doc ->
-                                runCatching { doc.toObject(CourseInspectionReport::class.java, est) }.getOrNull()?.let { c ->
-                                    FormSubmissionAlert(
-                                        uniqueKey = "course_${c.id}",
-                                        formTypeLabel = "የኮርስ ኢንስፔክሽን ቅጽ",
-                                        title = c.courseTitle.ifBlank { c.batchName.ifBlank { "የኮርስ መርሃግብር" } },
-                                        subtitle = c.auditorName.ifBlank { c.reportDate },
-                                        submittedByUid = c.createdBy,
-                                        createdAtSec = c.createdAt?.seconds
-                                    )
-                                }
-                            }
-                            SpiritualTeachingNotifier.notifyNewFormSubmissionsIfAny(this, alerts, current.uid.ifBlank { uid }, current.role)
-                        }
-                )
-                formListeners.add(
-                    db.collection("training_reports")
-                        .whereEqualTo("workspaceId", WORKSPACE_ID)
-                        .addSnapshotListener(backgroundSnapshotExecutor) { snap, err ->
-                            if (err != null || snap == null) return@addSnapshotListener
-                            val current = SpiritualTeachingNotifier.getFullUserContext(this)
-                            val alerts = snap.documents.mapNotNull { doc ->
-                                runCatching { doc.toObject(TrainingReport::class.java, est) }.getOrNull()?.let { t ->
-                                    FormSubmissionAlert(
-                                        uniqueKey = "train_${t.id}",
-                                        formTypeLabel = "የስልጠና ሪፖርት",
-                                        title = t.trainingTitle.ifBlank { t.organizerDepartment },
-                                        subtitle = t.auditorName.ifBlank { t.trainingDate },
-                                        submittedByUid = t.createdBy,
-                                        createdAtSec = t.createdAt?.seconds
-                                    )
-                                }
-                            }
-                            SpiritualTeachingNotifier.notifyNewFormSubmissionsIfAny(this, alerts, current.uid.ifBlank { uid }, current.role)
-                        }
-                )
-                formListeners.add(
-                    db.collection("monthly_audit_summaries")
-                        .whereEqualTo("workspaceId", WORKSPACE_ID)
-                        .addSnapshotListener(backgroundSnapshotExecutor) { snap, err ->
-                            if (err != null || snap == null) return@addSnapshotListener
-                            val current = SpiritualTeachingNotifier.getFullUserContext(this)
-                            val alerts = snap.documents.mapNotNull { doc ->
-                                runCatching { doc.toObject(MonthlyAuditSummaryReport::class.java, est) }.getOrNull()?.let { s ->
-                                    FormSubmissionAlert(
-                                        uniqueKey = "msum_${s.id}",
-                                        formTypeLabel = "ወርሃዊ ማጠቃለያ ሪፖርት",
-                                        title = "${s.auditMonth} ${s.fiscalYear}".trim(),
-                                        subtitle = s.leadAuditorName,
-                                        submittedByUid = s.createdBy,
-                                        createdAtSec = s.createdAt?.seconds
-                                    )
-                                }
-                            }
-                            SpiritualTeachingNotifier.notifyNewFormSubmissionsIfAny(this, alerts, current.uid.ifBlank { uid }, current.role)
-                        }
-                )
-                formListeners.add(
-                    db.collection("monthly_action_plans")
-                        .whereEqualTo("workspaceId", WORKSPACE_ID)
-                        .addSnapshotListener(backgroundSnapshotExecutor) { snap, err ->
-                            if (err != null || snap == null) return@addSnapshotListener
-                            val current = SpiritualTeachingNotifier.getFullUserContext(this)
-                            val alerts = snap.documents.mapNotNull { doc ->
-                                runCatching { doc.toObject(MonthlyActionPlan::class.java, est) }.getOrNull()?.let { p ->
-                                    FormSubmissionAlert(
-                                        uniqueKey = "mplan_${p.id}",
-                                        formTypeLabel = "ወርሐዊ የድርጊት ዕቅድ",
-                                        title = "${p.departmentName} (${p.monthAmharic})",
-                                        subtitle = p.preparedBySignature.ifBlank { p.departmentHeadName },
-                                        submittedByUid = p.createdBy,
-                                        createdAtSec = p.createdAt?.seconds
-                                    )
-                                }
-                            }
-                            SpiritualTeachingNotifier.notifyNewFormSubmissionsIfAny(this, alerts, current.uid.ifBlank { uid }, current.role)
                         }
                 )
             }

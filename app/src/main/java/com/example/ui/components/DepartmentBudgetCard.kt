@@ -465,9 +465,9 @@ private fun AddMonthlyAllocationDialog(
             }
         },
         confirmButton = {
+            val parsedAllocAmt = amountText.replace(",", "").trim().toDoubleOrNull() ?: 0.0
             Button(
                 onClick = {
-                    val amt = amountText.toDoubleOrNull() ?: 0.0
                     onSave(
                         MonthlyActionPlan(
                             departmentId = selectedDept?.id ?: "dept_audit",
@@ -476,13 +476,13 @@ private fun AddMonthlyAllocationDialog(
                             fiscalYear = fiscalYear,
                             activityTitle = activityTitle,
                             expectedOutcome = outcome.ifBlank { "ወርሐዊ የበጀት ድልድል" },
-                            plannedBudget = amt,
+                            plannedBudget = parsedAllocAmt,
                             actualProgressPercent = 0.0,
                             status = "submitted"
                         )
                     )
                 },
-                enabled = activityTitle.isNotBlank() && (amountText.toDoubleOrNull() ?: 0.0) > 0.0,
+                enabled = activityTitle.isNotBlank() && parsedAllocAmt > 0.0,
                 modifier = Modifier.testTag("save_monthly_allocation_btn")
             ) { Text("መዝግብ") }
         },
@@ -507,6 +507,7 @@ private fun AddMonthlyExpenseDialog(
     var amountText by remember { mutableStateOf("") }
     var minutesRef by remember { mutableStateOf("") }
     var unplanned by remember { mutableStateOf(false) }
+    var receiptPhotoBase64 by remember { mutableStateOf("") }
 
     val selectedDept = departments.getOrNull(selectedDeptIdx)
 
@@ -584,29 +585,36 @@ private fun AddMonthlyExpenseDialog(
                     Checkbox(checked = unplanned, onCheckedChange = { unplanned = it })
                     Text("ከዕቅድ ውጭ ወጪ", style = MaterialTheme.typography.bodySmall)
                 }
+                PhotoAttachmentPicker(
+                    label = "የወጪ ደረሰኝ ፎቶ አያይዝ",
+                    base64Image = receiptPhotoBase64,
+                    onImagePicked = { receiptPhotoBase64 = it },
+                    testTag = "dashboard_expense_receipt_picker"
+                )
             }
         },
         confirmButton = {
+            val parsedExpenseAmt = amountText.replace(",", "").trim().toDoubleOrNull() ?: 0.0
             Button(
                 onClick = {
-                    val amt = amountText.toDoubleOrNull() ?: 0.0
                     onSave(
                         FinanceLedgerEntry(
                             entryType = "expense",
-                            category = category.ifBlank { "ሌላ ወጪ" },
-                            departmentId = selectedDept?.id ?: "dept_finance_prop",
-                            departmentName = selectedDept?.amharicName ?: "ሒሳብና ንብረት ክፍል",
-                            description = description,
-                            amount = amt,
-                            entryDate = "$month $fiscalYear",
-                            minutesRef = minutesRef,
+                            category = category.trim().ifBlank { "ሌላ ወጪ" },
+                            departmentId = selectedDept?.id?.ifBlank { "dept_finance_prop" } ?: "dept_finance_prop",
+                            departmentName = selectedDept?.amharicName?.ifBlank { "ሒሳብና ንብረት ክፍል" } ?: "ሒሳብና ንብረት ክፍል",
+                            description = description.trim(),
+                            amount = parsedExpenseAmt,
+                            entryDate = "$month $fiscalYear".trim(),
+                            minutesRef = minutesRef.trim(),
                             unplannedFlag = unplanned,
-                            settledFlag = false
+                            settledFlag = false,
+                            receiptPhotoBase64 = receiptPhotoBase64
                         ),
                         month
                     )
                 },
-                enabled = description.isNotBlank() && (amountText.toDoubleOrNull() ?: 0.0) > 0.0,
+                enabled = description.isNotBlank() && parsedExpenseAmt > 0.0,
                 modifier = Modifier.testTag("save_monthly_expense_btn")
             ) { Text("መዝግብ") }
         },

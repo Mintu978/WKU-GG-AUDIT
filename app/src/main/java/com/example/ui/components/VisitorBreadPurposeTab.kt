@@ -198,8 +198,6 @@ private fun BreadPurposeDetailCard(
     testTagPrefix: String,
     onPhotoChanged: (String) -> Unit
 ) {
-    val decodedPhoto = rememberDecodedBase64Bitmap(photoBase64)
-
     PortalCard(
         accentColor = accentColor,
         modifier = Modifier.testTag("${testTagPrefix}_card")
@@ -245,18 +243,12 @@ private fun BreadPurposeDetailCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        // Show uploaded photo to ALL users if present (for non-owner; Owner uses PhotoAttachmentPicker below)
-        if (supportsPhoto && !isOwner && decodedPhoto != null) {
+        // Show uploaded photo(s) to ALL users if present (for non-owner; Owner uses PhotoAttachmentPicker below)
+        if (supportsPhoto && !isOwner && photoBase64.isNotBlank()) {
             Spacer(modifier = Modifier.height(12.dp))
-            Image(
-                bitmap = decodedPhoto,
-                contentDescription = title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(180.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .border(1.dp, accentColor.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+            MultiPhotoGalleryPreview(
+                base64Images = photoBase64,
+                label = title
             )
         }
 

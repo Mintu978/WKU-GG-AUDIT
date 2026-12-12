@@ -95,36 +95,63 @@ object AnnualPlanAnalyzer {
         ExecutiveOfficeIds.SECRETARIAT_ID to listOf("ጽሕፈት ቤት", "ጽ/ቤት", "tsihefet", "secretariat")
     )
 
+    private const val MAX_UPLOAD_READ_BYTES = 6 * 1024 * 1024 // 6 MB safe ceiling
+    private const val MAX_EXTRACTED_CHARS = 180_000
+
     fun analyzeDocumentUri(context: Context, uri: Uri): AnalyzedAnnualDocument {
         val fileName = resolveDocumentDisplayName(context, uri)
-        val lowerName = fileName.lowercase(Locale.ROOT)
-        val mime = context.contentResolver.getType(uri)?.lowercase(Locale.ROOT).orEmpty()
+        return try {
+            val lowerName = fileName.lowercase(Locale.ROOT)
+            val mime = runCatching { context.contentResolver.getType(uri)?.lowercase(Locale.ROOT).orEmpty() }
+                .getOrDefault("")
 
-        val rawBytes = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
-        }.getOrDefault(ByteArray(0))
-
-        if (rawBytes.isEmpty()) {
-            return emptyAnalyzedDocument(fileName)
-        }
-
-        val extractedRawText = when {
-            lowerName.endsWith(".docx") || mime.contains("wordprocessingml") -> extractDocxText(rawBytes)
-            lowerName.endsWith(".pdf") || mime == "application/pdf" -> extractPdfText(rawBytes)
-            mime.startsWith("text/") ||
-                mime.contains("csv") ||
-                mime.contains("json") ||
-                lowerName.endsWith(".txt") ||
-                lowerName.endsWith(".csv") ||
-                lowerName.endsWith(".tsv") ||
-                lowerName.endsWith(".json") -> rawBytes.toString(StandardCharsets.UTF_8)
-            else -> {
-                val utfCandidate = rawBytes.toString(StandardCharsets.UTF_8)
-                if (isMostlyReadableText(utfCandidate)) utfCandidate else ""
+            val rawBytes = readUriBoundedBytes(context, uri, MAX_UPLOAD_READ_BYTES)
+            if (rawBytes.isEmpty()) {
+                return emptyAnalyzedDocument(fileName)
             }
-        }
 
-        return analyzeRawText(fileName = fileName, rawText = extractedRawText)
+            val extractedRawText = when {
+                lowerName.endsWith(".docx") || mime.contains("wordprocessingml") -> extractDocxText(rawBytes)
+                lowerName.endsWith(".pdf") || mime == "application/pdf" -> extractPdfText(rawBytes)
+                mime.startsWith("text/") ||
+                    mime.contains("csv") ||
+                    mime.contains("json") ||
+                    lowerName.endsWith(".txt") ||
+                    lowerName.endsWith(".csv") ||
+                    lowerName.endsWith(".tsv") ||
+                    lowerName.endsWith(".json") ->
+                    rawBytes.toString(StandardCharsets.UTF_8).take(MAX_EXTRACTED_CHARS)
+                else -> {
+                    val utfCandidate = rawBytes.toString(StandardCharsets.UTF_8).take(MAX_EXTRACTED_CHARS)
+                    if (isMostlyReadableText(utfCandidate)) utfCandidate else ""
+                }
+            }.take(MAX_EXTRACTED_CHARS)
+
+            analyzeRawText(fileName = fileName, rawText = extractedRawText)
+        } catch (_: Throwable) {
+            // Never crash on OOM, StackOverflowError, corrupted ZIP/PDF, or revoked SAF URI
+            emptyAnalyzedDocument(fileName)
+        }
+    }
+
+    private fun readUriBoundedBytes(context: Context, uri: Uri, maxBytes: Int): ByteArray {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val bos = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (total < maxBytes) {
+                    val toRead = minOf(buf.size, maxBytes - total)
+                    val read = input.read(buf, 0, toRead)
+                    if (read <= 0) break
+                    bos.write(buf, 0, read)
+                    total += read
+                }
+                bos.toByteArray()
+            } ?: ByteArray(0)
+        } catch (_: Throwable) {
+            ByteArray(0)
+        }
     }
 
     fun analyzeRawText(fileName: String, rawText: String): AnalyzedAnnualDocument {
@@ -756,56 +783,115 @@ object AnnualPlanAnalyzer {
             .trim()
 
     private fun extractDocxText(bytes: ByteArray): String {
-        return runCatching {
+        return try {
             val sb = StringBuilder()
             ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
                     if (entry.name.equals("word/document.xml", ignoreCase = true)) {
-                        val xml = zis.readBytes().toString(StandardCharsets.UTF_8)
-                        val paragraphRegex = Regex("""<w:p\b[^>]*>(.*?)</w:p>""", RegexOption.DOT_MATCHES_ALL)
-                        val textRegex = Regex("""<w:t\b[^>]*>(.*?)</w:t>""", RegexOption.DOT_MATCHES_ALL)
-                        paragraphRegex.findAll(xml).forEach { pMatch ->
-                            val runs = textRegex.findAll(pMatch.groupValues[1])
-                                .map { unescapeXml(it.groupValues[1]) }
-                                .joinToString(" ")
-                                .replace(Regex("""\s+"""), " ")
-                                .trim()
-                            if (runs.isNotBlank()) {
-                                sb.append(runs).append('\n')
-                            }
+                        val bos = ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0
+                        val maxXmlBytes = 2 * 1024 * 1024
+                        while (total < maxXmlBytes) {
+                            val read = zis.read(buf, 0, minOf(buf.size, maxXmlBytes - total))
+                            if (read <= 0) break
+                            bos.write(buf, 0, read)
+                            total += read
                         }
+                        val xml = bos.toString(StandardCharsets.UTF_8.name())
+                        extractWordXmlParagraphs(xml, sb)
                         break
                     }
                     entry = zis.nextEntry
                 }
             }
             sb.toString().trim()
-        }.getOrDefault("")
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun extractWordXmlParagraphs(xml: String, out: StringBuilder) {
+        val len = xml.length
+        var i = 0
+        val currentParagraph = StringBuilder()
+        while (i < len && out.length < MAX_EXTRACTED_CHARS) {
+            val lt = xml.indexOf('<', i)
+            if (lt < 0) break
+            val gt = xml.indexOf('>', lt + 1)
+            if (gt < 0) break
+            val tag = xml.substring(lt + 1, gt)
+            when {
+                tag == "/w:p" -> {
+                    val line = currentParagraph.toString().trim()
+                    if (line.isNotBlank()) {
+                        out.append(line).append('\n')
+                    }
+                    currentParagraph.clear()
+                }
+                tag == "w:t" || tag.startsWith("w:t ") -> {
+                    val close = xml.indexOf("</w:t>", gt + 1)
+                    if (close > gt) {
+                        val text = unescapeXml(xml.substring(gt + 1, close))
+                        if (text.isNotEmpty()) {
+                            if (currentParagraph.isNotEmpty() && !currentParagraph.endsWith(" ")) {
+                                currentParagraph.append(' ')
+                            }
+                            currentParagraph.append(text)
+                        }
+                        i = close + 6
+                        continue
+                    }
+                }
+            }
+            i = gt + 1
+        }
+        val leftover = currentParagraph.toString().trim()
+        if (leftover.isNotBlank() && out.length < MAX_EXTRACTED_CHARS) {
+            out.append(leftover)
+        }
     }
 
     private fun extractPdfText(bytes: ByteArray): String {
-        return runCatching {
+        return try {
             val latinContent = String(bytes, StandardCharsets.ISO_8859_1)
             val collected = StringBuilder()
 
-            // Collect literal text operators from uncompressed PDF streams
-            collectPdfStrings(latinContent, collected)
+            // 1. Scan literal text operators from uncompressed PDF sections (linear O(N), zero regex backtracking)
+            collectPdfStringsLinear(latinContent, collected)
 
-            // Collect literal text operators from FlateDecode compressed streams
-            val streamRegex = Regex("""stream\r?\n(.*?)\r?\nendstream""", RegexOption.DOT_MATCHES_ALL)
-            streamRegex.findAll(latinContent).forEach { match ->
-                val rawStreamBytes = match.groupValues[1].toByteArray(StandardCharsets.ISO_8859_1)
-                val inflated = tryInflateBytes(rawStreamBytes)
-                if (inflated != null) {
-                    val text = String(inflated, StandardCharsets.ISO_8859_1)
-                    if (text.contains("Tj") || text.contains("TJ")) {
-                        collectPdfStrings(text, collected)
-                    } else {
-                        val utf = String(inflated, StandardCharsets.UTF_8)
-                        if (isMostlyReadableText(utf)) {
-                            collected.append(utf).append('\n')
-                        }
+            // 2. Iteratively locate stream..endstream blocks and inflate FlateDecode streams safely
+            var cursor = 0
+            var streamsProcessed = 0
+            val maxStreams = 80
+            while (cursor < latinContent.length && streamsProcessed < maxStreams && collected.length < MAX_EXTRACTED_CHARS) {
+                val streamIdx = latinContent.indexOf("stream", cursor)
+                if (streamIdx < 0) break
+                var dataStart = streamIdx + 6
+                if (dataStart < latinContent.length && latinContent[dataStart] == '\r') dataStart++
+                if (dataStart < latinContent.length && latinContent[dataStart] == '\n') {
+                    dataStart++
+                } else {
+                    cursor = streamIdx + 6
+                    continue
+                }
+                val endIdx = latinContent.indexOf("endstream", dataStart)
+                if (endIdx < 0) break
+                cursor = endIdx + 9
+                val streamLen = endIdx - dataStart
+                if (streamLen !in 8..(512 * 1024)) continue
+
+                streamsProcessed++
+                val rawStreamBytes = latinContent.substring(dataStart, endIdx).toByteArray(StandardCharsets.ISO_8859_1)
+                val inflated = tryInflateBytes(rawStreamBytes) ?: continue
+                val text = String(inflated, StandardCharsets.ISO_8859_1)
+                if (text.contains("Tj") || text.contains("TJ")) {
+                    collectPdfStringsLinear(text, collected)
+                } else {
+                    val utf = String(inflated, StandardCharsets.UTF_8)
+                    if (isMostlyReadableText(utf)) {
+                        collected.append(utf.take(MAX_EXTRACTED_CHARS - collected.length)).append('\n')
                     }
                 }
             }
@@ -815,32 +901,73 @@ object AnnualPlanAnalyzer {
                 .replace(Regex("""\n{3,}"""), "\n\n")
                 .trim()
             if (isMostlyReadableText(result)) result else ""
-        }.getOrDefault("")
+        } catch (_: Throwable) {
+            ""
+        }
     }
 
-    private fun collectPdfStrings(streamText: String, out: StringBuilder) {
-        val literalRegex = Regex("""\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*(?:Tj|'|")""")
-        literalRegex.findAll(streamText).forEach { m ->
-            val unescaped = m.groupValues[1]
-                .replace("\\(", "(")
-                .replace("\\)", ")")
-                .replace("\\n", "\n")
-                .replace("\\r", "\n")
-                .replace("\\\\", "\\")
-            if (unescaped.isNotBlank()) {
-                out.append(unescaped.trim()).append('\n')
+    /**
+     * Linear O(N) scanner for PDF literal text strings `(text) Tj` / `'` / `"`
+     * avoiding Java Regex recursive backtracking StackOverflowError on large PDFs.
+     */
+    private fun collectPdfStringsLinear(streamText: String, out: StringBuilder) {
+        val len = streamText.length
+        var i = 0
+        val token = StringBuilder()
+        while (i < len && out.length < MAX_EXTRACTED_CHARS) {
+            if (streamText[i] == '(') {
+                i++
+                token.clear()
+                var depth = 1
+                var escaped = false
+                while (i < len && depth > 0 && token.length < 4096) {
+                    val ch = streamText[i]
+                    if (escaped) {
+                        when (ch) {
+                            'n', 'r' -> token.append('\n')
+                            't' -> token.append(' ')
+                            else -> token.append(ch)
+                        }
+                        escaped = false
+                    } else if (ch == '\\') {
+                        escaped = true
+                    } else if (ch == '(') {
+                        depth++
+                        token.append(ch)
+                    } else if (ch == ')') {
+                        depth--
+                        if (depth > 0) token.append(ch)
+                    } else {
+                        token.append(ch)
+                    }
+                    i++
+                }
+                // Check if followed by Tj, ', or "
+                var j = i
+                while (j < len && streamText[j].isWhitespace()) j++
+                val isTextOp = (j + 1 < len && streamText[j] == 'T' && streamText[j + 1] == 'j') ||
+                    (j < len && (streamText[j] == '\'' || streamText[j] == '"'))
+                if (isTextOp) {
+                    val cleaned = token.toString().trim()
+                    if (cleaned.isNotBlank()) {
+                        out.append(cleaned).append('\n')
+                    }
+                }
+            } else {
+                i++
             }
         }
     }
 
     private fun tryInflateBytes(compressed: ByteArray): ByteArray? {
         if (compressed.size < 4) return null
-        return runCatching {
+        return try {
             val inflater = Inflater()
             try {
                 inflater.setInput(compressed)
                 val bos = ByteArrayOutputStream()
                 val buf = ByteArray(4096)
+                val maxInflatedBytes = 256 * 1024 // 256 KB cap per stream to prevent OOM
                 while (!inflater.finished()) {
                     val count = inflater.inflate(buf)
                     if (count == 0) {
@@ -848,13 +975,15 @@ object AnnualPlanAnalyzer {
                     } else {
                         bos.write(buf, 0, count)
                     }
-                    if (bos.size() > 2 * 1024 * 1024) break
+                    if (bos.size() >= maxInflatedBytes) break
                 }
                 bos.toByteArray()
             } finally {
                 inflater.end()
             }
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun isMostlyReadableText(text: String): Boolean {

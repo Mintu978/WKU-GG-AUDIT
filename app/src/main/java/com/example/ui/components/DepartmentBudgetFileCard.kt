@@ -29,6 +29,10 @@ import com.example.ui.theme.HeritageGold
 import com.example.utils.AnnualPlanAnalyzer
 import com.example.utils.MediaAndExportUtils
 import com.example.utils.ScheduledPlanWorkItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -100,14 +104,32 @@ fun DepartmentAnnualPlanBudgetDocumentsCard(
     onDeleteDocument: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var pendingFile by remember { mutableStateOf<ParsedBudgetFile?>(null) }
+    var isParsingDocument by remember { mutableStateOf(false) }
     var deletingDoc by remember { mutableStateOf<DepartmentAnnualDocument?>(null) }
 
     val documentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            pendingFile = parseDepartmentBudgetDocument(context, uri)
+            isParsingDocument = true
+            scope.launch {
+                val parsed = withContext(Dispatchers.IO) {
+                    runCatching { parseDepartmentBudgetDocument(context, uri) }
+                        .getOrElse {
+                            ParsedBudgetFile(
+                                fileName = resolveDocumentDisplayName(context, uri),
+                                totalAmount = 0.0,
+                                intendedAim = "",
+                                summaryLines = "",
+                                parsedAutomatically = false
+                            )
+                        }
+                }
+                isParsingDocument = false
+                pendingFile = parsed
+            }
         }
     }
 
@@ -157,14 +179,25 @@ fun DepartmentAnnualPlanBudgetDocumentsCard(
             ) {
                 Button(
                     onClick = { documentLauncher.launch(arrayOf("*/*")) },
+                    enabled = !isParsingDocument,
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
                         .testTag("upload_annual_plan_budget_doc_${dept.id}")
                 ) {
-                    Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("አዲስ ሰነድ ጫን (ዕቅድና በጀት)")
+                    if (isParsingDocument) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("ሰነድ እየተነበበ ነው...")
+                    } else {
+                        Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("አዲስ ሰነድ ጫን (ዕቅድና በጀት)")
+                    }
                 }
                 OutlinedButton(
                     onClick = {
@@ -232,18 +265,18 @@ fun DepartmentAnnualPlanBudgetDocumentsCard(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                if (isOwner) {
+                                if (canManage || isOwner) {
                                     IconButton(
                                         onClick = { deletingDoc = doc },
                                         modifier = Modifier
-                                            .size(36.dp)
+                                            .size(48.dp)
                                             .testTag("delete_annual_doc_${doc.id}")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Filled.DeleteOutline,
                                             contentDescription = "ሰነድ ሰርዝ",
                                             tint = AlertCrimson,
-                                            modifier = Modifier.size(18.dp)
+                                            modifier = Modifier.size(20.dp)
                                         )
                                     }
                                 }
@@ -372,12 +405,22 @@ fun DepartmentAnnualPlanBudgetDocumentsCard(
             mutableStateOf(if (parsed.totalAmount > 0.0) parsed.totalAmount.toString() else "0")
         }
 
-        val liveAnalysis by remember(parsed.fileName, planText) {
-            derivedStateOf {
-                AnnualPlanAnalyzer.analyzeRawText(parsed.fileName, planText)
+        var liveScheduledItems by remember(parsed) { mutableStateOf(parsed.scheduledItems) }
+        var liveWorkDescription by remember(parsed) { mutableStateOf(parsed.workDescription) }
+        var liveScheduleJson by remember(parsed) { mutableStateOf(parsed.scheduledTasksJson) }
+
+        LaunchedEffect(parsed.fileName, planText) {
+            delay(250L)
+            val analyzed = withContext(Dispatchers.Default) {
+                runCatching { AnnualPlanAnalyzer.analyzeRawText(parsed.fileName, planText) }.getOrNull()
+            }
+            if (analyzed != null) {
+                liveScheduledItems = analyzed.scheduledItems.ifEmpty { parsed.scheduledItems }
+                liveWorkDescription = analyzed.workDescription.ifBlank { parsed.workDescription }
+                liveScheduleJson = analyzed.scheduledTasksJson.takeIf { it != "[]" } ?: parsed.scheduledTasksJson
             }
         }
-        val detectedScheduleCount = liveAnalysis.scheduledItems.size.takeIf { it > 0 } ?: parsed.scheduledItems.size
+        val detectedScheduleCount = liveScheduledItems.size
 
         AlertDialog(
             onDismissRequest = { pendingFile = null },
@@ -436,7 +479,7 @@ fun DepartmentAnnualPlanBudgetDocumentsCard(
                                     fontWeight = FontWeight.Bold,
                                     color = AuditSapphire
                                 )
-                                (liveAnalysis.scheduledItems.ifEmpty { parsed.scheduledItems }).take(4).forEach { item ->
+                                liveScheduledItems.take(4).forEach { item ->
                                     Text(
                                         text = "• [${item.scheduledTimeLabel}] ${item.taskTitle}",
                                         style = MaterialTheme.typography.labelSmall
@@ -466,12 +509,11 @@ fun DepartmentAnnualPlanBudgetDocumentsCard(
                 Button(
                     onClick = {
                         val finalPlan = planText.trim()
-                        val finalAnalysis = AnnualPlanAnalyzer.analyzeRawText(parsed.fileName, finalPlan)
                         val finalWorkDesc = workDescText.trim()
-                            .ifBlank { finalAnalysis.workDescription }
+                            .ifBlank { liveWorkDescription }
                             .ifBlank { parsed.workDescription }
-                        val finalScheduleJson = finalAnalysis.scheduledTasksJson
-                            .takeIf { it != "[]" }
+                        val finalScheduleJson = liveScheduleJson
+                            .takeIf { it.isNotBlank() && it != "[]" }
                             ?: parsed.scheduledTasksJson
                         onAddDocument(
                             DepartmentAnnualDocument(
@@ -530,13 +572,32 @@ fun DepartmentBudgetFilePlaceholderCard(
     onSaveBudgetFromFile: (allocatedBudget: Double, fileName: String, intendedAim: String, fileSummary: String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var pendingFile by remember { mutableStateOf<ParsedBudgetFile?>(null) }
+    var isParsingBudgetFile by remember { mutableStateOf(false) }
+    var showDeleteBudgetFileConfirm by remember { mutableStateOf(false) }
 
     val documentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            pendingFile = parseDepartmentBudgetDocument(context, uri)
+            isParsingBudgetFile = true
+            scope.launch {
+                val parsed = withContext(Dispatchers.IO) {
+                    runCatching { parseDepartmentBudgetDocument(context, uri) }
+                        .getOrElse {
+                            ParsedBudgetFile(
+                                fileName = resolveDocumentDisplayName(context, uri),
+                                totalAmount = 0.0,
+                                intendedAim = "",
+                                summaryLines = "",
+                                parsedAutomatically = false
+                            )
+                        }
+                }
+                isParsingBudgetFile = false
+                pendingFile = parsed
+            }
         }
     }
 
@@ -607,14 +668,21 @@ fun DepartmentBudgetFilePlaceholderCard(
             ) {
                 OutlinedButton(
                     onClick = { documentLauncher.launch(arrayOf("*/*")) },
+                    enabled = !isParsingBudgetFile,
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
                         .testTag("upload_dept_budget_file_${dept.id}")
                 ) {
-                    Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("የበጀት መደብ ከፋይል አዘምን")
+                    if (isParsingBudgetFile) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("ሰነድ እየተነበበ ነው...")
+                    } else {
+                        Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("የበጀት መደብ ከፋይል አዘምን")
+                    }
                 }
                 if (hasFile) {
                     OutlinedButton(
@@ -633,9 +701,38 @@ fun DepartmentBudgetFilePlaceholderCard(
                     ) {
                         Icon(Icons.Filled.Edit, contentDescription = "አስተካክል", modifier = Modifier.size(18.dp))
                     }
+                    OutlinedButton(
+                        onClick = { showDeleteBudgetFileConfirm = true },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertCrimson),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("delete_dept_budget_file_${dept.id}")
+                    ) {
+                        Icon(Icons.Filled.DeleteOutline, contentDescription = "የተጫነውን ፋይል ሰርዝ", modifier = Modifier.size(18.dp))
+                    }
                 }
             }
         }
+    }
+
+    if (showDeleteBudgetFileConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteBudgetFileConfirm = false },
+            title = { Text("የተጫነው ፋይል ይሰረዝ?") },
+            text = { Text("«${dept.budgetFileName}» የተሰኘው የተጫነ የበጀት ሰነድ ከክፍሉ ይወገዳል።") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSaveBudgetFromFile(dept.allocatedBudget, "", "", "")
+                        showDeleteBudgetFileConfirm = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson)
+                ) { Text("ፋይሉን ሰርዝ") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteBudgetFileConfirm = false }) { Text("ይቅር") }
+            }
+        )
     }
 
     pendingFile?.let { parsed ->

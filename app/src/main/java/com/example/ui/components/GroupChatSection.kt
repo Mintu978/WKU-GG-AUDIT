@@ -130,25 +130,35 @@ fun GroupChatSection(
         onDispose { stopAudio() }
     }
 
-    // Photo Picker (Zero-permission PickVisualMedia)
+    // Photo Picker (Zero-permission PickMultipleVisualMedia up to 5 photos)
     val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
+        contract = ActivityResultContracts.PickMultipleVisualMedia(MediaAndExportUtils.MAX_MULTI_PHOTOS)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
             isProcessingAttachment = true
             scope.launch {
-                val encoded = withContext(Dispatchers.IO) {
-                    MediaAndExportUtils.compressUriToBase64(context, uri)
+                val combined = withContext(Dispatchers.IO) {
+                    val existing = if (pendingAttachment?.type == "photo") {
+                        MediaAndExportUtils.splitBase64Images(pendingAttachment?.base64.orEmpty())
+                    } else emptyList()
+                    val merged = MediaAndExportUtils.compressUrisToBase64List(
+                        context = context,
+                        uris = uris,
+                        existingImages = existing,
+                        maxPhotos = MediaAndExportUtils.MAX_MULTI_PHOTOS
+                    )
+                    MediaAndExportUtils.joinBase64Images(merged, MediaAndExportUtils.MAX_MULTI_PHOTOS)
                 }
                 isProcessingAttachment = false
-                if (!encoded.isNullOrBlank()) {
+                if (combined.isNotBlank()) {
+                    val count = MediaAndExportUtils.splitBase64Images(combined).size
                     pendingAttachment = PendingChatAttachment(
                         type = "photo",
-                        fileName = "photo_${System.currentTimeMillis()}.jpg",
+                        fileName = if (count > 1) "${count}_photos_${System.currentTimeMillis()}.jpg" else "photo_${System.currentTimeMillis()}.jpg",
                         mimeType = "image/jpeg",
-                        base64 = encoded,
+                        base64 = combined,
                         localPath = "",
-                        sizeBytes = encoded.length.toLong()
+                        sizeBytes = combined.length.toLong()
                     )
                 } else {
                     Toast.makeText(context, "ፎቶውን ማዘጋጀት አልተቻለም", Toast.LENGTH_SHORT).show()
@@ -510,11 +520,7 @@ private fun GroupChatMessageBubble(
             SimpleDateFormat("MMM d • HH:mm", Locale.US).format(it)
         }.orEmpty()
     }
-    val decodedPhoto = if (message.messageType == "photo" && message.attachmentBase64.isNotBlank()) {
-        rememberDecodedBase64Bitmap(message.attachmentBase64)
-    } else {
-        null
-    }
+    val hasPhotoAttachment = message.messageType == "photo" && message.attachmentBase64.isNotBlank()
 
     Row(
         horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
@@ -582,17 +588,11 @@ private fun GroupChatMessageBubble(
                     }
                 }
 
-                // Photo Attachment
-                if (decodedPhoto != null) {
-                    Image(
-                        bitmap = decodedPhoto,
-                        contentDescription = message.attachmentName.ifBlank { "የቡድን ፎቶ" },
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(170.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+                // Photo Attachment (supports 1 to 5 photos)
+                if (hasPhotoAttachment) {
+                    MultiPhotoGalleryPreview(
+                        base64Images = message.attachmentBase64,
+                        label = message.attachmentName.ifBlank { "የቡድን ፎቶ" }
                     )
                 }
 

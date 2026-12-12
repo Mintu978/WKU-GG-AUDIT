@@ -34,6 +34,9 @@ import com.example.ui.theme.ComplianceEmerald
 import com.example.ui.theme.HeritageGold
 import com.example.ui.viewmodel.ExecutiveMetrics
 import com.example.utils.MediaAndExportUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Module 2: Gibi Gubae Budget Tracking, Per-Department Budget File Seating & Approval Photo Organizer.
@@ -53,38 +56,69 @@ fun BudgetTrackingScreen(
     onAttachBudgetRequestPhoto: (id: String, photoBase64: String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val canManage = profile.role == UserRoles.OWNER || profile.role == UserRoles.ADMIN
 
     var showEditGaDialog by remember { mutableStateOf(false) }
     var showNewRequestDialog by remember { mutableStateOf(false) }
     var previewPhotoBase64 by remember { mutableStateOf<String?>(null) }
     var photoTargetRequestId by remember { mutableStateOf<String?>(null) }
+    var photoTargetExistingBase64 by remember { mutableStateOf("") }
+    var isParsingBudgetFile by remember { mutableStateOf(false) }
+    var deletingBudgetFileDept by remember { mutableStateOf<GibiGubaeDepartment?>(null) }
 
-    // Zero-permission photo picker for attaching/updating a photo on an existing budget request
+    // Zero-permission multi-photo picker for attaching/adding photos on an existing budget request
     val existingRequestPhotoLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = MediaAndExportUtils.MAX_MULTI_PHOTOS)
+    ) { uris ->
         val reqId = photoTargetRequestId
-        if (uri != null && reqId != null) {
-            val encoded = MediaAndExportUtils.compressUriToBase64(context, uri)
-            if (!encoded.isNullOrBlank()) {
-                onAttachBudgetRequestPhoto(reqId, encoded)
+        val existingPhotos = MediaAndExportUtils.splitBase64Images(photoTargetExistingBase64)
+        photoTargetRequestId = null
+        photoTargetExistingBase64 = ""
+        if (uris.isNotEmpty() && reqId != null) {
+            scope.launch {
+                val combined = withContext(Dispatchers.IO) {
+                    MediaAndExportUtils.compressUrisToBase64List(
+                        context = context,
+                        uris = uris,
+                        existingImages = existingPhotos,
+                        maxPhotos = MediaAndExportUtils.MAX_MULTI_PHOTOS
+                    )
+                }
+                if (combined.isNotEmpty()) {
+                    onAttachBudgetRequestPhoto(reqId, MediaAndExportUtils.joinBase64Images(combined))
+                }
             }
         }
-        photoTargetRequestId = null
     }
 
-    // Zero-permission document picker for seating any department's annual budget from file
+    // Zero-permission document picker for seating any department's annual budget from file (runs on Dispatchers.IO)
     var fileTargetDept by remember { mutableStateOf<GibiGubaeDepartment?>(null) }
     var pendingDeptFile by remember { mutableStateOf<Pair<GibiGubaeDepartment, ParsedBudgetFile>?>(null) }
     val deptBudgetDocLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         val dept = fileTargetDept
-        if (uri != null && dept != null) {
-            pendingDeptFile = dept to parseDepartmentBudgetDocument(context, uri)
-        }
         fileTargetDept = null
+        if (uri != null && dept != null) {
+            isParsingBudgetFile = true
+            scope.launch {
+                val parsed = withContext(Dispatchers.IO) {
+                    runCatching { parseDepartmentBudgetDocument(context, uri) }
+                        .getOrElse {
+                            ParsedBudgetFile(
+                                fileName = "budget_file",
+                                totalAmount = 0.0,
+                                intendedAim = "",
+                                summaryLines = "",
+                                parsedAutomatically = false
+                            )
+                        }
+                }
+                isParsingBudgetFile = false
+                pendingDeptFile = dept to parsed
+            }
+        }
     }
 
     LazyColumn(
@@ -214,16 +248,32 @@ fun BudgetTrackingScreen(
                             }
                         }
                         if (canManage) {
-                            TextButton(
-                                onClick = {
-                                    fileTargetDept = secretariatOffice
-                                    deptBudgetDocLauncher.launch(arrayOf("*/*"))
-                                },
-                                modifier = Modifier.testTag("budget_tab_upload_file_${secretariatOffice.id}")
-                            ) {
-                                Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(if (secHasFile) "ቀይር" else "ሰነድ ጫን")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = {
+                                        fileTargetDept = secretariatOffice
+                                        deptBudgetDocLauncher.launch(arrayOf("*/*"))
+                                    },
+                                    enabled = !isParsingBudgetFile,
+                                    modifier = Modifier.testTag("budget_tab_upload_file_${secretariatOffice.id}")
+                                ) {
+                                    Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(if (secHasFile) "ቀይር" else "ሰነድ ጫን")
+                                }
+                                if (secHasFile) {
+                                    IconButton(
+                                        onClick = { deletingBudgetFileDept = secretariatOffice },
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.DeleteOutline,
+                                            contentDescription = "የተጫነውን ፋይል ሰርዝ",
+                                            tint = AlertCrimson,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -295,16 +345,32 @@ fun BudgetTrackingScreen(
                             }
                         }
                         if (canManage) {
-                            TextButton(
-                                onClick = {
-                                    fileTargetDept = dept
-                                    deptBudgetDocLauncher.launch(arrayOf("*/*"))
-                                },
-                                modifier = Modifier.testTag("budget_tab_upload_file_${dept.id}")
-                            ) {
-                                Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(if (hasFile) "ቀይር" else "ሰነድ ጫን")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = {
+                                        fileTargetDept = dept
+                                        deptBudgetDocLauncher.launch(arrayOf("*/*"))
+                                    },
+                                    enabled = !isParsingBudgetFile,
+                                    modifier = Modifier.testTag("budget_tab_upload_file_${dept.id}")
+                                ) {
+                                    Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(if (hasFile) "ቀይር" else "ሰነድ ጫን")
+                                }
+                                if (hasFile) {
+                                    IconButton(
+                                        onClick = { deletingBudgetFileDept = dept },
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.DeleteOutline,
+                                            contentDescription = "የተጫነውን ፋይል ሰርዝ",
+                                            tint = AlertCrimson,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -339,8 +405,6 @@ fun BudgetTrackingScreen(
                     "rejected" -> AlertCrimson
                     else -> HeritageGold
                 }
-                val photoBitmap = rememberDecodedBase64Bitmap(req.docPhotoBase64)
-
                 PortalCard(accentColor = statusColor) {
                     Row(
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -359,48 +423,28 @@ fun BudgetTrackingScreen(
                         Text("ቃለ ጉባኤ: ${req.minutesRef}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
 
-                    // Uploaded photo evidence preview (clickable for full-screen view)
+                    // Uploaded photo evidence preview (supports multiple photos + adding more)
+                    val attachedPhotos = remember(req.docPhotoBase64) {
+                        MediaAndExportUtils.splitBase64Images(req.docPhotoBase64)
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
-                    if (photoBitmap != null) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(150.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { previewPhotoBase64 = req.docPhotoBase64 }
-                                .testTag("budget_req_photo_preview_${req.id}")
-                        ) {
-                            Box(modifier = Modifier.fillMaxSize()) {
-                                Image(
-                                    bitmap = photoBitmap,
-                                    contentDescription = "የበጀት ጥያቄ ፎቶ",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                                    shape = RoundedCornerShape(50),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(8.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        Icon(Icons.Filled.ZoomIn, contentDescription = null, modifier = Modifier.size(14.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("ፎቶ እይ", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                            }
-                        }
-                    } else if (canManage) {
+                    if (attachedPhotos.isNotEmpty()) {
+                        MultiPhotoGalleryPreview(
+                            base64Images = req.docPhotoBase64,
+                            label = "የበጀት ጥያቄ ፎቶ",
+                            onPhotoClick = { previewPhotoBase64 = it },
+                            onRemovePhoto = if (canManage) { idxToRemove ->
+                                val remaining = attachedPhotos.filterIndexed { i, _ -> i != idxToRemove }
+                                onAttachBudgetRequestPhoto(req.id, MediaAndExportUtils.joinBase64Images(remaining))
+                            } else null
+                        )
+                    }
+                    if (canManage && attachedPhotos.size < MediaAndExportUtils.MAX_MULTI_PHOTOS) {
+                        Spacer(modifier = Modifier.height(6.dp))
                         OutlinedButton(
                             onClick = {
                                 photoTargetRequestId = req.id
+                                photoTargetExistingBase64 = req.docPhotoBase64
                                 existingRequestPhotoLauncher.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
@@ -412,7 +456,10 @@ fun BudgetTrackingScreen(
                         ) {
                             Icon(Icons.Filled.AddAPhoto, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("የበጀት ጥያቄ ፎቶ ጫን")
+                            Text(
+                                if (attachedPhotos.isEmpty()) "የበጀት ጥያቄ ፎቶ ጫን (ብዙ ፎቶ ይቻላል)"
+                                else "+ ተጨማሪ ፎቶ ጨምር (${attachedPhotos.size}/${MediaAndExportUtils.MAX_MULTI_PHOTOS})"
+                            )
                         }
                     }
 
@@ -555,7 +602,7 @@ fun BudgetTrackingScreen(
             },
             confirmButton = {
                 Button(onClick = {
-                    onUpdateGaBudget(amountText.toDoubleOrNull() ?: 0.0, minutesText)
+                    onUpdateGaBudget(amountText.replace(",", "").trim().toDoubleOrNull() ?: 0.0, minutesText)
                     showEditGaDialog = false
                 }) { Text("አስቀምጥ") }
             },
@@ -658,7 +705,7 @@ fun BudgetTrackingScreen(
                                     departmentId = selectedDept?.id ?: "dept_audit",
                                     departmentName = selectedDept?.amharicName ?: "ኦዲትና ኢንስፔክሽን ክፍል",
                                     lineItem = lineItem,
-                                    requestedAmount = amount.toDoubleOrNull() ?: 0.0,
+                                    requestedAmount = amount.replace(",", "").trim().toDoubleOrNull() ?: 0.0,
                                     purpose = purpose,
                                     minutesRef = minutesRef,
                                     docPhotoBase64 = photoBase64
@@ -672,6 +719,30 @@ fun BudgetTrackingScreen(
                 ) { Text("መዝግብ") }
             },
             dismissButton = { TextButton(onClick = { showNewRequestDialog = false }) { Text("ይቅር") } }
+        )
+    }
+
+    deletingBudgetFileDept?.let { dept ->
+        AlertDialog(
+            onDismissRequest = { deletingBudgetFileDept = null },
+            title = { Text("የተጫነው የበጀት ፋይል ይሰረዝ?") },
+            text = {
+                Text(
+                    "የ«${dept.amharicName}» የተጫነ የበጀት ሰነድ («${dept.budgetFileName}») ይወገዳል። የተመደበው በጀት ቁጥር (${MediaAndExportUtils.formatBirr(dept.allocatedBudget)}) አይጠፋም።"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateDepartmentBudgetFromFile(dept.id, dept.allocatedBudget, "", "", "")
+                        deletingBudgetFileDept = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson)
+                ) { Text("ሰርዝ") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingBudgetFileDept = null }) { Text("ይቅር") }
+            }
         )
     }
 }

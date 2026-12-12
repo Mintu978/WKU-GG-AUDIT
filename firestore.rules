@@ -36,6 +36,14 @@ service cloud.firestore {
         get(/databases/$(database)/documents/system_settings/global).data.ownerUid.size() > 0;
     }
 
+    function getOwnerUid() {
+      return (exists(/databases/$(database)/documents/system_settings/global) &&
+        'ownerUid' in get(/databases/$(database)/documents/system_settings/global).data &&
+        get(/databases/$(database)/documents/system_settings/global).data.ownerUid is string)
+        ? get(/databases/$(database)/documents/system_settings/global).data.ownerUid
+        : '';
+    }
+
     function isBootstrappedOwner() {
       return isSignedIn() &&
         'email_verified' in request.auth.token &&
@@ -272,7 +280,7 @@ service cloud.firestore {
         data.plannedBudget is number && data.plannedBudget >= 0 &&
         data.actualProgressPercent is number && data.actualProgressPercent >= 0 && data.actualProgressPercent <= 100 &&
         data.status in ['draft', 'submitted', 'reviewed', 'completed'] &&
-        isValidOptionalString(data, 'attachmentBase64', 250000) &&
+        isValidOptionalString(data, 'attachmentBase64', 600000) &&
         isValidOptionalString(data, 'departmentHeadName', 120) &&
         isValidOptionalString(data, 'preparedDate', 40) &&
         isValidOptionalString(data, 'monthlyObjective', 1000) &&
@@ -298,7 +306,7 @@ service cloud.firestore {
         data.requestedAmount is number && data.requestedAmount >= 0 &&
         data.purpose is string && data.purpose.size() >= 1 && data.purpose.size() <= 1000 &&
         data.minutesRef is string && data.minutesRef.size() <= 120 &&
-        isValidOptionalString(data, 'docPhotoBase64', 250000) &&
+        isValidOptionalString(data, 'docPhotoBase64', 600000) &&
         data.status in ['pending', 'approved', 'rejected'] &&
         data.auditorCompliant is bool &&
         isValidOptionalString(data, 'auditorNotes', 1000) &&
@@ -365,7 +373,7 @@ service cloud.firestore {
         data.minutesRef is string && data.minutesRef.size() <= 120 &&
         data.unplannedFlag is bool &&
         data.settledFlag is bool &&
-        isValidOptionalString(data, 'receiptPhotoBase64', 250000) &&
+        isValidOptionalString(data, 'receiptPhotoBase64', 600000) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -399,7 +407,7 @@ service cloud.firestore {
         data.tierBreakdown is string && data.tierBreakdown.size() <= 500 &&
         data.totalRevenueBirr is number && data.totalRevenueBirr >= 0 &&
         data.bankDepositedBirr is number && data.bankDepositedBirr >= 0 &&
-        isValidOptionalString(data, 'depositSlipBase64', 250000) &&
+        isValidOptionalString(data, 'depositSlipBase64', 600000) &&
         data.auditorOnDuty is string && data.auditorOnDuty.size() <= 120 &&
         data.handoverConfirmed is bool &&
         data.handoverReceiver is string && data.handoverReceiver.size() <= 120 &&
@@ -496,7 +504,7 @@ service cloud.firestore {
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
         data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
         data.bodyText is string && data.bodyText.size() <= 8000 &&
-        isValidOptionalString(data, 'photoBase64', 250000) &&
+        isValidOptionalString(data, 'photoBase64', 600000) &&
         isValidOptionalString(data, 'audioUrl', 1000) &&
         isValidOptionalString(data, 'audioBase64', 600000) &&
         isValidOptionalString(data, 'audioLocalPath', 400) &&
@@ -713,7 +721,7 @@ service cloud.firestore {
         data.gapsAndChallenges is string && data.gapsAndChallenges.size() <= 2000 &&
         data.recommendations is string && data.recommendations.size() <= 2000 &&
         data.overallRating in ['excellent', 'good', 'needs_improvement'] &&
-        isValidOptionalString(data, 'attachmentBase64', 250000) &&
+        isValidOptionalString(data, 'attachmentBase64', 600000) &&
         data.auditorName is string && data.auditorName.size() <= 120 &&
         data.approverName is string && data.approverName.size() <= 120 &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
@@ -1325,7 +1333,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['scheduledTasksJson', 'updatedAt']))
         );
 
-      allow delete: if isOwner() && isValidId(docId);
+      allow delete: if isAdminOrOwner() && isValidId(docId);
     }
 
     // 24. Monthly Consolidated Internal Audit Summary Reports (Owner/Admin anytime; Auditors create & edit OWN within 5 hours; Owner delete)
@@ -1436,7 +1444,8 @@ service cloud.firestore {
         isValidId(notificationId) &&
         (
           isApprovedMember() ||
-          (isVisitor() && incoming().recipientUid == request.auth.uid)
+          (isVisitor() && incoming().recipientUid == request.auth.uid) ||
+          (getOwnerUid().size() > 0 && incoming().recipientUid == getOwnerUid())
         ) &&
         incoming().keys().hasAll(['workspaceId', 'recipientUid', 'category', 'title', 'body', 'read', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['workspaceId', 'recipientUid', 'category', 'title', 'body', 'senderName', 'senderUid', 'threadKey', 'deepLinkRoute', 'deepLinkChannel', 'deepLinkTargetId', 'imageBase64', 'read', 'createdAt', 'updatedAt']) &&

@@ -808,8 +808,8 @@ class AuditRepository(
                     "gaMinutesRef" to settings.gaMinutesRef.trim().take(120),
                     "totalPlanPointsTarget" to settings.totalPlanPointsTarget.coerceAtLeast(0.0),
                     "breadPriceTiers" to settings.breadPriceTiers.trim().take(200).ifBlank { "9,10,11,12,15" },
-                    "breadNeedySupportPhotoBase64" to settings.breadNeedySupportPhotoBase64.take(350000),
-                    "breadNeedyFeedingPhotoBase64" to settings.breadNeedyFeedingPhotoBase64.take(350000),
+                    "breadNeedySupportPhotoBase64" to com.example.utils.MediaAndExportUtils.capJoinedBase64Images(settings.breadNeedySupportPhotoBase64, 345_000),
+                    "breadNeedyFeedingPhotoBase64" to com.example.utils.MediaAndExportUtils.capJoinedBase64Images(settings.breadNeedyFeedingPhotoBase64, 345_000),
                     "gibiGubaeVision" to settings.gibiGubaeVision.trim().take(2000),
                     "gibiGubaeMission" to settings.gibiGubaeMission.trim().take(2000),
                     "gibiGubaeObjectives" to settings.gibiGubaeObjectives.trim().take(4000),
@@ -852,8 +852,8 @@ class AuditRepository(
                     "gaMinutesRef" to settings.gaMinutesRef.trim().take(120),
                     "totalPlanPointsTarget" to settings.totalPlanPointsTarget.coerceAtLeast(0.0),
                     "breadPriceTiers" to settings.breadPriceTiers.trim().take(200).ifBlank { "9,10,11,12,15" },
-                    "breadNeedySupportPhotoBase64" to settings.breadNeedySupportPhotoBase64.take(350000),
-                    "breadNeedyFeedingPhotoBase64" to settings.breadNeedyFeedingPhotoBase64.take(350000),
+                    "breadNeedySupportPhotoBase64" to com.example.utils.MediaAndExportUtils.capJoinedBase64Images(settings.breadNeedySupportPhotoBase64, 345_000),
+                    "breadNeedyFeedingPhotoBase64" to com.example.utils.MediaAndExportUtils.capJoinedBase64Images(settings.breadNeedyFeedingPhotoBase64, 345_000),
                     "gibiGubaeVision" to settings.gibiGubaeVision.trim().take(2000),
                     "gibiGubaeMission" to settings.gibiGubaeMission.trim().take(2000),
                     "gibiGubaeObjectives" to settings.gibiGubaeObjectives.trim().take(4000),
@@ -898,6 +898,49 @@ class AuditRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Ensures `system_settings/global.ownerUid` is populated whenever the Owner opens the app,
+     * so every member and visitor can deliver real-time form-submission notifications to the Owner.
+     */
+    suspend fun ensureOwnerUidInSettings(ownerUid: String, ownerEmail: String) {
+        if (ownerUid.isBlank()) return
+        runCatching {
+            val docRef = db.collection("system_settings").document("global")
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                val existingUid = snap.getString("ownerUid").orEmpty()
+                if (existingUid.isBlank()) {
+                    docRef.update(
+                        mapOf(
+                            "ownerUid" to ownerUid,
+                            "ownerEmail" to ownerEmail.trim().take(200),
+                            "updatedBy" to ownerUid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            } else {
+                docRef.set(
+                    mapOf(
+                        "workspaceId" to WORKSPACE_ID,
+                        "fiscalYear" to "2019 ዓ.ም",
+                        "leaderTitle" to "የኦዲትና ኢንስፔክሽን ክፍል ኃላፊ",
+                        "leaderNamePlaceholder" to "[Editable Leader Name]",
+                        "gaApprovedBudget" to 0.0,
+                        "gaMinutesRef" to "",
+                        "totalPlanPointsTarget" to 100.0,
+                        "breadPriceTiers" to "9,10,11,12,15",
+                        "ownerUid" to ownerUid,
+                        "ownerEmail" to ownerEmail.trim().take(200),
+                        "updatedBy" to ownerUid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
         }
     }
 
@@ -1507,7 +1550,10 @@ class AuditRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (plan.attachmentBase64.isNotBlank()) {
-                payload["attachmentBase64"] = plan.attachmentBase64.take(250000)
+                payload["attachmentBase64"] = com.example.utils.MediaAndExportUtils.capJoinedBase64Images(
+                    plan.attachmentBase64,
+                    590_000
+                )
             }
             OfflineFormSyncManager.setDocument(
                 db = db,
@@ -1554,7 +1600,10 @@ class AuditRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (plan.attachmentBase64.isNotBlank()) {
-                payload["attachmentBase64"] = plan.attachmentBase64.take(250000)
+                payload["attachmentBase64"] = com.example.utils.MediaAndExportUtils.capJoinedBase64Images(
+                    plan.attachmentBase64,
+                    590_000
+                )
             }
             OfflineFormSyncManager.updateDocument(
                 db = db,
@@ -1611,7 +1660,12 @@ class AuditRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (req.docPhotoBase64.isNotBlank()) payload["docPhotoBase64"] = req.docPhotoBase64.take(250000)
+            if (req.docPhotoBase64.isNotBlank()) {
+                payload["docPhotoBase64"] = com.example.utils.MediaAndExportUtils.capJoinedBase64Images(
+                    req.docPhotoBase64,
+                    590_000
+                )
+            }
             if (req.auditorNotes.isNotBlank()) payload["auditorNotes"] = req.auditorNotes.take(1000)
             OfflineFormSyncManager.setDocument(
                 db = db,
@@ -1672,7 +1726,10 @@ class AuditRepository(
                 collection = "budget_requests",
                 documentId = requestId,
                 updates = mapOf(
-                    "docPhotoBase64" to docPhotoBase64.take(250000),
+                    "docPhotoBase64" to com.example.utils.MediaAndExportUtils.capJoinedBase64Images(
+                        docPhotoBase64,
+                        590_000
+                    ),
                     "updatedAt" to FieldValue.serverTimestamp()
                 ),
                 labelAmharic = "የበጀት ጥያቄ ፎቶ ማያያዝ"
@@ -2342,7 +2399,10 @@ class AuditRepository(
                     "gapsAndChallenges" to report.gapsAndChallenges.trim().take(2000),
                     "recommendations" to report.recommendations.trim().take(2000),
                     "overallRating" to safeRating,
-                    "attachmentBase64" to report.attachmentBase64.take(240000),
+                    "attachmentBase64" to com.example.utils.MediaAndExportUtils.capJoinedBase64Images(
+                        report.attachmentBase64,
+                        590_000
+                    ),
                     "auditorName" to report.auditorName.trim().take(120),
                     "approverName" to report.approverName.trim().take(120),
                     "createdBy" to uid,
@@ -2389,7 +2449,10 @@ class AuditRepository(
                     "gapsAndChallenges" to report.gapsAndChallenges.trim().take(2000),
                     "recommendations" to report.recommendations.trim().take(2000),
                     "overallRating" to safeRating,
-                    "attachmentBase64" to report.attachmentBase64.take(240000),
+                    "attachmentBase64" to com.example.utils.MediaAndExportUtils.capJoinedBase64Images(
+                        report.attachmentBase64,
+                        590_000
+                    ),
                     "auditorName" to report.auditorName.trim().take(120),
                     "approverName" to report.approverName.trim().take(120),
                     "updatedAt" to FieldValue.serverTimestamp()

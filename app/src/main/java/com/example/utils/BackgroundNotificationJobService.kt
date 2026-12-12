@@ -10,18 +10,15 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.example.data.firestore.FirestoreProvider
+import com.example.data.model.AppNotificationItem
 import com.example.data.model.BroadcastNotice
 import com.example.data.model.ChatChannels
-import com.example.data.model.CourseInspectionReport
 import com.example.data.model.GroupChatMessage
-import com.example.data.model.InspectionReport
-import com.example.data.model.MonthlyActionPlan
-import com.example.data.model.MonthlyAuditSummaryReport
 import com.example.data.model.SpiritualTeaching
-import com.example.data.model.TrainingReport
 import com.example.data.model.UserRoles
 import com.example.data.model.WORKSPACE_ID
 import com.example.data.offline.OfflineFormSyncManager
+import com.example.notifications.PortalNotificationEngine
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.Source
@@ -57,9 +54,11 @@ class BackgroundNotificationJobService : JobService() {
                     val db = FirestoreProvider.getInstance(appContext)
                     val est = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
 
-                    // 1. Flush any offline cached forms first while network is available
-                    runCatching {
-                        OfflineFormSyncManager.syncPendingNow(db)
+                    // 1. Flush offline cached forms ONLY if non-empty and not already syncing
+                    if (OfflineFormSyncManager.pendingCount.value > 0 && !OfflineFormSyncManager.isSyncing.value) {
+                        runCatching {
+                            OfflineFormSyncManager.syncPendingNow(db)
+                        }
                     }
 
                     // 2. Poll latest role-scoped notifications
@@ -144,101 +143,31 @@ class BackgroundNotificationJobService : JobService() {
                             }
                         }
 
+                        // Poll user_notifications in 1 lightweight query for all form submissions & alerts
                         runCatching {
-                            withTimeout(12_000L) {
-                                val allForms = mutableListOf<FormSubmissionAlert>()
-
-                                db.collection("inspection_reports")
+                            withTimeout(10_000L) {
+                                val notifSnap = db.collection("user_notifications")
                                     .whereEqualTo("workspaceId", WORKSPACE_ID)
-                                    .get(Source.SERVER).await().documents.forEach { doc ->
-                                        runCatching { doc.toObject(InspectionReport::class.java, est) }.getOrNull()?.let { r ->
-                                            allForms.add(
-                                                FormSubmissionAlert(
-                                                    uniqueKey = "insp_${r.id}",
-                                                    formTypeLabel = "የስብሰባ ኢንስፔክሽን ቅጽ",
-                                                    title = r.auditedDepartment.ifBlank { r.meetingTitle },
-                                                    subtitle = r.auditorNamePlaceholder.ifBlank { r.meetingDate },
-                                                    submittedByUid = r.createdBy,
-                                                    createdAtSec = r.createdAt?.seconds
-                                                )
-                                            )
-                                        }
+                                    .whereEqualTo("recipientUid", effectiveUid)
+                                    .get(Source.SERVER)
+                                    .await()
+                                val unread = notifSnap.documents.mapNotNull { doc ->
+                                    runCatching { doc.toObject(AppNotificationItem::class.java, est) }.getOrNull()
+                                }.filter { !it.read }
+                                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+                                if (unread.isNotEmpty()) {
+                                    val latest = unread.first()
+                                    val prefs = appContext.getSharedPreferences("wku_bg_notif_seen", Context.MODE_PRIVATE)
+                                    val lastDispatched = prefs.getString("last_notif_id_$effectiveUid", "")
+                                    if (latest.id != lastDispatched) {
+                                        prefs.edit().putString("last_notif_id_$effectiveUid", latest.id).apply()
+                                        PortalNotificationEngine.dispatchNotification(
+                                            context = appContext,
+                                            item = latest,
+                                            unreadBadgeCount = unread.size
+                                        )
                                     }
-
-                                db.collection("course_inspection_reports")
-                                    .whereEqualTo("workspaceId", WORKSPACE_ID)
-                                    .get(Source.SERVER).await().documents.forEach { doc ->
-                                        runCatching { doc.toObject(CourseInspectionReport::class.java, est) }.getOrNull()?.let { c ->
-                                            allForms.add(
-                                                FormSubmissionAlert(
-                                                    uniqueKey = "course_${c.id}",
-                                                    formTypeLabel = "የኮርስ ኢንስፔክሽን ቅጽ",
-                                                    title = c.courseTitle.ifBlank { c.batchName.ifBlank { "የኮርስ መርሃግብር" } },
-                                                    subtitle = c.auditorName.ifBlank { c.reportDate },
-                                                    submittedByUid = c.createdBy,
-                                                    createdAtSec = c.createdAt?.seconds
-                                                )
-                                            )
-                                        }
-                                    }
-
-                                db.collection("training_reports")
-                                    .whereEqualTo("workspaceId", WORKSPACE_ID)
-                                    .get(Source.SERVER).await().documents.forEach { doc ->
-                                        runCatching { doc.toObject(TrainingReport::class.java, est) }.getOrNull()?.let { t ->
-                                            allForms.add(
-                                                FormSubmissionAlert(
-                                                    uniqueKey = "train_${t.id}",
-                                                    formTypeLabel = "የስልጠና ሪፖርት",
-                                                    title = t.trainingTitle.ifBlank { t.organizerDepartment },
-                                                    subtitle = t.auditorName.ifBlank { t.trainingDate },
-                                                    submittedByUid = t.createdBy,
-                                                    createdAtSec = t.createdAt?.seconds
-                                                )
-                                            )
-                                        }
-                                    }
-
-                                db.collection("monthly_audit_summaries")
-                                    .whereEqualTo("workspaceId", WORKSPACE_ID)
-                                    .get(Source.SERVER).await().documents.forEach { doc ->
-                                        runCatching { doc.toObject(MonthlyAuditSummaryReport::class.java, est) }.getOrNull()?.let { s ->
-                                            allForms.add(
-                                                FormSubmissionAlert(
-                                                    uniqueKey = "msum_${s.id}",
-                                                    formTypeLabel = "ወርሃዊ ማጠቃለያ ሪፖርት",
-                                                    title = "${s.auditMonth} ${s.fiscalYear}".trim(),
-                                                    subtitle = s.leadAuditorName,
-                                                    submittedByUid = s.createdBy,
-                                                    createdAtSec = s.createdAt?.seconds
-                                                )
-                                            )
-                                        }
-                                    }
-
-                                db.collection("monthly_action_plans")
-                                    .whereEqualTo("workspaceId", WORKSPACE_ID)
-                                    .get(Source.SERVER).await().documents.forEach { doc ->
-                                        runCatching { doc.toObject(MonthlyActionPlan::class.java, est) }.getOrNull()?.let { p ->
-                                            allForms.add(
-                                                FormSubmissionAlert(
-                                                    uniqueKey = "mplan_${p.id}",
-                                                    formTypeLabel = "ወርሐዊ የድርጊት ዕቅድ",
-                                                    title = "${p.departmentName} (${p.monthAmharic})",
-                                                    subtitle = p.preparedBySignature.ifBlank { p.departmentHeadName },
-                                                    submittedByUid = p.createdBy,
-                                                    createdAtSec = p.createdAt?.seconds
-                                                )
-                                            )
-                                        }
-                                    }
-
-                                SpiritualTeachingNotifier.notifyNewFormSubmissionsIfAny(
-                                    context = appContext,
-                                    forms = allForms,
-                                    currentUserId = effectiveUid,
-                                    currentUserRole = savedRole
-                                )
+                                }
                             }
                         }
                     }

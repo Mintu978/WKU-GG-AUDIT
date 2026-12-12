@@ -81,15 +81,22 @@ class OfflineFormSyncWorker(
                     .build()
                 val request = OneTimeWorkRequestBuilder<OfflineFormSyncWorker>()
                     .setConstraints(constraints)
-                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 20, TimeUnit.SECONDS)
                     .build()
                 WorkManager.getInstance(appCtx).enqueueUniqueWork(
                     UNIQUE_WORK_NAME,
-                    ExistingWorkPolicy.REPLACE,
+                    ExistingWorkPolicy.KEEP,
                     request
                 )
             }.onFailure { err ->
                 Log.w(TAG, "Unable to enqueue OfflineFormSyncWorker", err)
+            }
+        }
+
+        fun cancel(context: Context) {
+            runCatching {
+                WorkManager.getInstance(context.applicationContext)
+                    .cancelUniqueWork(UNIQUE_WORK_NAME)
             }
         }
 
@@ -98,6 +105,8 @@ class OfflineFormSyncWorker(
             OfflineFormSyncManager.ensureQueueLoadedSync(appCtx)
             if (OfflineFormSyncManager.pendingCount.value > 0) {
                 enqueue(appCtx)
+            } else {
+                cancel(appCtx)
             }
         }
     }

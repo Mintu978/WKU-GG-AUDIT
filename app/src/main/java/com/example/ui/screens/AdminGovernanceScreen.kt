@@ -893,6 +893,8 @@ private fun OwnerSettingsPanel(
                 label = "የግቢ ጉባኤ አርማ ቀይር",
                 base64Image = customLogo,
                 onImagePicked = { customLogo = it },
+                allowMultiple = false,
+                maxPhotos = 1,
                 testTag = "custom_logo_picker"
             )
 

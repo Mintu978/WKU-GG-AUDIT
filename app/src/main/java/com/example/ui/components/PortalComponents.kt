@@ -8,7 +8,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -16,9 +19,11 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -488,59 +493,270 @@ fun SectionHeader(
 }
 
 /**
- * Zero-permission Android Photo Picker attachment button + compressed thumbnail preview.
+ * Zero-permission Android Photo Picker supporting multiple photos (up to [maxPhotos])
+ * with compressed thumbnail gallery, per-photo removal, and full-screen tap-to-zoom preview.
+ * Stores photos backward-compatibly in a single Base64-encoded string via [MediaAndExportUtils.joinBase64Images].
  */
 @Composable
 fun PhotoAttachmentPicker(
     label: String,
     base64Image: String,
     onImagePicked: (String) -> Unit,
-    testTag: String = "photo_picker_button"
+    testTag: String = "photo_picker_button",
+    allowMultiple: Boolean = true,
+    maxPhotos: Int = MediaAndExportUtils.MAX_MULTI_PHOTOS
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val launcher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
+    val effectiveMax = if (allowMultiple) maxPhotos.coerceIn(2, MediaAndExportUtils.MAX_MULTI_PHOTOS) else 1
+    val photos = remember(base64Image) { MediaAndExportUtils.splitBase64Images(base64Image) }
+
+    var isProcessing by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var zoomedPhoto by remember { mutableStateOf<String?>(null) }
+
+    val multiLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = effectiveMax.coerceAtLeast(2))
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            isProcessing = true
+            errorMessage = null
             scope.launch {
-                val encoded = withContext(Dispatchers.IO) {
-                    MediaAndExportUtils.compressUriToBase64(context, uri)
+                val combined = withContext(Dispatchers.IO) {
+                    MediaAndExportUtils.compressUrisToBase64List(
+                        context = context,
+                        uris = uris,
+                        existingImages = photos,
+                        maxPhotos = effectiveMax
+                    )
                 }
-                if (encoded != null) onImagePicked(encoded)
+                isProcessing = false
+                if (combined.size > photos.size) {
+                    onImagePicked(MediaAndExportUtils.joinBase64Images(combined))
+                } else {
+                    errorMessage = "የተመረጡትን ፎቶዎች ማንበብ አልተቻለም። እባክዎ ሌላ ፎቶ ይሞክሩ።"
+                }
             }
         }
     }
 
-    val previewBitmap = rememberDecodedBase64Bitmap(base64Image)
+    val singleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            isProcessing = true
+            errorMessage = null
+            scope.launch {
+                val encoded = withContext(Dispatchers.IO) {
+                    MediaAndExportUtils.compressUriToBase64(context, uri)
+                }
+                isProcessing = false
+                if (!encoded.isNullOrBlank()) {
+                    onImagePicked(encoded)
+                } else {
+                    errorMessage = "ፎቶውን ማንበብ አልተቻለም። እባክዎ ሌላ ፎቶ ይሞክሩ።"
+                }
+            }
+        }
+    }
+
+    val canAddMore = !allowMultiple || photos.size < effectiveMax
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(
             onClick = {
-                launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                errorMessage = null
+                if (allowMultiple && effectiveMax > 1) {
+                    multiLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                } else {
+                    singleLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
             },
+            enabled = !isProcessing && canAddMore,
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
                 .testTag(testTag)
         ) {
-            Icon(Icons.Filled.AddAPhoto, contentDescription = label, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(if (base64Image.isBlank()) label else "$label (ተያይዟል ✓)")
+            if (isProcessing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("ፎቶ እየተዘጋጀ ነው...")
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.AddAPhoto,
+                    contentDescription = label,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                val buttonText = when {
+                    !allowMultiple && photos.isNotEmpty() -> "$label (ተያይዟል ✓)"
+                    !allowMultiple -> label
+                    photos.isEmpty() -> "$label (ብዙ ፎቶዎችን መምረጥ ይቻላል)"
+                    photos.size >= effectiveMax -> "$label (${photos.size}/$effectiveMax ፎቶዎች ✓)"
+                    else -> "+ ተጨማሪ ፎቶ ጨምር (${photos.size}/$effectiveMax)"
+                }
+                Text(buttonText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
 
-        if (previewBitmap != null) {
-            Image(
-                bitmap = previewBitmap,
-                contentDescription = label,
-                contentScale = ContentScale.Crop,
+        if (!errorMessage.isNullOrBlank()) {
+            Text(
+                text = errorMessage.orEmpty(),
+                style = MaterialTheme.typography.labelSmall,
+                color = AlertCrimson
+            )
+        }
+
+        if (photos.isNotEmpty()) {
+            MultiPhotoGalleryPreview(
+                base64Images = base64Image,
+                label = label,
+                onPhotoClick = { zoomedPhoto = it },
+                onRemovePhoto = { indexToRemove ->
+                    val remaining = photos.filterIndexed { idx, _ -> idx != indexToRemove }
+                    onImagePicked(MediaAndExportUtils.joinBase64Images(remaining))
+                }
+            )
+        }
+    }
+
+    zoomedPhoto?.let { photo ->
+        val bmp = rememberDecodedBase64Bitmap(photo)
+        AlertDialog(
+            onDismissRequest = { zoomedPhoto = null },
+            title = { Text(label) },
+            text = {
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = label,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 180.dp, max = 420.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { zoomedPhoto = null }) { Text("ዝጋ") }
+            }
+        )
+    }
+}
+
+/**
+ * Reusable thumbnail strip for viewing single or multiple Base64 photos stored via
+ * [MediaAndExportUtils.joinBase64Images], with optional per-photo delete action.
+ */
+@Composable
+fun MultiPhotoGalleryPreview(
+    base64Images: String,
+    label: String = "ፎቶ",
+    onPhotoClick: (String) -> Unit = {},
+    onRemovePhoto: ((Int) -> Unit)? = null
+) {
+    val photos = remember(base64Images) { MediaAndExportUtils.splitBase64Images(base64Images) }
+    if (photos.isEmpty()) return
+
+    if (photos.size == 1 && onRemovePhoto == null) {
+        val singleBmp = rememberDecodedBase64Bitmap(photos.first())
+        if (singleBmp != null) {
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(140.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-            )
+                    .clickable { onPhotoClick(photos.first()) }
+            ) {
+                Image(
+                    bitmap = singleBmp,
+                    contentDescription = label,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+        return
+    }
+
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        itemsIndexed(photos, key = { idx, b64 -> "${idx}_${b64.hashCode()}" }) { idx, b64 ->
+            val thumbBmp = rememberDecodedBase64Bitmap(b64)
+            Box(
+                modifier = Modifier
+                    .size(width = 112.dp, height = 112.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                    .clickable { onPhotoClick(b64) }
+            ) {
+                if (thumbBmp != null) {
+                    Image(
+                        bitmap = thumbBmp,
+                        contentDescription = "$label ${idx + 1}",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AddAPhoto,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Photo index pill
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(4.dp)
+                ) {
+                    Text(
+                        text = "${idx + 1}/${photos.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+
+                if (onRemovePhoto != null) {
+                    Surface(
+                        color = AlertCrimson.copy(alpha = 0.92f),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp)
+                            .size(28.dp)
+                            .clickable { onRemovePhoto(idx) }
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "ፎቶ አስወግድ",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

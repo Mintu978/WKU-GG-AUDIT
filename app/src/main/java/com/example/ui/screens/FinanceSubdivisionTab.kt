@@ -1,11 +1,16 @@
 package com.example.ui.screens
 
 import java.util.Locale
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
@@ -14,6 +19,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -25,6 +32,9 @@ import com.example.ui.theme.ComplianceEmerald
 import com.example.ui.theme.HeritageGold
 import com.example.ui.viewmodel.ExecutiveMetrics
 import com.example.utils.MediaAndExportUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class FinanceSubTab(val label: String) {
     LEDGER("ገቢ/ወጪ"),
@@ -59,6 +69,8 @@ fun FinanceSubdivisionTab(
     onReviewBudgetRequest: (id: String, status: String?, compliant: Boolean, notes: String) -> Unit = { _, _, _, _ -> },
     onAttachBudgetRequestPhoto: (id: String, photoBase64: String) -> Unit = { _, _ -> },
     onAddLedgerEntry: (FinanceLedgerEntry) -> Unit,
+    onAttachLedgerPhoto: (entryId: String, photoBase64: String) -> Unit = { _, _ -> },
+    onDeleteLedgerEntry: (entryId: String) -> Unit = {},
     onToggleSettled: (entryId: String, settled: Boolean) -> Unit,
     onAddFixedAsset: (FixedAsset) -> Unit,
     onUpdateAsset: (id: String, condition: String, signed: Boolean, trimesterDate: String, yearEnd: Boolean) -> Unit,
@@ -70,6 +82,7 @@ fun FinanceSubdivisionTab(
     onOpenFinalReport: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val isOwner = profile.role == UserRoles.OWNER
     val canManage = isOwner || profile.role == UserRoles.ADMIN
     val showFinalReportCta = canManage
@@ -99,9 +112,42 @@ fun FinanceSubdivisionTab(
     }
 
     var showAddLedgerDialog by remember { mutableStateOf(false) }
+    var deletingLedgerEntry by remember { mutableStateOf<FinanceLedgerEntry?>(null) }
+    var previewLedgerPhotoBase64 by remember { mutableStateOf<String?>(null) }
+    var ledgerPhotoTargetId by remember { mutableStateOf<String?>(null) }
+    var ledgerPhotoTargetExisting by remember { mutableStateOf("") }
+    var isUploadingLedgerPhoto by remember { mutableStateOf(false) }
     var showAddAssetDialog by remember { mutableStateOf(false) }
     var editingFixedAsset by remember { mutableStateOf<FixedAsset?>(null) }
     var deletingFixedAsset by remember { mutableStateOf<FixedAsset?>(null) }
+
+    val existingLedgerPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(MediaAndExportUtils.MAX_MULTI_PHOTOS)
+    ) { uris ->
+        val targetId = ledgerPhotoTargetId
+        val existingRaw = ledgerPhotoTargetExisting
+        ledgerPhotoTargetId = null
+        ledgerPhotoTargetExisting = ""
+        if (uris.isNotEmpty() && !targetId.isNullOrBlank()) {
+            scope.launch {
+                isUploadingLedgerPhoto = true
+                val combined = withContext(Dispatchers.IO) {
+                    val existingList = MediaAndExportUtils.splitBase64Images(existingRaw)
+                    val merged = MediaAndExportUtils.compressUrisToBase64List(
+                        context = context,
+                        uris = uris,
+                        existingImages = existingList,
+                        maxPhotos = MediaAndExportUtils.MAX_MULTI_PHOTOS
+                    )
+                    MediaAndExportUtils.joinBase64Images(merged, MediaAndExportUtils.MAX_MULTI_PHOTOS)
+                }
+                isUploadingLedgerPhoto = false
+                if (combined.isNotBlank()) {
+                    onAttachLedgerPhoto(targetId, combined)
+                }
+            }
+        }
+    }
 
     var selectedPropMonth by remember { mutableStateOf("ALL") }
     var selectedPropDeptId by remember { mutableStateOf("ALL") }
@@ -207,13 +253,74 @@ fun FinanceSubdivisionTab(
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text("${entry.departmentName} • ${entry.entryDate}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(entry.description, style = MaterialTheme.typography.bodySmall)
+                                if (entry.minutesRef.isNotBlank()) {
+                                    Text("ቃለ ጉባኤ / ደረሰኝ ቁ.: ${entry.minutesRef}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+
+                                val receiptPhotos = remember(entry.receiptPhotoBase64) {
+                                    MediaAndExportUtils.splitBase64Images(entry.receiptPhotoBase64)
+                                }
+                                if (receiptPhotos.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    MultiPhotoGalleryPreview(
+                                        base64Images = entry.receiptPhotoBase64,
+                                        label = "የደረሰኝ ፎቶ",
+                                        onPhotoClick = { previewLedgerPhotoBase64 = it },
+                                        onRemovePhoto = if (canManage) { idxToRemove ->
+                                            val remaining = receiptPhotos.filterIndexed { i, _ -> i != idxToRemove }
+                                            onAttachLedgerPhoto(entry.id, MediaAndExportUtils.joinBase64Images(remaining))
+                                        } else null
+                                    )
+                                }
+                                if (canManage && receiptPhotos.size < MediaAndExportUtils.MAX_MULTI_PHOTOS) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            ledgerPhotoTargetId = entry.id
+                                            ledgerPhotoTargetExisting = entry.receiptPhotoBase64
+                                            existingLedgerPhotoLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        enabled = !isUploadingLedgerPhoto,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("attach_ledger_photo_${entry.id}")
+                                    ) {
+                                        if (isUploadingLedgerPhoto && ledgerPhotoTargetId == entry.id) {
+                                            CircularProgressIndicator(
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("ፎቶ በመጫን ላይ...")
+                                        } else {
+                                            Icon(Icons.Filled.AddAPhoto, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                if (receiptPhotos.isEmpty()) "የደረሰኝ ፎቶ ጫን (ብዙ ፎቶ ይቻላል)"
+                                                else "+ ተጨማሪ ደረሰኝ ፎቶ (${receiptPhotos.size}/${MediaAndExportUtils.MAX_MULTI_PHOTOS})"
+                                            )
+                                        }
+                                    }
+                                }
+
                                 Spacer(modifier = Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                                ) {
                                     if (entry.unplannedFlag) {
                                         StatusPill("ከዕቅድ ውጭ!", AlertCrimson.copy(alpha = 0.2f), AlertCrimson)
                                     }
-                                    if (entry.receiptPhotoBase64.isNotBlank()) {
-                                        StatusPill("ደረሰኝ ፎቶ ✓", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                                    if (receiptPhotos.isNotEmpty()) {
+                                        StatusPill(
+                                            "ደረሰኝ ፎቶ (${receiptPhotos.size}) ✓",
+                                            MaterialTheme.colorScheme.secondaryContainer,
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
                                     }
                                     if (!isIncome) {
                                         if (canManage) {
@@ -227,6 +334,21 @@ fun FinanceSubdivisionTab(
                                                 text = if (entry.settledFlag) "ተወራርዷል ✓" else "ያልተወራረደ",
                                                 containerColor = (if (entry.settledFlag) ComplianceEmerald else HeritageGold).copy(alpha = 0.2f),
                                                 contentColor = if (entry.settledFlag) ComplianceEmerald else HeritageGold
+                                            )
+                                        }
+                                    }
+                                    if (isOwner) {
+                                        IconButton(
+                                            onClick = { deletingLedgerEntry = entry },
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .testTag("delete_ledger_entry_${entry.id}")
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.DeleteOutline,
+                                                contentDescription = "የገቢ/ወጪ ደረሰኝ ሰርዝ",
+                                                tint = AlertCrimson,
+                                                modifier = Modifier.size(20.dp)
                                             )
                                         }
                                     }
@@ -751,7 +873,9 @@ fun FinanceSubdivisionTab(
         var minutesRef by remember { mutableStateOf("") }
         var unplanned by remember { mutableStateOf(false) }
         var photo by remember { mutableStateOf("") }
-        val dept = departments.firstOrNull()
+        var selectedDeptIdx by remember { mutableIntStateOf(0) }
+        val selectedDept = departments.getOrNull(selectedDeptIdx)
+        val parsedAmount = amount.replace(",", "").trim().toDoubleOrNull() ?: 0.0
 
         AlertDialog(
             onDismissRequest = { showAddLedgerDialog = false },
@@ -768,11 +892,63 @@ fun FinanceSubdivisionTab(
                             category = SeedData.financeExpenseCategories.first()
                         }, label = { Text("ወጪ") })
                     }
-                    OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("ምድብ") })
-                    OutlinedTextField(value = amount, onValueChange = { amount = it }, label = { Text("መጠን (ብር)") })
-                    OutlinedTextField(value = date, onValueChange = { date = it }, label = { Text("ቀን") })
-                    OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("ዝርዝር መግለጫ *") })
-                    OutlinedTextField(value = minutesRef, onValueChange = { minutesRef = it }, label = { Text("የቃለ ጉባኤ ቁጥር") })
+                    if (departments.isNotEmpty()) {
+                        Text("ክፍል ይምረጡ:", style = MaterialTheme.typography.labelMedium)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
+                            departments.forEachIndexed { idx, deptItem ->
+                                FilterChip(
+                                    selected = selectedDeptIdx == idx,
+                                    onClick = { selectedDeptIdx = idx },
+                                    label = { Text(deptItem.code.ifBlank { deptItem.amharicName.take(10) }) }
+                                )
+                            }
+                        }
+                        selectedDept?.let {
+                            Text(
+                                text = it.amharicName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = HeritageGold
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = category,
+                        onValueChange = { category = it },
+                        label = { Text("ምድብ") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = amount,
+                        onValueChange = { amount = it },
+                        label = { Text("መጠን (ብር) *") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("ledger_amount_input")
+                    )
+                    OutlinedTextField(
+                        value = date,
+                        onValueChange = { date = it },
+                        label = { Text("ቀን") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = desc,
+                        onValueChange = { desc = it },
+                        label = { Text("ዝርዝር መግለጫ *") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth().testTag("ledger_desc_input")
+                    )
+                    OutlinedTextField(
+                        value = minutesRef,
+                        onValueChange = { minutesRef = it },
+                        label = { Text("የቃለ ጉባኤ / ደረሰኝ ቁጥር") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     if (entryType == "expense") {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = unplanned, onCheckedChange = { unplanned = it })
@@ -782,8 +958,16 @@ fun FinanceSubdivisionTab(
                     PhotoAttachmentPicker(
                         label = "የደረሰኝ ፎቶ አያይዝ",
                         base64Image = photo,
-                        onImagePicked = { photo = it }
+                        onImagePicked = { photo = it },
+                        testTag = "ledger_receipt_photo_picker"
                     )
+                    if (desc.isBlank() || parsedAmount <= 0.0) {
+                        Text(
+                            text = "ለመመዝገብ መጠን (ከ0 በላይ) እና ዝርዝር መግለጫ ያስገቡ።",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -792,13 +976,15 @@ fun FinanceSubdivisionTab(
                         onAddLedgerEntry(
                             FinanceLedgerEntry(
                                 entryType = entryType,
-                                category = category,
-                                departmentId = dept?.id ?: "dept_finance_prop",
-                                departmentName = dept?.amharicName ?: "ሒሳብና ንብረት ክፍል",
-                                description = desc,
-                                amount = amount.toDoubleOrNull() ?: 0.0,
-                                entryDate = date,
-                                minutesRef = minutesRef,
+                                category = category.trim().ifBlank {
+                                    if (entryType == "income") "ሌላ ገቢ" else "ሌላ ወጪ"
+                                },
+                                departmentId = selectedDept?.id?.ifBlank { "dept_finance_prop" } ?: "dept_finance_prop",
+                                departmentName = selectedDept?.amharicName?.ifBlank { "ሒሳብና ንብረት ክፍል" } ?: "ሒሳብና ንብረት ክፍል",
+                                description = desc.trim(),
+                                amount = parsedAmount,
+                                entryDate = date.trim().ifBlank { com.example.utils.EthiopianCalendarUtils.todayFormatted() },
+                                minutesRef = minutesRef.trim(),
                                 unplannedFlag = entryType == "expense" && unplanned,
                                 settledFlag = entryType == "income",
                                 receiptPhotoBase64 = photo
@@ -806,11 +992,63 @@ fun FinanceSubdivisionTab(
                         )
                         showAddLedgerDialog = false
                     },
-                    enabled = desc.isNotBlank() && (amount.toDoubleOrNull() ?: 0.0) > 0.0
+                    enabled = desc.isNotBlank() && parsedAmount > 0.0,
+                    modifier = Modifier.testTag("submit_ledger_entry_btn")
                 ) { Text("መዝግብ") }
             },
             dismissButton = { TextButton(onClick = { showAddLedgerDialog = false }) { Text("ይቅር") } }
         )
+    }
+
+    previewLedgerPhotoBase64?.let { rawBase64 ->
+        val fullBitmap = rememberDecodedBase64Bitmap(rawBase64)
+        AlertDialog(
+            onDismissRequest = { previewLedgerPhotoBase64 = null },
+            title = { Text("የገቢ/ወጪ ደረሰኝ ፎቶ") },
+            text = {
+                if (fullBitmap != null) {
+                    Image(
+                        bitmap = fullBitmap,
+                        contentDescription = "የገቢ/ወጪ ደረሰኝ ፎቶ",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 220.dp, max = 420.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { previewLedgerPhotoBase64 = null }) { Text("ዝጋ") }
+            }
+        )
+    }
+
+    deletingLedgerEntry?.let { target ->
+        if (isOwner) {
+            AlertDialog(
+                onDismissRequest = { deletingLedgerEntry = null },
+                title = { Text("የገቢ/ወጪ ደረሰኝ ይሰረዝ?") },
+                text = {
+                    Text(
+                        "«${target.category} — ${MediaAndExportUtils.formatBirr(target.amount)}» ከፋይናንስ መዝገብ በቋሚነት ይሰረዛል።"
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onDeleteLedgerEntry(target.id)
+                            deletingLedgerEntry = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson),
+                        modifier = Modifier.testTag("confirm_delete_ledger_entry_btn")
+                    ) { Text("ሰርዝ") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deletingLedgerEntry = null }) { Text("ይቅር") }
+                }
+            )
+        }
     }
 
     if (showAddAssetDialog && canManage) {

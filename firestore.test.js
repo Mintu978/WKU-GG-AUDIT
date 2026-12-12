@@ -1364,7 +1364,7 @@ test("New Roles (sira_asfetsami & maekel): Read-only on records, scoped group ch
   await assertFails(adminDb.collection("development_assets").doc("dev_1").delete());
   await assertSucceeds(ownerDb.collection("development_assets").doc("dev_1").delete());
 
-  // Department Annual Documents: Admin/Owner create/update; Executive/Maekel read; Owner-only delete
+  // Department Annual Documents: Admin/Owner create/update/delete; Executive/Maekel read-only
   const annualDocPayload = {
     workspaceId: WORKSPACE_ID,
     departmentId: "dept_audit",
@@ -1383,7 +1383,8 @@ test("New Roles (sira_asfetsami & maekel): Read-only on records, scoped group ch
   await assertFails(maekelDb.collection("department_annual_documents").doc("doc_1").set({ ...annualDocPayload, createdBy: MAEKEL_UID }));
   await assertSucceeds(adminDb.collection("department_annual_documents").doc("doc_1").set(annualDocPayload));
   await assertSucceeds(maekelDb.collection("department_annual_documents").where("workspaceId", "==", WORKSPACE_ID).get());
-  await assertFails(adminDb.collection("department_annual_documents").doc("doc_1").delete());
+  await assertFails(maekelDb.collection("department_annual_documents").doc("doc_1").delete());
+  await assertFails(execDb.collection("department_annual_documents").doc("doc_1").delete());
   await assertSucceeds(ownerDb.collection("department_annual_documents").doc("doc_1").delete());
 });
 
@@ -1967,4 +1968,142 @@ test("Department Annual Documents & workDescription support scheduledTasksJson u
     })
   );
 });
+
+test("Multi-photo finance receipts (<=600k), Admin/Owner annual doc delete, and Owner form notifications from any signed-in user", async () => {
+  await seedApprovedUsers();
+  const ts = pastDate(5000);
+  const VISITOR_UID = "visitor_notify_1";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(VISITOR_UID).set({
+      uid: VISITOR_UID,
+      workspaceId: WORKSPACE_ID,
+      displayName: "New Visitor",
+      email: "visitor.notify@example.com",
+      requestedRole: "visitor",
+      role: "visitor",
+      status: "approved",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("system_settings").doc("global").set({
+      workspaceId: WORKSPACE_ID,
+      fiscalYear: "2019 ዓ.ም",
+      leaderTitle: "የኦዲትና ኢንስፔክሽን ክፍል ኃላፊ",
+      leaderNamePlaceholder: "Owner",
+      gaApprovedBudget: 100000,
+      totalPlanPointsTarget: 100,
+      breadPriceTiers: "9,10,11,12,15",
+      ownerUid: OWNER_UID,
+      ownerEmail: "randomuse978@gmail.com",
+      updatedBy: OWNER_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("department_annual_documents").doc("doc_del_admin").set({
+      workspaceId: WORKSPACE_ID,
+      departmentId: "dept_education",
+      departmentName: "ትምህርትና ሐዋርያዊ አገልግሎት ክፍል",
+      fiscalYear: "2019 ዓ.ም",
+      documentTitle: "የዓመቱ ሰነድ",
+      fileName: "plan.docx",
+      extractedPlan: "• ዕቅድ",
+      extractedBudget: "• በጀት",
+      allocatedBudgetBirr: 1000,
+      uploadedByName: "Division Admin",
+      createdBy: ADMIN_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const auditorDb = testEnv.authenticatedContext(AUDITOR_UID).firestore();
+  const visitorDb = testEnv.authenticatedContext(VISITOR_UID).firestore();
+  const pendingDb = testEnv.authenticatedContext(PENDING_UID).firestore();
+
+  // 1. Multi-photo finance_ledger receipt (>250k and <=600k) succeeds; >600k fails
+  const baseFinance = {
+    workspaceId: WORKSPACE_ID,
+    entryType: "expense",
+    category: "ደረሰኝ",
+    departmentId: "dept_audit",
+    departmentName: "ኦዲት ክፍል",
+    description: "የመሳሪያ ግዢ ደረሰኝ",
+    amount: 1250.5,
+    entryDate: "2019-06-02",
+    minutesRef: "MIN-99",
+    unplannedFlag: false,
+    settledFlag: true,
+    createdBy: ADMIN_UID,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  await assertSucceeds(
+    adminDb.collection("finance_ledger").doc("fin_multi_ok").set({
+      ...baseFinance,
+      receiptPhotoBase64: "A".repeat(320000),
+    })
+  );
+  await assertFails(
+    adminDb.collection("finance_ledger").doc("fin_multi_too_big").set({
+      ...baseFinance,
+      receiptPhotoBase64: "A".repeat(600001),
+    })
+  );
+  // Admin can update receiptPhotoBase64 on existing entry
+  await assertSucceeds(
+    adminDb.collection("finance_ledger").doc("fin_multi_ok").update({
+      receiptPhotoBase64: "B".repeat(450000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // 2. Auditor & Visitor CANNOT delete department_annual_documents; Admin CAN delete
+  await assertFails(auditorDb.collection("department_annual_documents").doc("doc_del_admin").delete());
+  await assertFails(visitorDb.collection("department_annual_documents").doc("doc_del_admin").delete());
+  await assertSucceeds(adminDb.collection("department_annual_documents").doc("doc_del_admin").delete());
+
+  // 3. Visitor and Pending user CAN send form submission notification to Owner (getOwnerUid()),
+  //    but CANNOT notify arbitrary non-owner users
+  const ownerAlert = {
+    workspaceId: WORKSPACE_ID,
+    recipientUid: OWNER_UID,
+    category: "system_security",
+    title: "አዲስ ቅጽ ቀርቧል",
+    body: "አዲስ ተጠቃሚ ተመዝግቧል።",
+    senderName: "New Visitor",
+    senderUid: VISITOR_UID,
+    threadKey: "form_submission_reg",
+    deepLinkRoute: "profile",
+    deepLinkChannel: "",
+    deepLinkTargetId: "",
+    imageBase64: "",
+    read: false,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  await assertSucceeds(visitorDb.collection("user_notifications").doc("notif_vis_owner").set(ownerAlert));
+  await assertSucceeds(
+    pendingDb.collection("user_notifications").doc("notif_pend_owner").set({
+      ...ownerAlert,
+      senderUid: PENDING_UID,
+      senderName: "Pending Applicant",
+    })
+  );
+  await assertFails(
+    visitorDb.collection("user_notifications").doc("notif_vis_auditor").set({
+      ...ownerAlert,
+      recipientUid: AUDITOR_UID,
+    })
+  );
+  await assertFails(
+    pendingDb.collection("user_notifications").doc("notif_pend_admin").set({
+      ...ownerAlert,
+      recipientUid: ADMIN_UID,
+      senderUid: PENDING_UID,
+    })
+  );
+});
+
 

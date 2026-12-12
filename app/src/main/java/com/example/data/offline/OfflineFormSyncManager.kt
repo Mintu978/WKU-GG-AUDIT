@@ -71,6 +71,8 @@ object OfflineFormSyncManager {
     private const val MAX_ITEM_AGE_MS = 7L * 24L * 60L * 60L * 1000L // 7 days
     private const val SERVER_TIMESTAMP_SENTINEL = "__WKU_SERVER_TIMESTAMP__"
 
+    private const val AUTO_SYNC_COOLDOWN_MS = 6_000L
+
     private val initialized = AtomicBoolean(false)
     private val syncMutex = Mutex()
     private val queueLock = Any()
@@ -78,6 +80,9 @@ object OfflineFormSyncManager {
 
     @Volatile
     private var appContext: Context? = null
+
+    @Volatile
+    private var lastAutoSyncEpochMs: Long = 0L
 
     private val _isOnline = MutableStateFlow(true)
     val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
@@ -111,16 +116,6 @@ object OfflineFormSyncManager {
         val ctx = context.applicationContext
         appContext = ctx
         if (!initialized.compareAndSet(false, true)) {
-            scope.launch {
-                loadQueueFromDisk(ctx)
-                refreshNetworkState(ctx)
-                if (_pendingWrites.value.isNotEmpty()) {
-                    OfflineFormSyncWorker.enqueue(ctx)
-                    if (_isOnline.value && isUserSignedIn()) {
-                        triggerAutoSync()
-                    }
-                }
-            }
             return
         }
         scope.launch {
@@ -128,10 +123,13 @@ object OfflineFormSyncManager {
             refreshNetworkState(ctx)
             registerNetworkCallback(ctx)
             if (_pendingWrites.value.isNotEmpty()) {
-                OfflineFormSyncWorker.enqueue(ctx)
                 if (_isOnline.value && isUserSignedIn()) {
                     triggerAutoSync()
+                } else {
+                    OfflineFormSyncWorker.enqueue(ctx)
                 }
+            } else {
+                OfflineFormSyncWorker.cancel(ctx)
             }
         }
     }
@@ -181,11 +179,13 @@ object OfflineFormSyncManager {
                     scope.launch {
                         // Brief settle delay allows Android ConnectivityService to finish DNS/HTTP validation
                         delay(1_200L)
+                        val wasOnline = _isOnline.value
                         refreshNetworkState(context)
-                        if (_pendingWrites.value.isNotEmpty()) {
-                            OfflineFormSyncWorker.enqueue(context)
-                            if (isCurrentlyOnline() && isUserSignedIn()) {
+                        if (_isOnline.value && !wasOnline && _pendingWrites.value.isNotEmpty()) {
+                            if (isUserSignedIn()) {
                                 triggerAutoSync()
+                            } else {
+                                OfflineFormSyncWorker.enqueue(context)
                             }
                         }
                     }
@@ -194,11 +194,13 @@ object OfflineFormSyncManager {
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                     val hasNet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    val transitionedOnline = hasNet && !_isOnline.value
                     _isOnline.value = hasNet
-                    if (hasNet && _pendingWrites.value.isNotEmpty()) {
-                        OfflineFormSyncWorker.enqueue(context)
+                    if (transitionedOnline && _pendingWrites.value.isNotEmpty()) {
                         if (isUserSignedIn()) {
                             triggerAutoSync()
+                        } else {
+                            OfflineFormSyncWorker.enqueue(context)
                         }
                     }
                 }
@@ -212,6 +214,12 @@ object OfflineFormSyncManager {
 
     fun triggerAutoSync(manualTrigger: Boolean = false) {
         val ctx = appContext ?: return
+        if (!manualTrigger) {
+            if (_pendingWrites.value.isEmpty() || _isSyncing.value) return
+            val now = System.currentTimeMillis()
+            if (now - lastAutoSyncEpochMs < AUTO_SYNC_COOLDOWN_MS) return
+            lastAutoSyncEpochMs = now
+        }
         scope.launch {
             runCatching {
                 val db = FirestoreProvider.getInstance(ctx)
@@ -232,6 +240,7 @@ object OfflineFormSyncManager {
             _pendingWrites.value = updated
             _pendingCount.value = updated.size
             persistQueueToDiskLocked(ctx, updated)
+            if (updated.isEmpty()) OfflineFormSyncWorker.cancel(ctx)
         }
         _syncEvents.tryEmit("የተቀመጠው ቅጽ ከመጠባበቂያ ዝርዝር ተወግዷል።")
     }
@@ -242,6 +251,7 @@ object OfflineFormSyncManager {
             _pendingWrites.value = emptyList()
             _pendingCount.value = 0
             persistQueueToDiskLocked(ctx, emptyList())
+            OfflineFormSyncWorker.cancel(ctx)
         }
         _syncEvents.tryEmit("ሁሉም በመጠባበቅ ላይ የነበሩ ቅጾች ጸድተዋል።")
     }
@@ -364,6 +374,17 @@ object OfflineFormSyncManager {
         }
     }
 
+    private fun mergeTypedJsonObjects(baseJson: String, overlay: Map<String, Any>): String {
+        val merged = runCatching { JSONObject(baseJson) }.getOrElse { JSONObject() }
+        val overlayObj = encodeTypedPayload(overlay)
+        val keys = overlayObj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            merged.put(k, overlayObj.opt(k))
+        }
+        return merged.toString()
+    }
+
     private fun enqueueWrite(
         collection: String,
         documentId: String,
@@ -373,30 +394,70 @@ object OfflineFormSyncManager {
     ) {
         val ctx = appContext ?: return
         if (collection.isBlank() || documentId.isBlank()) return
-        val item = QueuedFirestoreWrite(
-            id = UUID.randomUUID().toString(),
-            collection = collection,
-            documentId = documentId,
-            operation = operation,
-            payloadJson = encodeTypedPayload(payload).toString(),
-            labelAmharic = labelAmharic,
-            createdAtMillis = System.currentTimeMillis(),
-            retryCount = 0,
-            lastError = ""
-        )
+        val now = System.currentTimeMillis()
         synchronized(queueLock) {
-            // Deduplicate pending updates/sets for the same document so retries never stack forever
-            val existingFiltered = _pendingWrites.value.filterNot {
-                it.collection == collection &&
-                    it.documentId == documentId &&
-                    it.operation == operation
+            val current = _pendingWrites.value
+            val existingSameDoc = current.lastOrNull {
+                it.collection == collection && it.documentId == documentId
             }
-            val updated = existingFiltered + item
+            val withoutSameDoc = current.filterNot {
+                it.collection == collection && it.documentId == documentId
+            }
+
+            // Coalesce operations for the same document so redundant writes are eliminated:
+            // - SET + DELETE -> drop both (doc was never created on server)
+            // - SET/SET_MERGE + UPDATE -> single merged SET/SET_MERGE
+            // - UPDATE + UPDATE -> single merged UPDATE
+            // - Any + SET -> latest SET
+            // - UPDATE + DELETE -> single DELETE
+            val coalescedItem: QueuedFirestoreWrite? = when {
+                existingSameDoc == null -> QueuedFirestoreWrite(
+                    id = UUID.randomUUID().toString(),
+                    collection = collection,
+                    documentId = documentId,
+                    operation = operation,
+                    payloadJson = encodeTypedPayload(payload).toString(),
+                    labelAmharic = labelAmharic,
+                    createdAtMillis = now
+                )
+                operation == "DELETE" && existingSameDoc.operation == "SET" -> null
+                operation == "UPDATE" && (existingSameDoc.operation == "SET" || existingSameDoc.operation == "SET_MERGE") ->
+                    existingSameDoc.copy(
+                        payloadJson = mergeTypedJsonObjects(existingSameDoc.payloadJson, payload),
+                        labelAmharic = labelAmharic.ifBlank { existingSameDoc.labelAmharic },
+                        createdAtMillis = now,
+                        retryCount = 0,
+                        lastError = ""
+                    )
+                operation == "UPDATE" && existingSameDoc.operation == "UPDATE" ->
+                    existingSameDoc.copy(
+                        payloadJson = mergeTypedJsonObjects(existingSameDoc.payloadJson, payload),
+                        labelAmharic = labelAmharic.ifBlank { existingSameDoc.labelAmharic },
+                        createdAtMillis = now,
+                        retryCount = 0,
+                        lastError = ""
+                    )
+                else -> QueuedFirestoreWrite(
+                    id = UUID.randomUUID().toString(),
+                    collection = collection,
+                    documentId = documentId,
+                    operation = operation,
+                    payloadJson = encodeTypedPayload(payload).toString(),
+                    labelAmharic = labelAmharic,
+                    createdAtMillis = now
+                )
+            }
+
+            val updated = if (coalescedItem != null) withoutSameDoc + coalescedItem else withoutSameDoc
             _pendingWrites.value = updated
             _pendingCount.value = updated.size
             persistQueueToDiskLocked(ctx, updated)
+            if (updated.isEmpty()) {
+                OfflineFormSyncWorker.cancel(ctx)
+            } else {
+                OfflineFormSyncWorker.enqueue(ctx)
+            }
         }
-        OfflineFormSyncWorker.enqueue(ctx)
     }
 
     /**
@@ -423,7 +484,10 @@ object OfflineFormSyncManager {
 
         return syncMutex.withLock {
             val snapshot = synchronized(queueLock) { _pendingWrites.value.toList() }
-            if (snapshot.isEmpty()) return@withLock 0
+            if (snapshot.isEmpty()) {
+                OfflineFormSyncWorker.cancel(ctx)
+                return@withLock 0
+            }
 
             _isSyncing.value = true
             var syncedCount = 0
@@ -445,14 +509,9 @@ object OfflineFormSyncManager {
                             val docRef = db.collection(item.collection).document(item.documentId)
                             when (item.operation) {
                                 "SET" -> {
-                                    // Idempotent check: skip re-creating if already committed on server
-                                    val existsOnServer = runCatching {
-                                        docRef.get(Source.SERVER).await().exists()
-                                    }.getOrDefault(false)
-                                    if (!existsOnServer) {
-                                        val restored = decodeTypedPayload(JSONObject(item.payloadJson))
-                                        docRef.set(restored).await()
-                                    }
+                                    // Direct idempotent write using the pre-generated documentId (no redundant server GET)
+                                    val restored = decodeTypedPayload(JSONObject(item.payloadJson))
+                                    docRef.set(restored).await()
                                 }
                                 "SET_MERGE" -> {
                                     val restored = decodeTypedPayload(JSONObject(item.payloadJson))
@@ -524,6 +583,11 @@ object OfflineFormSyncManager {
                     _pendingWrites.value = finalList
                     _pendingCount.value = finalList.size
                     persistQueueToDiskLocked(ctx, finalList)
+                    if (finalList.isEmpty()) {
+                        OfflineFormSyncWorker.cancel(ctx)
+                    } else {
+                        OfflineFormSyncWorker.enqueue(ctx)
+                    }
                 }
                 _isSyncing.value = false
             }
@@ -563,8 +627,10 @@ object OfflineFormSyncManager {
                 return
             }
             val now = System.currentTimeMillis()
+            var rawCount = 0
             val loaded = runCatching {
                 val arr = JSONArray(file.readText())
+                rawCount = arr.length()
                 buildList {
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
@@ -589,9 +655,15 @@ object OfflineFormSyncManager {
                     }
                 }
             }.getOrDefault(emptyList())
-            _pendingWrites.value = loaded
-            _pendingCount.value = loaded.size
-            persistQueueToDiskLocked(context, loaded)
+            // Deduplicate any historical redundant entries on disk per (collection, documentId)
+            val deduped = linkedMapOf<String, QueuedFirestoreWrite>()
+            loaded.forEach { deduped["${it.collection}/${it.documentId}"] = it }
+            val cleanList = deduped.values.toList()
+            _pendingWrites.value = cleanList
+            _pendingCount.value = cleanList.size
+            if (cleanList.size != rawCount) {
+                persistQueueToDiskLocked(context, cleanList)
+            }
         }
     }
 

@@ -74,15 +74,29 @@ class FinanceBreadRepository(
             val uid = requireUid()
             val docRef = db.collection("finance_ledger").document()
             path = docRef.path
+            val safeEntryType = if (entry.entryType == "income") "income" else "expense"
+            val safeCategory = entry.category.trim().ifBlank {
+                if (safeEntryType == "income") "ሌላ ገቢ" else "ሌላ ወጪ"
+            }.take(120)
+            val safeDeptId = entry.departmentId.trim().ifBlank { "dept_finance_prop" }.take(80)
+            val safeDeptName = entry.departmentName.trim().ifBlank { "ሒሳብና ንብረት ክፍል" }.take(160)
+            val safeDesc = entry.description.trim().ifBlank { safeCategory }.take(500)
+            val safeDate = entry.entryDate.trim().ifBlank {
+                com.example.utils.EthiopianCalendarUtils.todayFormatted()
+            }.take(40)
+            val safeReceipt = com.example.utils.MediaAndExportUtils.capJoinedBase64Images(
+                entry.receiptPhotoBase64,
+                590_000
+            )
             val payload = mutableMapOf<String, Any>(
                 "workspaceId" to WORKSPACE_ID,
-                "entryType" to entry.entryType,
-                "category" to entry.category.trim().take(120),
-                "departmentId" to entry.departmentId.trim().take(80),
-                "departmentName" to entry.departmentName.trim().take(160),
-                "description" to entry.description.trim().take(500),
+                "entryType" to safeEntryType,
+                "category" to safeCategory,
+                "departmentId" to safeDeptId,
+                "departmentName" to safeDeptName,
+                "description" to safeDesc,
                 "amount" to entry.amount.coerceAtLeast(0.0),
-                "entryDate" to entry.entryDate.trim().take(40),
+                "entryDate" to safeDate,
                 "minutesRef" to entry.minutesRef.trim().take(120),
                 "unplannedFlag" to entry.unplannedFlag,
                 "settledFlag" to entry.settledFlag,
@@ -90,8 +104,8 @@ class FinanceBreadRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (entry.receiptPhotoBase64.isNotBlank()) {
-                payload["receiptPhotoBase64"] = entry.receiptPhotoBase64.take(250000)
+            if (safeReceipt.isNotBlank()) {
+                payload["receiptPhotoBase64"] = safeReceipt
             }
             OfflineFormSyncManager.setDocument(
                 db = db,
@@ -105,6 +119,52 @@ class FinanceBreadRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateFinanceReceiptPhoto(entryId: String, photoBase64: String): Result<Unit> {
+        val path = "finance_ledger/$entryId"
+        return try {
+            requireUid()
+            val safeReceipt = com.example.utils.MediaAndExportUtils.capJoinedBase64Images(
+                photoBase64,
+                590_000
+            )
+            OfflineFormSyncManager.updateDocument(
+                db = db,
+                collection = "finance_ledger",
+                documentId = entryId,
+                updates = mapOf(
+                    "receiptPhotoBase64" to safeReceipt,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                labelAmharic = "የገቢ/ወጪ ደረሰኝ ፎቶ"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteFinanceEntry(entryId: String): Result<Unit> {
+        val path = "finance_ledger/$entryId"
+        return try {
+            requireUid()
+            OfflineFormSyncManager.deleteDocument(
+                db = db,
+                collection = "finance_ledger",
+                documentId = entryId,
+                labelAmharic = "የገቢ/ወጪ ደረሰኝ መሰረዝ"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }
@@ -294,7 +354,10 @@ class FinanceBreadRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (report.depositSlipBase64.isNotBlank()) {
-                payload["depositSlipBase64"] = report.depositSlipBase64.take(250000)
+                payload["depositSlipBase64"] = com.example.utils.MediaAndExportUtils.capJoinedBase64Images(
+                    report.depositSlipBase64,
+                    590_000
+                )
             }
             if (report.notes.isNotBlank()) payload["notes"] = report.notes.take(1000)
             OfflineFormSyncManager.setDocument(
@@ -332,7 +395,10 @@ class FinanceBreadRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (report.depositSlipBase64.isNotBlank()) {
-                payload["depositSlipBase64"] = report.depositSlipBase64.take(250000)
+                payload["depositSlipBase64"] = com.example.utils.MediaAndExportUtils.capJoinedBase64Images(
+                    report.depositSlipBase64,
+                    590_000
+                )
             }
             OfflineFormSyncManager.updateDocument(
                 db = db,
@@ -1154,7 +1220,12 @@ class FinanceBreadRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (teaching.photoBase64.isNotBlank()) payload["photoBase64"] = teaching.photoBase64.take(250000)
+            if (teaching.photoBase64.isNotBlank()) {
+                payload["photoBase64"] = com.example.utils.MediaAndExportUtils.capJoinedBase64Images(
+                    teaching.photoBase64,
+                    590_000
+                )
+            }
             if (teaching.audioUrl.isNotBlank()) payload["audioUrl"] = teaching.audioUrl.trim().take(1000)
             if (teaching.audioBase64.isNotBlank()) payload["audioBase64"] = teaching.audioBase64.take(600000)
             if (teaching.audioLocalPath.isNotBlank()) payload["audioLocalPath"] = teaching.audioLocalPath.trim().take(400)
@@ -1186,7 +1257,10 @@ class FinanceBreadRepository(
                 "title" to teaching.title.trim().take(200),
                 "category" to teaching.category.trim().ifBlank { "ትምህርተ ሃይማኖት" }.take(80),
                 "bodyText" to teaching.bodyText.trim().take(8000),
-                "photoBase64" to teaching.photoBase64.take(250000),
+                "photoBase64" to com.example.utils.MediaAndExportUtils.capJoinedBase64Images(
+                    teaching.photoBase64,
+                    590_000
+                ),
                 "audioUrl" to teaching.audioUrl.trim().take(1000),
                 "audioBase64" to teaching.audioBase64.take(600000),
                 "audioLocalPath" to teaching.audioLocalPath.trim().take(400),

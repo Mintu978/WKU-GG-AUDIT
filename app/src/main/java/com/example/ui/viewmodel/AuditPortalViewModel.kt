@@ -518,9 +518,68 @@ class AuditPortalViewModel(
                 }
             }
         }
+        // Persist Owner UID to system_settings/global so all members & visitors can notify Owner on form submissions
+        viewModelScope.launch(Dispatchers.IO) {
+            combine(profileGate, settings) { gate, currentSettings -> gate to currentSettings }
+                .collect { (gate, currentSettings) ->
+                    val approved = (gate as? ProfileGateState.Approved)?.profile
+                    if (approved != null &&
+                        approved.role == UserRoles.OWNER &&
+                        currentSettings.ownerUid.isBlank()
+                    ) {
+                        auditRepo.ensureOwnerUidInSettings(approved.uid, approved.email)
+                    }
+                }
+        }
     }
 
-    private fun runMutation(successMessage: String, block: suspend () -> Result<Any?>) {
+    private fun currentSubmitterName(): String {
+        val profile = when (val gate = profileGate.value) {
+            is ProfileGateState.Approved -> gate.profile
+            is ProfileGateState.Visitor -> gate.profile
+            is ProfileGateState.PendingApproval -> gate.profile
+            is ProfileGateState.Rejected -> gate.profile
+            else -> null
+        }
+        return profile?.displayName?.trim()?.ifBlank { profile.email.trim() }
+            ?.ifBlank { "የግቢ ጉባኤ አባል" } ?: "የግቢ ጉባኤ አባል"
+    }
+
+    private fun notifyOwnerOfFormSubmission(
+        formType: String,
+        detail: String,
+        deepLinkRoute: String,
+        submitterOverride: String? = null
+    ) {
+        val repo = notificationRepo ?: return
+        val currentProfile = (profileGate.value as? ProfileGateState.Approved)?.profile
+        val resolvedOwnerUid = settings.value.ownerUid.ifBlank {
+            allUsers.value.firstOrNull { it.role == UserRoles.OWNER }?.uid.orEmpty()
+        }.ifBlank {
+            if (currentProfile?.role == UserRoles.OWNER) currentUserId else ""
+        }
+        if (resolvedOwnerUid.isBlank()) return
+        val sender = submitterOverride?.trim()?.ifBlank { currentSubmitterName() } ?: currentSubmitterName()
+        val cleanDetail = detail.trim().ifBlank { formType }
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.createNotification(
+                recipientUid = resolvedOwnerUid,
+                category = NotificationCategories.SOCIAL_INTERACTION,
+                title = "አዲስ ቅጽ ገብቷል: $formType",
+                body = "$sender — $cleanDetail",
+                senderName = sender,
+                senderUid = currentUserId,
+                threadKey = "form_submissions",
+                deepLinkRoute = deepLinkRoute
+            )
+        }
+    }
+
+    private fun runMutation(
+        successMessage: String,
+        onSuccessNotifyOwner: (() -> Unit)? = null,
+        block: suspend () -> Result<Any?>
+    ) {
         viewModelScope.launch {
             _isBusy.value = true
             val result = block()
@@ -535,6 +594,7 @@ class AuditPortalViewModel(
                     } else {
                         _snackbarMessage.tryEmit(successMessage)
                     }
+                    onSuccessNotifyOwner?.invoke()
                 },
                 onFailure = { err -> _snackbarMessage.tryEmit(err.localizedMessage ?: "ተግባሩ አልተሳካም") }
             )
@@ -573,6 +633,12 @@ class AuditPortalViewModel(
             result.fold(
                 onSuccess = {
                     _snackbarMessage.tryEmit("መረጃዎ በዳታቤዝ ተቀምጧል")
+                    notifyOwnerOfFormSubmission(
+                        formType = "አዲስ ተጠቃሚ ምዝገባ",
+                        detail = "${displayName.trim()} (${department.trim().ifBlank { idNumber.trim() }})",
+                        deepLinkRoute = "admin",
+                        submitterOverride = displayName
+                    )
                     onRegistered()
                 },
                 onFailure = { err ->
@@ -819,7 +885,17 @@ class AuditPortalViewModel(
     }
 
     fun submitAccessInquiry(name: String, type: String, details: String) {
-        runMutation("ጥያቄዎ ለኃላፊው ተልኳል") {
+        runMutation(
+            successMessage = "ጥያቄዎ ለኃላፊው ተልኳል",
+            onSuccessNotifyOwner = {
+                notifyOwnerOfFormSubmission(
+                    formType = "የፍቃድ / እገዛ ጥያቄ",
+                    detail = "$type • ${details.take(120)}",
+                    deepLinkRoute = "admin",
+                    submitterOverride = name
+                )
+            }
+        ) {
             auditRepo.submitAccessRequest(name, type, details)
         }
     }
@@ -916,7 +992,16 @@ class AuditPortalViewModel(
     }
 
     fun createPlanTask(task: StrategicPlanTask) {
-        runMutation("ዕቅድ ተመዝግቧል") { auditRepo.createStrategicTask(task) }
+        runMutation(
+            successMessage = "ዕቅድ ተመዝግቧል",
+            onSuccessNotifyOwner = {
+                notifyOwnerOfFormSubmission(
+                    formType = "የክፍል / ኦዲት ዕቅድ",
+                    detail = task.titleAmharic.ifBlank { task.taskCode },
+                    deepLinkRoute = "departments"
+                )
+            }
+        ) { auditRepo.createStrategicTask(task) }
     }
 
     fun updatePlanTaskProgress(
@@ -936,7 +1021,16 @@ class AuditPortalViewModel(
     }
 
     fun addMonthlyActionPlan(plan: MonthlyActionPlan) {
-        runMutation("ወርሐዊ የድርጊት ዕቅድ ተመዝግቧል") {
+        runMutation(
+            successMessage = "ወርሐዊ የድርጊት ዕቅድ ተመዝግቧል",
+            onSuccessNotifyOwner = {
+                notifyOwnerOfFormSubmission(
+                    formType = "ወርሐዊ የድርጊት ዕቅድ",
+                    detail = "${plan.departmentName} (${plan.monthAmharic}) • ${plan.activityTitle.ifBlank { plan.monthlyObjective }.take(80)}",
+                    deepLinkRoute = "audit"
+                )
+            }
+        ) {
             auditRepo.createMonthlyActionPlan(plan)
         }
     }
@@ -954,7 +1048,16 @@ class AuditPortalViewModel(
     }
 
     fun addBudgetRequest(req: BudgetRequest) {
-        runMutation("የበጀት ጥያቄ ተመዝግቧል") {
+        runMutation(
+            successMessage = "የበጀት ጥያቄ ተመዝግቧል",
+            onSuccessNotifyOwner = {
+                notifyOwnerOfFormSubmission(
+                    formType = "የበጀት ጥያቄ ቅጽ",
+                    detail = "${req.departmentName} • ${req.lineItem} (${com.example.utils.MediaAndExportUtils.formatBirr(req.requestedAmount)})",
+                    deepLinkRoute = "budget"
+                )
+            }
+        ) {
             auditRepo.createBudgetRequest(req)
         }
     }
@@ -972,7 +1075,16 @@ class AuditPortalViewModel(
     }
 
     fun addInspectionReport(report: InspectionReport) {
-        runMutation("የስብሰባ ኢንስፔክሽን ሪፖርት ተመዝግቧል") {
+        runMutation(
+            successMessage = "የስብሰባ ኢንስፔክሽን ሪፖርት ተመዝግቧል",
+            onSuccessNotifyOwner = {
+                notifyOwnerOfFormSubmission(
+                    formType = "የስብሰባ ኢንስፔክሽን ቅጽ",
+                    detail = "${report.auditedDepartment.ifBlank { report.meetingTitle }} (${report.meetingDate})",
+                    deepLinkRoute = "audit"
+                )
+            }
+        ) {
             auditRepo.createInspectionReport(report)
         }
     }
@@ -1002,7 +1114,16 @@ class AuditPortalViewModel(
     }
 
     fun addMonthlyAuditSummary(report: MonthlyAuditSummaryReport) {
-        runMutation("የወርሃዊ ኦዲት ማጠቃለያ ሪፖርት ተመዝግቧል") {
+        runMutation(
+            successMessage = "የወርሃዊ ኦዲት ማጠቃለያ ሪፖርት ተመዝግቧል",
+            onSuccessNotifyOwner = {
+                notifyOwnerOfFormSubmission(
+                    formType = "ወርሃዊ ማጠቃለያ ሪፖርት",
+                    detail = "${report.auditMonth} ${report.fiscalYear}".trim(),
+                    deepLinkRoute = "audit"
+                )
+            }
+        ) {
             auditRepo.createMonthlyAuditSummary(report)
         }
     }
@@ -1020,7 +1141,16 @@ class AuditPortalViewModel(
     }
 
     fun addCourseInspectionReport(report: CourseInspectionReport) {
-        runMutation("የኮርስ መርሃግብር ኢንስፔክሽን ሪፖርት ተመዝግቧል") {
+        runMutation(
+            successMessage = "የኮርስ መርሃግብር ኢንስፔክሽን ሪፖርት ተመዝግቧል",
+            onSuccessNotifyOwner = {
+                notifyOwnerOfFormSubmission(
+                    formType = "የኮርስ ኢንስፔክሽን ቅጽ",
+                    detail = "${report.courseTitle.ifBlank { report.batchName }} (${report.reportDate})",
+                    deepLinkRoute = "audit"
+                )
+            }
+        ) {
             auditRepo.createCourseInspectionReport(report)
         }
     }
@@ -1038,7 +1168,16 @@ class AuditPortalViewModel(
     }
 
     fun addTrainingReport(report: TrainingReport) {
-        runMutation("የስልጠና ሪፖርት ተመዝግቧል") {
+        runMutation(
+            successMessage = "የስልጠና ሪፖርት ተመዝግቧል",
+            onSuccessNotifyOwner = {
+                notifyOwnerOfFormSubmission(
+                    formType = "የስልጠና ሪፖርት",
+                    detail = "${report.trainingTitle.ifBlank { report.organizerDepartment }} (${report.trainingDate})",
+                    deepLinkRoute = "audit"
+                )
+            }
+        ) {
             auditRepo.createTrainingReport(report)
         }
     }
@@ -1056,8 +1195,30 @@ class AuditPortalViewModel(
     }
 
     fun addFinanceLedgerEntry(entry: FinanceLedgerEntry) {
-        runMutation("የፋይናንስ መዝገብ ገብቷል") {
+        val typeLabel = if (entry.entryType == "income") "ገቢ" else "ወጪ"
+        runMutation(
+            successMessage = "የፋይናንስ ደረሰኝ መዝገብ ገብቷል",
+            onSuccessNotifyOwner = {
+                notifyOwnerOfFormSubmission(
+                    formType = "የ$typeLabel ደረሰኝ መዝገብ",
+                    detail = "${entry.category} • ${com.example.utils.MediaAndExportUtils.formatBirr(entry.amount)} (${entry.departmentName})",
+                    deepLinkRoute = "audit"
+                )
+            }
+        ) {
             financeBreadRepo.addFinanceEntry(entry)
+        }
+    }
+
+    fun updateFinanceLedgerReceiptPhoto(entryId: String, photoBase64: String) {
+        runMutation("የደረሰኝ ፎቶ ተዘምኗል") {
+            financeBreadRepo.updateFinanceReceiptPhoto(entryId, photoBase64)
+        }
+    }
+
+    fun deleteFinanceLedgerEntry(entryId: String) {
+        runMutation("የገቢ/ወጪ ደረሰኝ ተሰርዟል") {
+            financeBreadRepo.deleteFinanceEntry(entryId)
         }
     }
 
@@ -1068,7 +1229,16 @@ class AuditPortalViewModel(
     }
 
     fun addFixedAsset(asset: FixedAsset) {
-        runMutation("ቋሚ ንብረት ተመዝግቧል") {
+        runMutation(
+            successMessage = "ቋሚ ንብረት ተመዝግቧል",
+            onSuccessNotifyOwner = {
+                notifyOwnerOfFormSubmission(
+                    formType = "ቋሚ ንብረት መዝገብ",
+                    detail = "${asset.assetName} (${asset.assignedDepartment} • ብዛት ${asset.quantity})",
+                    deepLinkRoute = "audit"
+                )
+            }
+        ) {
             financeBreadRepo.addFixedAsset(asset)
         }
     }
@@ -1098,7 +1268,16 @@ class AuditPortalViewModel(
     }
 
     fun addBreadDailyReport(report: BreadDailyReport) {
-        runMutation("የዕለቱ ዳቦ ሪፖርት ተመዝግቧል") {
+        runMutation(
+            successMessage = "የዕለቱ ዳቦ ሪፖርት ተመዝግቧል",
+            onSuccessNotifyOwner = {
+                notifyOwnerOfFormSubmission(
+                    formType = "ዕለታዊ የዳቦ ሪፖርት",
+                    detail = "ቀን ${report.reportDate} • የወጣ ${report.totalIssued} • ገቢ ${com.example.utils.MediaAndExportUtils.formatBirr(report.totalRevenueBirr)}",
+                    deepLinkRoute = "bread"
+                )
+            }
+        ) {
             financeBreadRepo.addBreadDailyReport(report)
         }
     }
@@ -1122,7 +1301,16 @@ class AuditPortalViewModel(
     }
 
     fun addMerchantLog(log: BreadMerchantLog) {
-        runMutation("የነጋዴ ዳቦ መዝገብ ገብቷል") {
+        runMutation(
+            successMessage = "የነጋዴ ዳቦ መዝገብ ገብቷል",
+            onSuccessNotifyOwner = {
+                notifyOwnerOfFormSubmission(
+                    formType = "የነጋዴ ዳቦ መዝገብ",
+                    detail = "${log.merchantName} (${log.reportDate}) • ብዛት ${log.breadCount}",
+                    deepLinkRoute = "bread"
+                )
+            }
+        ) {
             financeBreadRepo.addBreadMerchantLog(log)
         }
     }
@@ -1160,6 +1348,11 @@ class AuditPortalViewModel(
                 } else {
                     _snackbarMessage.tryEmit("የነጋዴ ዱቤ ቅጽ በቋሚነት ተቀምጧል")
                 }
+                notifyOwnerOfFormSubmission(
+                    formType = "የነጋዴዎች ዱቤ ቅጽ",
+                    detail = sheet.sheetTitle.ifBlank { "${sheet.dateOne} – ${sheet.dateTwo}" },
+                    deepLinkRoute = "bread"
+                )
             }.onFailure { err ->
                 _snackbarMessage.tryEmit(err.localizedMessage ?: "ቅጹን ማስቀመጥ አልተቻለም")
             }
@@ -1246,7 +1439,17 @@ class AuditPortalViewModel(
     }
 
     fun submitCustomForm(formId: String, formTitle: String, answers: String, submitterName: String) {
-        runMutation("ቅጹ ተልኳል") {
+        runMutation(
+            successMessage = "ቅጹ ተልኳል",
+            onSuccessNotifyOwner = {
+                notifyOwnerOfFormSubmission(
+                    formType = formTitle.ifBlank { "ተጨማሪ ቅጽ" },
+                    detail = answers.take(120),
+                    deepLinkRoute = "admin",
+                    submitterOverride = submitterName
+                )
+            }
+        ) {
             financeBreadRepo.submitDynamicFormResponse(formId, formTitle, answers, submitterName)
         }
     }
@@ -1264,7 +1467,16 @@ class AuditPortalViewModel(
     }
 
     fun addDevelopmentAsset(asset: DevelopmentAsset) {
-        runMutation("የክፍል ንብረት ቆጠራ ተመዝግቧል") {
+        runMutation(
+            successMessage = "የክፍል ንብረት ቆጠራ ተመዝግቧል",
+            onSuccessNotifyOwner = {
+                notifyOwnerOfFormSubmission(
+                    formType = "የክፍል ንብረት ቆጠራ ቅጽ",
+                    detail = "${asset.departmentName} • ${asset.itemName} (${asset.trackingMonth})",
+                    deepLinkRoute = "audit"
+                )
+            }
+        ) {
             financeBreadRepo.addDevelopmentAsset(asset)
         }
     }
@@ -1294,7 +1506,16 @@ class AuditPortalViewModel(
     }
 
     fun addDepartmentAnnualDocument(doc: DepartmentAnnualDocument) {
-        runMutation("የዓመቱ ተግባርና በጀት ሰነድ ተተንትኖ የክፍሉ መግለጫ ተዘምኗል") {
+        runMutation(
+            successMessage = "የዓመቱ ተግባርና በጀት ሰነድ ተተንትኖ የክፍሉ መግለጫ ተዘምኗል",
+            onSuccessNotifyOwner = {
+                notifyOwnerOfFormSubmission(
+                    formType = "የዓመቱ ተግባርና በጀት ሰነድ",
+                    detail = "${doc.departmentName} • ${doc.documentTitle.ifBlank { doc.fileName }}",
+                    deepLinkRoute = "departments"
+                )
+            }
+        ) {
             auditRepo.addDepartmentAnnualDocument(doc)
         }
     }

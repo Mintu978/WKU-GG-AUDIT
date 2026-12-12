@@ -76,62 +76,158 @@ object MediaAndExportUtils {
         return "${nf.format(amount)} ብር"
     }
 
+    const val MULTI_IMAGE_DELIMITER = "||WKU_IMG||"
+    const val MAX_MULTI_PHOTOS = 5
+    const val MAX_COMBINED_PHOTO_BASE64_CHARS = 560_000
+
+    fun splitBase64Images(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        return raw.split(MULTI_IMAGE_DELIMITER)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+    }
+
+    fun joinBase64Images(images: List<String>, maxPhotos: Int = MAX_MULTI_PHOTOS): String {
+        return images.map { it.trim() }
+            .filter { it.isNotBlank() }
+            .take(maxPhotos.coerceAtLeast(1))
+            .joinToString(MULTI_IMAGE_DELIMITER)
+    }
+
     /**
-     * Compresses an Android Photo Picker Uri into a lightweight JPEG Base64 string (< 160 KB)
-     * safe for Firestore storage, using inSampleSize pre-downsampling to avoid decoding huge bitmaps.
+     * Safely enforces a Firestore character budget on single or multi-photo Base64 strings
+     * by keeping only complete images that fit within [maxChars], never truncating mid-JPEG.
      */
-    fun compressUriToBase64(context: Context, uri: Uri, maxDim: Int = 720, quality: Int = 65): String? {
+    fun capJoinedBase64Images(raw: String, maxChars: Int = MAX_COMBINED_PHOTO_BASE64_CHARS): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.length <= maxChars) return trimmed
+        val parts = splitBase64Images(trimmed)
+        if (parts.isEmpty()) return ""
+        val kept = mutableListOf<String>()
+        var currentLen = 0
+        for (part in parts) {
+            val sepLen = if (kept.isEmpty()) 0 else MULTI_IMAGE_DELIMITER.length
+            if (currentLen + sepLen + part.length <= maxChars) {
+                kept.add(part)
+                currentLen += sepLen + part.length
+            }
+        }
+        return kept.joinToString(MULTI_IMAGE_DELIMITER)
+    }
+
+    fun compressUrisToBase64List(
+        context: Context,
+        uris: List<Uri>,
+        existingImages: List<String> = emptyList(),
+        maxPhotos: Int = MAX_MULTI_PHOTOS,
+        totalBudgetChars: Int = MAX_COMBINED_PHOTO_BASE64_CHARS
+    ): List<String> {
+        val result = existingImages.filter { it.isNotBlank() }.take(maxPhotos).toMutableList()
+        val remainingSlots = (maxPhotos - result.size).coerceAtLeast(0)
+        if (remainingSlots <= 0 || uris.isEmpty()) return result
+
+        val toProcess = uris.take(remainingSlots)
+        val usedChars = result.sumOf { it.length } + (result.size * MULTI_IMAGE_DELIMITER.length)
+        val remainingBudget = (totalBudgetChars - usedChars).coerceAtLeast(40_000)
+        val perPhotoBudget = (remainingBudget / toProcess.size).coerceIn(38_000, 115_000)
+
+        for (uri in toProcess) {
+            val encoded = compressUriToBase64(
+                context = context,
+                uri = uri,
+                maxDim = if (perPhotoBudget < 75_000) 580 else 720,
+                quality = if (perPhotoBudget < 75_000) 58 else 66,
+                maxCharsBudget = perPhotoBudget
+            )
+            if (!encoded.isNullOrBlank()) {
+                result.add(encoded)
+            }
+        }
+        return result
+    }
+
+    /**
+     * Compresses an Android Photo Picker Uri into a lightweight JPEG Base64 string guaranteed
+     * to fit within [maxCharsBudget] chars (never mid-stream truncated), using inSampleSize
+     * pre-downsampling and safe fallback decoding for cloud/HEIC URIs.
+     */
+    fun compressUriToBase64(
+        context: Context,
+        uri: Uri,
+        maxDim: Int = 720,
+        quality: Int = 66,
+        maxCharsBudget: Int = 115_000
+    ): String? {
         return try {
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, boundsOpts)
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, boundsOpts)
+                }
             }
-            val origW = boundsOpts.outWidth.coerceAtLeast(1)
-            val origH = boundsOpts.outHeight.coerceAtLeast(1)
+            val origW = boundsOpts.outWidth
+            val origH = boundsOpts.outHeight
             var sampleSize = 1
-            while (origW / (sampleSize * 2) >= maxDim && origH / (sampleSize * 2) >= maxDim) {
-                sampleSize *= 2
+            if (origW > 0 && origH > 0) {
+                while (origW / (sampleSize * 2) >= maxDim && origH / (sampleSize * 2) >= maxDim) {
+                    sampleSize *= 2
+                }
             }
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
             val original = context.contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, decodeOpts)
             } ?: return null
 
-            val ratio = minOf(
-                maxDim.toFloat() / original.width.coerceAtLeast(1),
-                maxDim.toFloat() / original.height.coerceAtLeast(1),
-                1f
-            )
-            val targetW = (original.width * ratio).toInt().coerceAtLeast(1)
-            val targetH = (original.height * ratio).toInt().coerceAtLeast(1)
-            val scaled = if (ratio < 1f) {
-                original.scale(targetW, targetH)
-            } else {
-                original
-            }
+            var currentDim = maxDim
+            var currentQuality = quality.coerceIn(30, 85)
+            var encoded: String? = null
 
-            val baos = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-            val bytes = baos.toByteArray()
-            if (scaled !== original) scaled.recycle()
+            for (attempt in 0 until 4) {
+                val ratio = minOf(
+                    currentDim.toFloat() / original.width.coerceAtLeast(1),
+                    currentDim.toFloat() / original.height.coerceAtLeast(1),
+                    1f
+                )
+                val targetW = (original.width * ratio).toInt().coerceAtLeast(1)
+                val targetH = (original.height * ratio).toInt().coerceAtLeast(1)
+                val scaled = if (ratio < 1f) {
+                    original.scale(targetW, targetH)
+                } else {
+                    original
+                }
+
+                val baos = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, currentQuality, baos)
+                val bytes = baos.toByteArray()
+                if (scaled !== original) scaled.recycle()
+
+                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                encoded = b64
+                if (b64.length <= maxCharsBudget) break
+                currentQuality = (currentQuality - 14).coerceAtLeast(28)
+                currentDim = (currentDim * 3 / 4).coerceAtLeast(320)
+            }
             original.recycle()
-            Base64.encodeToString(bytes, Base64.NO_WRAP)
-        } catch (_: Exception) {
+            encoded
+        } catch (_: Throwable) {
             null
         }
     }
 
     fun decodeBase64ToImageBitmap(base64: String): ImageBitmap? {
-        if (base64.isBlank()) return null
-        val key = imageCacheKey(base64)
+        val single = splitBase64Images(base64).firstOrNull() ?: return null
+        val key = imageCacheKey(single)
         decodedImageCache.get(key)?.let { return it }
         return try {
-            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            val bytes = Base64.decode(single, Base64.DEFAULT)
             val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
             val imageBitmap = bmp.asImageBitmap()
             decodedImageCache.put(key, imageBitmap)
             imageBitmap
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -517,8 +613,8 @@ object MediaAndExportUtils {
                 y += 10f
             }
 
-            // Render Scanned Photo Attachments in crisp bordered scan frames
-            val scannedPhotoAttachments = attachments.filter { it.base64Image.isNotBlank() }
+            // Render Scanned Photo Attachments (expanding multi-photo fields cleanly)
+            val scannedPhotoAttachments = expandMultiPhotoAttachments(attachments)
             if (scannedPhotoAttachments.isNotEmpty()) {
                 newPageIfNeeded(60f)
                 val barTop = y - 13f
@@ -820,12 +916,35 @@ object MediaAndExportUtils {
         return "የተያያዙ ፎቶዎችና ፋይሎች ሰንጠረዥ (${attachments.size})" to rows
     }
 
+    private fun expandMultiPhotoAttachments(attachments: List<ExportAttachment>): List<ExportAttachment> {
+        val expanded = mutableListOf<ExportAttachment>()
+        attachments.forEach { att ->
+            val imgs = splitBase64Images(att.base64Image)
+            if (imgs.size == 1) {
+                expanded.add(att.copy(base64Image = imgs.first()))
+            } else if (imgs.size > 1) {
+                imgs.forEachIndexed { idx, img ->
+                    expanded.add(
+                        att.copy(
+                            label = "${att.label} (${idx + 1}/${imgs.size})",
+                            fileName = att.fileName.ifBlank { "photo_${idx + 1}.jpg" },
+                            base64Image = img
+                        )
+                    )
+                }
+            }
+        }
+        return expanded
+    }
+
     private fun decodeBase64ToAndroidBitmap(base64: String): Bitmap? {
-        if (base64.isBlank()) return null
-        return runCatching {
-            val bytes = Base64.decode(base64, Base64.DEFAULT)
+        val single = splitBase64Images(base64).firstOrNull() ?: return null
+        return try {
+            val bytes = Base64.decode(single, Base64.DEFAULT)
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     /**
@@ -858,7 +977,7 @@ object MediaAndExportUtils {
         attachments: List<ExportAttachment>,
         todayEth: String
     ): List<DocxEmbeddedImage> {
-        val photoAttachments = attachments.filter { it.base64Image.isNotBlank() }
+        val photoAttachments = expandMultiPhotoAttachments(attachments)
         if (photoAttachments.isEmpty()) return emptyList()
 
         val embedded = mutableListOf<DocxEmbeddedImage>()

@@ -177,7 +177,9 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             delay(500L)
             runCatching { com.example.utils.SpiritualTeachingNotifier.clearRecentSummaryBuffers(appCtx) }
-            OfflineFormSyncManager.triggerAutoSync()
+            if (OfflineFormSyncManager.pendingCount.value > 0) {
+                OfflineFormSyncManager.triggerAutoSync()
+            }
         }
     }
 
@@ -1102,25 +1104,98 @@ private fun ApprovedPortalWorkspace(
                             )
                         }
                         composable("audit") {
+                            val isInspectionTab = selectedAuditTab == 0
+                            val isFinanceTab = selectedAuditTab == 1
+                            val isReportTab = selectedAuditTab == 2 || selectedAuditTab == 3
+                            val isPlanTab = selectedAuditTab == 4
+
                             val metrics by viewModel.metrics.collectAsStateWithLifecycle()
                             val departments by viewModel.departments.collectAsStateWithLifecycle()
-                            val strategicTasks by viewModel.strategicTasks.collectAsStateWithLifecycle()
-                            val monthlyPlans by viewModel.monthlyPlans.collectAsStateWithLifecycle()
-                            val annualDocuments by viewModel.departmentAnnualDocuments.collectAsStateWithLifecycle()
-                            val budgetRequests by viewModel.budgetRequests.collectAsStateWithLifecycle()
-                            val inspectionReports by viewModel.inspectionReports.collectAsStateWithLifecycle()
-                            val monthlyAuditSummaries by viewModel.monthlyAuditSummaries.collectAsStateWithLifecycle()
-                            val courseInspectionReports by viewModel.courseInspectionReports.collectAsStateWithLifecycle()
-                            val trainingReports by viewModel.trainingReports.collectAsStateWithLifecycle()
-                            val bylawArticles by viewModel.bylawArticles.collectAsStateWithLifecycle()
-                            val financeLedger by viewModel.financeLedger.collectAsStateWithLifecycle()
-                            val fixedAssets by viewModel.fixedAssets.collectAsStateWithLifecycle()
-                            val developmentAssets by viewModel.developmentAssets.collectAsStateWithLifecycle()
-                            val breadDaily by viewModel.breadDailyReports.collectAsStateWithLifecycle()
-                            val breadMerchants by viewModel.breadMerchantLogs.collectAsStateWithLifecycle()
-                            val teamRosters by viewModel.teamRosters.collectAsStateWithLifecycle()
-                            val broadcasts by viewModel.broadcasts.collectAsStateWithLifecycle()
-                            val spiritualTeachings by viewModel.spiritualTeachings.collectAsStateWithLifecycle()
+                            val strategicTasks by if (isInspectionTab || isReportTab || isPlanTab) {
+                                viewModel.strategicTasks.collectAsStateWithLifecycle()
+                            } else {
+                                remember { mutableStateOf(emptyList()) }
+                            }
+                            val monthlyPlans by if (isInspectionTab || isReportTab) {
+                                viewModel.monthlyPlans.collectAsStateWithLifecycle()
+                            } else {
+                                remember { mutableStateOf(emptyList()) }
+                            }
+                            val annualDocuments by if (isReportTab) {
+                                viewModel.departmentAnnualDocuments.collectAsStateWithLifecycle()
+                            } else {
+                                remember { mutableStateOf(emptyList()) }
+                            }
+                            val budgetRequests by if (isFinanceTab || isReportTab) {
+                                viewModel.budgetRequests.collectAsStateWithLifecycle()
+                            } else {
+                                remember { mutableStateOf(emptyList()) }
+                            }
+                            val inspectionReports by if (isInspectionTab || isReportTab) {
+                                viewModel.inspectionReports.collectAsStateWithLifecycle()
+                            } else {
+                                remember { mutableStateOf(emptyList()) }
+                            }
+                            val monthlyAuditSummaries by if (isInspectionTab || isReportTab) {
+                                viewModel.monthlyAuditSummaries.collectAsStateWithLifecycle()
+                            } else {
+                                remember { mutableStateOf(emptyList()) }
+                            }
+                            val courseInspectionReports by if (isInspectionTab || isReportTab) {
+                                viewModel.courseInspectionReports.collectAsStateWithLifecycle()
+                            } else {
+                                remember { mutableStateOf(emptyList()) }
+                            }
+                            val trainingReports by if (isInspectionTab || isReportTab) {
+                                viewModel.trainingReports.collectAsStateWithLifecycle()
+                            } else {
+                                remember { mutableStateOf(emptyList()) }
+                            }
+                            val bylawArticles by if (isInspectionTab) {
+                                viewModel.bylawArticles.collectAsStateWithLifecycle()
+                            } else {
+                                remember { mutableStateOf(emptyList()) }
+                            }
+                            val financeLedger by if (isFinanceTab || isReportTab) {
+                                viewModel.financeLedger.collectAsStateWithLifecycle()
+                            } else {
+                                remember { mutableStateOf(emptyList()) }
+                            }
+                            val fixedAssets by if (isFinanceTab || isReportTab) {
+                                viewModel.fixedAssets.collectAsStateWithLifecycle()
+                            } else {
+                                remember { mutableStateOf(emptyList()) }
+                            }
+                            val developmentAssets by if (isFinanceTab || isReportTab) {
+                                viewModel.developmentAssets.collectAsStateWithLifecycle()
+                            } else {
+                                remember { mutableStateOf(emptyList()) }
+                            }
+                            val breadDaily by if (isReportTab) {
+                                viewModel.breadDailyReports.collectAsStateWithLifecycle()
+                            } else {
+                                remember { mutableStateOf(emptyList()) }
+                            }
+                            val breadMerchants by if (isReportTab) {
+                                viewModel.breadMerchantLogs.collectAsStateWithLifecycle()
+                            } else {
+                                remember { mutableStateOf(emptyList()) }
+                            }
+                            val teamRosters by if (selectedAuditTab == 3) {
+                                viewModel.teamRosters.collectAsStateWithLifecycle()
+                            } else {
+                                remember { mutableStateOf(emptyList()) }
+                            }
+                            val broadcasts by if (selectedAuditTab == 3) {
+                                viewModel.broadcasts.collectAsStateWithLifecycle()
+                            } else {
+                                remember { mutableStateOf(emptyList()) }
+                            }
+                            val spiritualTeachings by if (selectedAuditTab == 3) {
+                                viewModel.spiritualTeachings.collectAsStateWithLifecycle()
+                            } else {
+                                remember { mutableStateOf(emptyList()) }
+                            }
                             AuditSubdivisionScreen(
                                 selectedTab = selectedAuditTab,
                                 onSelectTab = { selectedAuditTab = it },
@@ -1165,6 +1240,8 @@ private fun ApprovedPortalWorkspace(
                                 onEditMonthlyPlan = viewModel::editMonthlyActionPlan,
                                 onDeleteMonthlyPlan = viewModel::deleteMonthlyActionPlan,
                                 onAddLedgerEntry = viewModel::addFinanceLedgerEntry,
+                                onAttachLedgerPhoto = viewModel::updateFinanceLedgerReceiptPhoto,
+                                onDeleteLedgerEntry = viewModel::deleteFinanceLedgerEntry,
                                 onToggleSettled = viewModel::toggleFinanceSettled,
                                 onAddFixedAsset = viewModel::addFixedAsset,
                                 onUpdateAsset = viewModel::updateFixedAsset,
@@ -1730,12 +1807,31 @@ private fun WorkspaceBackgroundMonitors(
     val reminderMonthlyPlans by viewModel.monthlyPlans.collectAsStateWithLifecycle()
     val reminderFinanceLedger by viewModel.financeLedger.collectAsStateWithLifecycle()
     val reminderBreadMerchants by viewModel.breadMerchantLogs.collectAsStateWithLifecycle()
-    val reminderInspections by viewModel.inspectionReports.collectAsStateWithLifecycle()
-    val reminderSummaries by viewModel.monthlyAuditSummaries.collectAsStateWithLifecycle()
-    val reminderCourses by viewModel.courseInspectionReports.collectAsStateWithLifecycle()
-    val reminderTrainings by viewModel.trainingReports.collectAsStateWithLifecycle()
-    val allUsers by viewModel.allUsers.collectAsStateWithLifecycle()
-    val teamRosters by viewModel.teamRosters.collectAsStateWithLifecycle()
+    val reminderInspections by if (isOwnerOrAdmin) {
+        viewModel.inspectionReports.collectAsStateWithLifecycle()
+    } else {
+        remember { mutableStateOf(emptyList()) }
+    }
+    val reminderCourses by if (isOwnerOrAdmin) {
+        viewModel.courseInspectionReports.collectAsStateWithLifecycle()
+    } else {
+        remember { mutableStateOf(emptyList()) }
+    }
+    val reminderTrainings by if (isOwnerOrAdmin) {
+        viewModel.trainingReports.collectAsStateWithLifecycle()
+    } else {
+        remember { mutableStateOf(emptyList()) }
+    }
+    val allUsers by if (isOwner) {
+        viewModel.allUsers.collectAsStateWithLifecycle()
+    } else {
+        remember { mutableStateOf(emptyList()) }
+    }
+    val teamRosters by if (isOwner) {
+        viewModel.teamRosters.collectAsStateWithLifecycle()
+    } else {
+        remember { mutableStateOf(emptyList()) }
+    }
     val reminderAnnualDocs by viewModel.departmentAnnualDocuments.collectAsStateWithLifecycle()
 
     // Owner mirrors approved Sira Asfetsami & Maekel users into team_rosters so they see their colleagues
@@ -1849,90 +1945,7 @@ private fun WorkspaceBackgroundMonitors(
         }
     }
 
-    // 5. Form Submissions by Auditors & Sira Asfetsami — Owner & Admin ONLY
-    LaunchedEffect(
-        reminderInspections,
-        reminderCourses,
-        reminderTrainings,
-        reminderSummaries,
-        reminderMonthlyPlans,
-        notifPermissionGranted,
-        isOwnerOrAdmin,
-        profile.uid
-    ) {
-        if (notifPermissionGranted && isOwnerOrAdmin) {
-            withContext(Dispatchers.IO) {
-                val formAlerts = buildList {
-                    reminderInspections.forEach { r ->
-                        add(
-                            com.example.utils.FormSubmissionAlert(
-                                uniqueKey = "insp_${r.id}",
-                                formTypeLabel = "የስብሰባ ኢንስፔክሽን ቅጽ",
-                                title = r.auditedDepartment.ifBlank { r.meetingTitle },
-                                subtitle = r.auditorNamePlaceholder.ifBlank { r.meetingDate },
-                                submittedByUid = r.createdBy,
-                                createdAtSec = r.createdAt?.seconds
-                            )
-                        )
-                    }
-                    reminderCourses.forEach { c ->
-                        add(
-                            com.example.utils.FormSubmissionAlert(
-                                uniqueKey = "course_${c.id}",
-                                formTypeLabel = "የኮርስ ኢንስፔክሽን ቅጽ",
-                                title = c.courseTitle.ifBlank { c.batchName.ifBlank { "የኮርስ መርሃግብር" } },
-                                subtitle = c.auditorName.ifBlank { c.reportDate },
-                                submittedByUid = c.createdBy,
-                                createdAtSec = c.createdAt?.seconds
-                            )
-                        )
-                    }
-                    reminderTrainings.forEach { t ->
-                        add(
-                            com.example.utils.FormSubmissionAlert(
-                                uniqueKey = "train_${t.id}",
-                                formTypeLabel = "የስልጠና ሪፖርት",
-                                title = t.trainingTitle.ifBlank { t.organizerDepartment },
-                                subtitle = t.auditorName.ifBlank { t.trainingDate },
-                                submittedByUid = t.createdBy,
-                                createdAtSec = t.createdAt?.seconds
-                            )
-                        )
-                    }
-                    reminderSummaries.forEach { s ->
-                        add(
-                            com.example.utils.FormSubmissionAlert(
-                                uniqueKey = "msum_${s.id}",
-                                formTypeLabel = "ወርሃዊ ማጠቃለያ ሪፖርት",
-                                title = "${s.auditMonth} ${s.fiscalYear}".trim(),
-                                subtitle = s.leadAuditorName,
-                                submittedByUid = s.createdBy,
-                                createdAtSec = s.createdAt?.seconds
-                            )
-                        )
-                    }
-                    reminderMonthlyPlans.forEach { p ->
-                        add(
-                            com.example.utils.FormSubmissionAlert(
-                                uniqueKey = "mplan_${p.id}",
-                                formTypeLabel = "ወርሐዊ የድርጊት ዕቅድ",
-                                title = "${p.departmentName} (${p.monthAmharic})",
-                                subtitle = p.preparedBySignature.ifBlank { p.departmentHeadName },
-                                submittedByUid = p.createdBy,
-                                createdAtSec = p.createdAt?.seconds
-                            )
-                        )
-                    }
-                }
-                if (formAlerts.isNotEmpty()) {
-                    com.example.utils.SpiritualTeachingNotifier.notifyNewFormSubmissionsIfAny(
-                        context = workspaceContext,
-                        forms = formAlerts,
-                        currentUserId = profile.uid,
-                        currentUserRole = profile.role
-                    )
-                }
-            }
-        }
-    }
+    // Note: Form submission notifications for the Owner are delivered directly via
+    // `user_notifications` in AuditPortalViewModel for EVERY form type across the app,
+    // avoiding duplicate full-collection monitoring here.
 }

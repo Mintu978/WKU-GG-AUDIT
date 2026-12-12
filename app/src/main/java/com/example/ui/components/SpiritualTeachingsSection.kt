@@ -356,7 +356,6 @@ private fun SpiritualTeachingCard(
     onDelete: () -> Unit
 ) {
     var expanded by remember(teaching.id) { mutableStateOf(false) }
-    val decodedImage = rememberDecodedBase64Bitmap(teaching.photoBase64)
     val hasAudio = teaching.audioBase64.isNotBlank() ||
         teaching.audioLocalPath.isNotBlank() ||
         teaching.audioUrl.isNotBlank()
@@ -433,17 +432,12 @@ private fun SpiritualTeachingCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        // Photo
-        if (decodedImage != null) {
+        // Photo(s)
+        if (teaching.photoBase64.isNotBlank()) {
             Spacer(modifier = Modifier.height(10.dp))
-            Image(
-                bitmap = decodedImage,
-                contentDescription = teaching.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 160.dp, max = 230.dp)
-                    .clip(RoundedCornerShape(12.dp))
+            MultiPhotoGalleryPreview(
+                base64Images = teaching.photoBase64,
+                label = teaching.title
             )
         }
 
