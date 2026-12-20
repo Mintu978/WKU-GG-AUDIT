@@ -56,6 +56,12 @@ private data class MerchantTierAggregate(
  * - Section 3: የኦዲተር ማረጋገጫ (በዕለቱ የነበሩ የኦዲተር ስም ብቻ)
  * - Merged Merchant Dube Sheet + Saved Daily Slips Archive
  */
+private val DAILY_BREAD_ETHIOPIAN_MONTHS = listOf(
+    "መስከረም", "ጥቅምት", "ኅዳር", "ታኅሣሥ", "ጥር", "የካቲት",
+    "መጋቢት", "ሚያዝያ", "ግንቦት", "ሰኔ", "ሐምሌ", "ነሐሴ", "ጳጉሜ"
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BreadDailyPriceSheetTab(
     settings: SystemSettings,
@@ -91,10 +97,12 @@ fun BreadDailyPriceSheetTab(
     var reportDate by remember { mutableStateOf(com.example.utils.EthiopianCalendarUtils.todayFormatted()) }
     var weekNumber by remember { mutableStateOf("") }
     var monthLabel by remember { mutableStateOf(com.example.utils.EthiopianCalendarUtils.currentMonthAmharic()) }
+    var monthDropdownExpanded by remember { mutableStateOf(false) }
     var totalIssuedText by remember { mutableStateOf("") }
     var givenToNeedyText by remember { mutableStateOf("") }
     var auditorName by remember { mutableStateOf("") }
     var depositSlipBase64 by remember { mutableStateOf("") }
+    var manualBankDepositedText by remember { mutableStateOf("") }
 
     // 5 price-tier row states (default 9, 10, 11, 12, 15 ETB — price column editable ONLY by Owner)
     val priceInputs = remember {
@@ -104,7 +112,6 @@ fun BreadDailyPriceSheetTab(
     }
     val countInputs = remember { mutableStateMapOf<Int, String>() }
     val valuedOverrides = remember { mutableStateMapOf<Int, String>() }
-    val bankInputs = remember { mutableStateMapOf<Int, String>() }
     val unpaidInputs = remember { mutableStateMapOf<Int, String>() }
     val yestInputs = remember { mutableStateMapOf<Int, String>() }
 
@@ -117,7 +124,6 @@ fun BreadDailyPriceSheetTab(
     // Direct editable overrides for the "ድምር" (Totals) row
     var totalQtyOverride by remember { mutableStateOf<String?>(null) }
     var totalValuedOverride by remember { mutableStateOf<String?>(null) }
-    var totalBankOverride by remember { mutableStateOf<String?>(null) }
     var totalUnpaidOverride by remember { mutableStateOf<String?>(null) }
     var totalYestOverride by remember { mutableStateOf<String?>(null) }
 
@@ -246,11 +252,11 @@ fun BreadDailyPriceSheetTab(
         totalIssuedText = ""
         givenToNeedyText = ""
         auditorName = ""
+        manualBankDepositedText = ""
         priceInputs.clear()
         priceInputs.addAll(OFFICIAL_BREAD_PRICE_TIERS.map { it.toString() })
         countInputs.clear()
         valuedOverrides.clear()
-        bankInputs.clear()
         unpaidInputs.clear()
         yestInputs.clear()
         syncedMerchantCount.clear()
@@ -259,7 +265,6 @@ fun BreadDailyPriceSheetTab(
         lastSyncedDateKey = null
         totalQtyOverride = null
         totalValuedOverride = null
-        totalBankOverride = null
         totalUnpaidOverride = null
         totalYestOverride = null
         depositSlipBase64 = ""
@@ -281,10 +286,11 @@ fun BreadDailyPriceSheetTab(
         givenToNeedyText = if (report.givenToNeedy > 0L) report.givenToNeedy.toString() else ""
         auditorName = report.auditorOnDuty
         depositSlipBase64 = report.depositSlipBase64
+        val loadedBank = if (report.bankDepositedBirr > 0.0) report.bankDepositedBirr else parsed.totalBankDeposited
+        manualBankDepositedText = if (loadedBank > 0.0) formatPriceNumber(loadedBank) else ""
         priceInputs.clear()
         countInputs.clear()
         valuedOverrides.clear()
-        bankInputs.clear()
         unpaidInputs.clear()
         yestInputs.clear()
         syncedMerchantCount.clear()
@@ -292,13 +298,11 @@ fun BreadDailyPriceSheetTab(
         syncedMerchantYest.clear()
         totalQtyOverride = null
         totalValuedOverride = null
-        totalBankOverride = null
         totalUnpaidOverride = null
         totalYestOverride = null
         parsed.rows.forEachIndexed { idx, row ->
             priceInputs.add(formatPriceNumber(row.priceBirr))
             if (row.count > 0L) countInputs[idx] = row.count.toString()
-            if (row.bankDeposited > 0.0) bankInputs[idx] = formatPriceNumber(row.bankDeposited)
             if (row.unpaidCreditToday > 0.0) unpaidInputs[idx] = formatPriceNumber(row.unpaidCreditToday)
             if (row.yesterdayCreditCollected > 0.0) yestInputs[idx] = formatPriceNumber(row.yesterdayCreditCollected)
         }
@@ -331,7 +335,7 @@ fun BreadDailyPriceSheetTab(
         BreadTierRowData(
             priceBirr = priceInputs[index].toDoubleOrNull() ?: 0.0,
             count = countInputs[index]?.toLongOrNull() ?: 0L,
-            bankDeposited = bankInputs[index]?.toDoubleOrNull() ?: 0.0,
+            bankDeposited = 0.0,
             unpaidCreditToday = unpaidInputs[index]?.toDoubleOrNull() ?: 0.0,
             yesterdayCreditCollected = yestInputs[index]?.toDoubleOrNull() ?: 0.0
         )
@@ -353,12 +357,11 @@ fun BreadDailyPriceSheetTab(
     val effectiveIssued = if (totalIssuedVal > 0L) totalIssuedVal else (computedSoldCount + givenToNeedyVal)
 
     val autoSumValuedBirr = effectiveRowValuedBirr.sum()
-    val autoSumBankDeposited = tierRows.sumOf { it.bankDeposited }
     val autoSumUnpaidToday = tierRows.sumOf { it.unpaidCreditToday }
     val autoSumYesterdayCollected = tierRows.sumOf { it.yesterdayCreditCollected }
 
     val sumValuedBirr = totalValuedOverride?.toDoubleOrNull() ?: autoSumValuedBirr
-    val sumBankDeposited = totalBankOverride?.toDoubleOrNull() ?: autoSumBankDeposited
+    val sumBankDeposited = manualBankDepositedText.toDoubleOrNull() ?: 0.0
     val sumUnpaidToday = totalUnpaidOverride?.toDoubleOrNull() ?: autoSumUnpaidToday
     val sumYesterdayCollected = totalYestOverride?.toDoubleOrNull() ?: autoSumYesterdayCollected
 
@@ -460,13 +463,39 @@ fun BreadDailyPriceSheetTab(
                                 .weight(0.8f)
                                 .testTag("form3_week_input")
                         )
-                        OutlinedTextField(
-                            value = monthLabel,
-                            onValueChange = { monthLabel = it },
-                            label = { Text("ወር", fontSize = 11.sp) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
+                        ExposedDropdownMenuBox(
+                            expanded = monthDropdownExpanded,
+                            onExpandedChange = { monthDropdownExpanded = !monthDropdownExpanded },
+                            modifier = Modifier.weight(1.1f)
+                        ) {
+                            OutlinedTextField(
+                                value = monthLabel,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("ወር", fontSize = 11.sp) },
+                                singleLine = true,
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = monthDropdownExpanded) },
+                                modifier = Modifier
+                                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                    .fillMaxWidth()
+                                    .testTag("form3_month_dropdown")
+                            )
+                            ExposedDropdownMenu(
+                                expanded = monthDropdownExpanded,
+                                onDismissRequest = { monthDropdownExpanded = false }
+                            ) {
+                                DAILY_BREAD_ETHIOPIAN_MONTHS.forEach { ethMonth ->
+                                    DropdownMenuItem(
+                                        text = { Text(ethMonth) },
+                                        onClick = {
+                                            monthLabel = ethMonth
+                                            monthDropdownExpanded = false
+                                        },
+                                        modifier = Modifier.testTag("form3_month_option_$ethMonth")
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     Row(
@@ -566,13 +595,13 @@ fun BreadDailyPriceSheetTab(
                         color = MaterialTheme.colorScheme.primary
                     )
 
-                    // EXACT 6-COLUMN OFFICIAL PRICE TIER TABLE
-                    val colWPrice = 108.dp
-                    val colWQty = 76.dp
-                    val colWValued = 92.dp
-                    val colWBank = 94.dp
-                    val colWUnpaid = 98.dp
-                    val colWYest = 98.dp
+                    // 5-COLUMN OFFICIAL PRICE TIER TABLE (Bank deposited moved to a manual row below ድምር)
+                    val colWPrice = 110.dp
+                    val colWQty = 82.dp
+                    val colWValued = 100.dp
+                    val colWUnpaid = 108.dp
+                    val colWYest = 108.dp
+                    val totalTableWidth = colWPrice + colWQty + colWValued + colWUnpaid + colWYest
                     val rowHeight = 48.dp
 
                     Column(
@@ -585,7 +614,6 @@ fun BreadDailyPriceSheetTab(
                             PaperTableHeaderCell("የዳቦ ዋጋ በብር", colWPrice, height = 52.dp)
                             PaperTableHeaderCell("የዳቦ ብዛት", colWQty, height = 52.dp)
                             PaperTableHeaderCell("ዳቦ በብር ሲተመን", colWValued, height = 52.dp)
-                            PaperTableHeaderCell("ወደ ባንክ የገባ ብር", colWBank, height = 52.dp)
                             PaperTableHeaderCell("የዛሬ ያልተከፈለ ዱቤ ብር", colWUnpaid, height = 52.dp)
                             PaperTableHeaderCell("የትላንት ዱቤ ገቢ ብር", colWYest, height = 52.dp)
                         }
@@ -647,17 +675,6 @@ fun BreadDailyPriceSheetTab(
                                     tag = "form3_valued_$index"
                                 )
                                 EditableTableNumericCell(
-                                    value = bankInputs[index] ?: "",
-                                    onValueChange = {
-                                        bankInputs[index] = it
-                                        totalBankOverride = null
-                                    },
-                                    width = colWBank,
-                                    height = rowHeight,
-                                    decimal = true,
-                                    tag = "form3_bank_$index"
-                                )
-                                EditableTableNumericCell(
                                     value = unpaidInputs[index] ?: "",
                                     onValueChange = {
                                         unpaidInputs[index] = it
@@ -686,7 +703,6 @@ fun BreadDailyPriceSheetTab(
                         val totalBg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
                         val totalQtyText = totalQtyOverride ?: if (autoTotalSoldCount > 0L) autoTotalSoldCount.toString() else ""
                         val totalValuedText = totalValuedOverride ?: if (autoSumValuedBirr > 0.0) formatPriceNumber(autoSumValuedBirr) else ""
-                        val totalBankText = totalBankOverride ?: if (autoSumBankDeposited > 0.0) formatPriceNumber(autoSumBankDeposited) else ""
                         val totalUnpaidText = totalUnpaidOverride ?: if (autoSumUnpaidToday > 0.0) formatPriceNumber(autoSumUnpaidToday) else ""
                         val totalYestText = totalYestOverride ?: if (autoSumYesterdayCollected > 0.0) formatPriceNumber(autoSumYesterdayCollected) else ""
                         Row {
@@ -713,16 +729,6 @@ fun BreadDailyPriceSheetTab(
                                 tag = "form3_total_valued"
                             )
                             EditableTableNumericCell(
-                                value = totalBankText,
-                                onValueChange = { totalBankOverride = it.ifEmpty { null } },
-                                width = colWBank,
-                                height = 48.dp,
-                                decimal = true,
-                                bold = true,
-                                backgroundColor = totalBg,
-                                tag = "form3_total_bank"
-                            )
-                            EditableTableNumericCell(
                                 value = totalUnpaidText,
                                 onValueChange = { totalUnpaidOverride = it.ifEmpty { null } },
                                 width = colWUnpaid,
@@ -742,6 +748,38 @@ fun BreadDailyPriceSheetTab(
                                 bold = true,
                                 backgroundColor = totalBg,
                                 tag = "form3_total_yest"
+                            )
+                        }
+
+                        // Dedicated manually filled row below ድምር: ወደ ባንክ የገባ ብር
+                        val bankRowBg = ComplianceEmerald.copy(alpha = 0.08f)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .width(totalTableWidth)
+                                .background(bankRowBg)
+                        ) {
+                            PaperTableDataCell(
+                                text = "ወደ ባንክ የገባ ብር",
+                                width = colWPrice + colWQty,
+                                height = 50.dp,
+                                bold = true,
+                                textAlign = TextAlign.Start,
+                                backgroundColor = bankRowBg,
+                                textColor = MaterialTheme.colorScheme.onSurface
+                            )
+                            EditableTableNumericCell(
+                                value = manualBankDepositedText,
+                                onValueChange = { manualBankDepositedText = it },
+                                width = colWValued + colWUnpaid + colWYest,
+                                height = 50.dp,
+                                decimal = true,
+                                bold = true,
+                                placeholder = "በእጅ ያስገቡ (ብር)",
+                                backgroundColor = MaterialTheme.colorScheme.surface,
+                                textColor = ComplianceEmerald,
+                                textAlign = TextAlign.Center,
+                                tag = "form3_manual_bank_deposited"
                             )
                         }
                     }
@@ -842,11 +880,12 @@ fun BreadDailyPriceSheetTab(
                     }
 
                     val buildUnifiedDaySections = {
-                        val tierLines = listOf("የዳቦ ዋጋ | ብዛት | ሲተመን | ባንክ የገባ | የዛሬ ዱቤ | የትላንት ዱቤ") +
+                        val tierLines = listOf("የዳቦ ዋጋ | ብዛት | ሲተመን | የዛሬ ዱቤ | የትላንት ዱቤ") +
                             tierRows.mapIndexed { idx, r ->
-                                "${formatPriceTierLabel(r.priceBirr)} | ${r.count} | ${MediaAndExportUtils.formatBirr(effectiveRowValuedBirr[idx])} | ${MediaAndExportUtils.formatBirr(r.bankDeposited)} | ${MediaAndExportUtils.formatBirr(r.unpaidCreditToday)} | ${MediaAndExportUtils.formatBirr(r.yesterdayCreditCollected)}"
+                                "${formatPriceTierLabel(r.priceBirr)} | ${r.count} | ${MediaAndExportUtils.formatBirr(effectiveRowValuedBirr[idx])} | ${MediaAndExportUtils.formatBirr(r.unpaidCreditToday)} | ${MediaAndExportUtils.formatBirr(r.yesterdayCreditCollected)}"
                             } + listOf(
-                                "ድምር | $computedSoldCount | ${MediaAndExportUtils.formatBirr(sumValuedBirr)} | ${MediaAndExportUtils.formatBirr(sumBankDeposited)} | ${MediaAndExportUtils.formatBirr(sumUnpaidToday)} | ${MediaAndExportUtils.formatBirr(sumYesterdayCollected)}"
+                                "ድምር | $computedSoldCount | ${MediaAndExportUtils.formatBirr(sumValuedBirr)} | ${MediaAndExportUtils.formatBirr(sumUnpaidToday)} | ${MediaAndExportUtils.formatBirr(sumYesterdayCollected)}",
+                                "ወደ ባንክ የገባ ብር | — | ${MediaAndExportUtils.formatBirr(sumBankDeposited)} | — | —"
                             )
                         val merchantLines = if (dayMerchants.isEmpty()) {
                             listOf("ለቀን ${reportDate.trim()} የተመዘገበ የነጋዴ ዱቤ የለም")
@@ -956,11 +995,12 @@ fun BreadDailyPriceSheetTab(
                             "ጠቅላላ በዕለቱ የወጣ የዳቦ ብዛት፡ ${report.totalIssued} | ለነዳያን የተሰጠ ዳቦ፡ ${report.givenToNeedy} | የተሸጠ ዳቦ፡ ${report.soldCount}"
                         ),
                         "2. በዋጋ ደረጃ የተከፋፈለ የዳቦ ሽያጭና የዱቤ መዝገብ" to (
-                            listOf("የዳቦ ዋጋ | ብዛት | ሲተመን | ባንክ የገባ | የዛሬ ዱቤ | የትላንት ዱቤ") +
+                            listOf("የዳቦ ዋጋ | ብዛት | ሲተመን | የዛሬ ዱቤ | የትላንት ዱቤ") +
                                 parsed.rows.map { r ->
-                                    "${formatPriceTierLabel(r.priceBirr)} | ${r.count} | ${MediaAndExportUtils.formatBirr(r.valuedBirr)} | ${MediaAndExportUtils.formatBirr(r.bankDeposited)} | ${MediaAndExportUtils.formatBirr(r.unpaidCreditToday)} | ${MediaAndExportUtils.formatBirr(r.yesterdayCreditCollected)}"
+                                    "${formatPriceTierLabel(r.priceBirr)} | ${r.count} | ${MediaAndExportUtils.formatBirr(r.valuedBirr)} | ${MediaAndExportUtils.formatBirr(r.unpaidCreditToday)} | ${MediaAndExportUtils.formatBirr(r.yesterdayCreditCollected)}"
                                 } + listOf(
-                                    "ድምር | ${parsed.totalCount} | ${MediaAndExportUtils.formatBirr(parsed.totalValuedBirr)} | ${MediaAndExportUtils.formatBirr(parsed.totalBankDeposited)} | ${MediaAndExportUtils.formatBirr(parsed.totalUnpaidCredit)} | ${MediaAndExportUtils.formatBirr(parsed.totalYesterdayCredit)}"
+                                    "ድምር | ${parsed.totalCount} | ${MediaAndExportUtils.formatBirr(parsed.totalValuedBirr)} | ${MediaAndExportUtils.formatBirr(parsed.totalUnpaidCredit)} | ${MediaAndExportUtils.formatBirr(parsed.totalYesterdayCredit)}",
+                                    "ወደ ባንክ የገባ ብር | — | ${MediaAndExportUtils.formatBirr(if (report.bankDepositedBirr > 0.0) report.bankDepositedBirr else parsed.totalBankDeposited)} | — | —"
                                 )
                             ),
                         "3. የኦዲተር ማረጋገጫ እና ርክክብ" to listOf(
@@ -1142,12 +1182,12 @@ private fun SavedDailyPriceSlipCard(
             fontWeight = FontWeight.Medium
         )
 
-        val colWPrice = 88.dp
-        val colWQty = 72.dp
-        val colWValued = 88.dp
-        val colWBank = 88.dp
-        val colWUnpaid = 94.dp
-        val colWYest = 94.dp
+        val colWPrice = 96.dp
+        val colWQty = 76.dp
+        val colWValued = 94.dp
+        val colWUnpaid = 100.dp
+        val colWYest = 100.dp
+        val effectiveBank = if (report.bankDepositedBirr > 0.0) report.bankDepositedBirr else parsed.totalBankDeposited
 
         Column(
             modifier = Modifier
@@ -1159,7 +1199,6 @@ private fun SavedDailyPriceSlipCard(
                 PaperTableHeaderCell("የዳቦ ዋጋ በብር", colWPrice)
                 PaperTableHeaderCell("የዳቦ ብዛት", colWQty)
                 PaperTableHeaderCell("ዳቦ በብር ሲተመን", colWValued)
-                PaperTableHeaderCell("ወደ ባንክ የገባ ብር", colWBank)
                 PaperTableHeaderCell("የዛሬ ያልተከፈለ ዱቤ ብር", colWUnpaid)
                 PaperTableHeaderCell("የትላንት ዱቤ ገቢ ብር", colWYest)
             }
@@ -1168,7 +1207,6 @@ private fun SavedDailyPriceSlipCard(
                     PaperTableDataCell(formatPriceTierLabel(row.priceBirr), colWPrice, bold = true, textAlign = TextAlign.Start)
                     PaperTableDataCell(formatTableCount(row.count), colWQty)
                     PaperTableDataCell(formatTableNumber(row.valuedBirr), colWValued)
-                    PaperTableDataCell(formatTableNumber(row.bankDeposited), colWBank)
                     PaperTableDataCell(formatTableNumber(row.unpaidCreditToday), colWUnpaid)
                     PaperTableDataCell(formatTableNumber(row.yesterdayCreditCollected), colWYest)
                 }
@@ -1178,9 +1216,20 @@ private fun SavedDailyPriceSlipCard(
                 PaperTableDataCell("ድምር", colWPrice, bold = true, textAlign = TextAlign.Start, backgroundColor = totalBg)
                 PaperTableDataCell(formatTableCount(if (parsed.totalCount > 0) parsed.totalCount else report.soldCount), colWQty, bold = true, backgroundColor = totalBg)
                 PaperTableDataCell(formatTableNumber(if (parsed.totalValuedBirr > 0) parsed.totalValuedBirr else report.totalRevenueBirr), colWValued, bold = true, backgroundColor = totalBg, textColor = ComplianceEmerald)
-                PaperTableDataCell(formatTableNumber(if (parsed.totalBankDeposited > 0) parsed.totalBankDeposited else report.bankDepositedBirr), colWBank, bold = true, backgroundColor = totalBg)
                 PaperTableDataCell(formatTableNumber(parsed.totalUnpaidCredit), colWUnpaid, bold = true, backgroundColor = totalBg)
                 PaperTableDataCell(formatTableNumber(parsed.totalYesterdayCredit), colWYest, bold = true, backgroundColor = totalBg)
+            }
+            val bankBg = ComplianceEmerald.copy(alpha = 0.08f)
+            Row {
+                PaperTableDataCell("ወደ ባንክ የገባ ብር", colWPrice + colWQty, bold = true, textAlign = TextAlign.Start, backgroundColor = bankBg)
+                PaperTableDataCell(
+                    text = if (effectiveBank > 0.0) MediaAndExportUtils.formatBirr(effectiveBank) else "—",
+                    width = colWValued + colWUnpaid + colWYest,
+                    bold = true,
+                    textAlign = TextAlign.Center,
+                    backgroundColor = bankBg,
+                    textColor = ComplianceEmerald
+                )
             }
         }
 

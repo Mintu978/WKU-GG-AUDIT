@@ -61,6 +61,88 @@ private data class SimpleCorrectiveActionRow(
     val deadline: String = "ቀጣይ ወር"
 )
 
+private data class SimpleAgendaItem(
+    val departmentName: String = "",
+    val title: String = "",
+    val decision: String = ""
+)
+
+private data class SimpleScheduleDetailItem(
+    val programTitle: String = "",
+    val detail: String = ""
+)
+
+private fun parseSimpleAgendaItems(rawTable: String): List<SimpleAgendaItem> {
+    if (rawTable.isBlank()) return emptyList()
+    return rawTable.lines()
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .mapNotNull { line ->
+            val parts = line.split("|").map { it.trim() }
+            when {
+                parts.size >= 5 -> SimpleAgendaItem(
+                    departmentName = parts[1],
+                    title = parts[3],
+                    decision = parts[4]
+                )
+                parts.size == 4 -> SimpleAgendaItem(
+                    departmentName = parts[1],
+                    title = parts[2],
+                    decision = parts[3]
+                )
+                parts.size == 3 -> SimpleAgendaItem(
+                    departmentName = parts[0],
+                    title = parts[1],
+                    decision = parts[2]
+                )
+                parts.size == 2 -> SimpleAgendaItem(
+                    title = parts[0],
+                    decision = parts[1]
+                )
+                else -> SimpleAgendaItem(title = line.removePrefix("•").trim())
+            }
+        }
+}
+
+private fun serializeSimpleAgendaItems(items: List<SimpleAgendaItem>): String =
+    items.filter { it.title.isNotBlank() || it.decision.isNotBlank() || it.departmentName.isNotBlank() }
+        .mapIndexed { idx, item ->
+            val dept = item.departmentName.replace("|", "/").trim().ifBlank { "አጠቃላይ" }
+            val title = item.title.replace("|", "/").trim().ifBlank { "—" }
+            val decision = item.decision.replace("|", "/").trim().ifBlank { "—" }
+            "${idx + 1} | $dept | $title | $decision"
+        }.joinToString("\n")
+
+private fun parseScheduleDetailItems(raw: String): List<SimpleScheduleDetailItem> {
+    if (raw.isBlank()) return emptyList()
+    return raw.lines()
+        .map { it.trim().removePrefix("•").trim() }
+        .filter { it.isNotBlank() }
+        .map { line ->
+            when {
+                line.contains("|") -> {
+                    val parts = line.split("|", limit = 2).map { it.trim() }
+                    SimpleScheduleDetailItem(parts[0], parts.getOrElse(1) { "" })
+                }
+                line.contains("፡") -> {
+                    SimpleScheduleDetailItem(
+                        line.substringBefore("፡").trim(),
+                        line.substringAfter("፡").trim()
+                    )
+                }
+                else -> SimpleScheduleDetailItem(programTitle = line, detail = "")
+            }
+        }
+}
+
+private fun serializeScheduleDetailItems(items: List<SimpleScheduleDetailItem>): String =
+    items.filter { it.programTitle.isNotBlank() || it.detail.isNotBlank() }
+        .joinToString("\n") { item ->
+            val t = item.programTitle.trim().replace("|", "/")
+            val d = item.detail.trim().replace("|", "/")
+            if (d.isNotBlank()) "$t፡ $d" else t
+        }
+
 /**
  * Excludes BOTH ጽሕፈት ቤት (Secretariat/Executive Office) AND ኦዲትና ኢንስፔክሽን ክፍል
  * from the Monthly Audit Summary and Meeting Inspections so strictly the 9 audited departments are evaluated.
@@ -213,15 +295,6 @@ fun buildAutoAggregatedMonthlySummary(
     }
     val sourceReports = monthMeetingMatches.ifEmpty { eligibleMeetingReports }
 
-    val monthPlans = monthlyPlans.filter { it.monthAmharic.equals(monthName, ignoreCase = true) }
-        .ifEmpty { monthlyPlans }
-    val monthCourses = courseInspectionReports.filter {
-        it.reportDate.contains(monthName, ignoreCase = true) || it.auditorDate.contains(monthName, ignoreCase = true)
-    }.ifEmpty { courseInspectionReports }
-    val monthTrainings = trainingReports.filter {
-        it.trainingDate.contains(monthName, ignoreCase = true)
-    }.ifEmpty { trainingReports }
-
     val latestMeetingByDept = auditedNineDepts.associateWith { dept ->
         sourceReports.firstOrNull { rep ->
             departmentMatchesText(dept, rep.auditedDepartment.ifBlank { rep.meetingTitle })
@@ -234,45 +307,21 @@ fun buildAutoAggregatedMonthlySummary(
     var lowCount = 0L
     var quorumMetCount = 0
     var totalPresent = 0L
-    var plansSubmittedCount = 0
 
     val statusRows = mutableListOf<String>()
     val questionsRows = mutableListOf<String>()
     val agendaRows = mutableListOf<String>()
+    val scheduleItems = mutableListOf<String>()
     val capRows = mutableListOf<String>()
 
-    val participationNotes = mutableListOf<String>()
+    val strengthNotes = mutableListOf<String>()
     val legalityNotes = mutableListOf<String>()
-    val financeNotes = mutableListOf<String>()
-    val followUpNotes = mutableListOf<String>()
-    val rootCauseNotes = mutableListOf<String>()
+    val weaknessNotes = mutableListOf<String>()
 
     var capIndex = 1
     auditedNineDepts.forEachIndexed { idx, dept ->
         val num = idx + 1
         val rep = latestMeetingByDept[dept]
-        val deptPlans = monthPlans.filter {
-            it.departmentId == dept.id || departmentMatchesText(dept, it.departmentName)
-        }
-        val deptCourses = monthCourses.filter {
-            dept.id == "dept_1" ||
-                dept.amharicName.contains("ትምህርት") ||
-                departmentMatchesText(dept, it.courseTitle) ||
-                departmentMatchesText(dept, it.batchName)
-        }
-        val deptTrainings = monthTrainings.filter {
-            departmentMatchesText(dept, it.organizerDepartment)
-        }
-        if (deptPlans.isNotEmpty()) plansSubmittedCount += 1
-
-        val otherActivitySummary = buildList {
-            if (deptPlans.isNotEmpty()) {
-                val totalBud = deptPlans.sumOf { it.plannedBudget }
-                add("ወርሐዊ ዕቅድ (${deptPlans.size}) • በጀት ${MediaAndExportUtils.formatBirr(totalBud)}")
-            }
-            if (deptCourses.isNotEmpty()) add("ኮርስ ኢንስፔክሽን (${deptCourses.size})")
-            if (deptTrainings.isNotEmpty()) add("ስልጠና (${deptTrainings.size})")
-        }.joinToString(" • ")
 
         if (rep != null) {
             if (rep.quorumMet) quorumMetCount += 1
@@ -303,31 +352,31 @@ fun buildAutoAggregatedMonthlySummary(
 
             val parsedAgendas = parseInspectionAgendas(rep.approvedAgendas)
             if (parsedAgendas.isEmpty()) {
-                agendaRows.add("$num | ${dept.amharicName} | ሀ | ${rep.meetingTitle.ifBlank { "መደበኛ የክፍል ውይይት" }} | ውሳኔ ተሰጥቷል")
+                agendaRows.add("$num | ${dept.amharicName} | ${rep.meetingTitle.ifBlank { "መደበኛ የክፍል ውይይት" }} | ውሳኔ ተሰጥቷል")
             } else {
                 parsedAgendas.take(4).forEachIndexed { aIdx, ag ->
                     val topicTxt = ag.topic.replace("|", "/").ifBlank { "አጀንዳ ${aIdx + 1}" }
                     val decTxt = ag.decision.replace("|", "/").ifBlank { "ውሳኔ ተሰጥቷል" }
-                    agendaRows.add("$num | ${dept.amharicName} | ${ethiopicLetterForIndex(aIdx)} | ${topicTxt.take(100)} | ${decTxt.take(80)}")
+                    agendaRows.add("$num | ${dept.amharicName} | ${topicTxt.take(100)} | ${decTxt.take(80)}")
                 }
             }
 
-            if (rep.findingParticipation.isNotBlank()) {
-                participationNotes.add("• ${dept.amharicName}፡ ${rep.findingParticipation}")
-            }
-            if (rep.findingMinutes.isNotBlank()) legalityNotes.add("• ${dept.amharicName}፡ ${rep.findingMinutes}")
             if (rep.findingFinancial.isNotBlank()) {
-                financeNotes.add("• ${dept.amharicName}፡ ${rep.findingFinancial}")
-            } else if (deptPlans.isNotEmpty() && deptPlans.sumOf { it.plannedBudget } > 0.0) {
-                financeNotes.add("• ${dept.amharicName}፡ በወርሐዊ ዕቅድ የታቀደ በጀት ${MediaAndExportUtils.formatBirr(deptPlans.sumOf { it.plannedBudget })}")
+                scheduleItems.add("${dept.amharicName}፡ ${rep.findingFinancial.replace("\n", " • ")}")
             }
-
-            val combinedFollowUp = listOfNotNull(
+            if (rep.findingParticipation.isNotBlank()) {
+                strengthNotes.add("• ${dept.amharicName}፡ ${rep.findingParticipation}")
+            }
+            if (rep.findingMinutes.isNotBlank()) {
+                legalityNotes.add("• ${dept.amharicName}፡ ${rep.findingMinutes}")
+            }
+            val combinedWeakness = listOfNotNull(
                 rep.findingExecution.takeIf { it.isNotBlank() },
-                otherActivitySummary.takeIf { it.isNotBlank() }
-            ).joinToString(" — ")
-            if (combinedFollowUp.isNotBlank()) followUpNotes.add("• ${dept.amharicName}፡ $combinedFollowUp")
-            if (rep.rootCauses.isNotBlank()) rootCauseNotes.add("• ${dept.amharicName}፡ ${rep.rootCauses}")
+                rep.rootCauses.takeIf { it.isNotBlank() }
+            ).joinToString(" • ")
+            if (combinedWeakness.isNotBlank()) {
+                weaknessNotes.add("• ${dept.amharicName}፡ $combinedWeakness")
+            }
 
             val parsedCaps = parseInspectionCorrectiveRows(rep.correctiveActions)
             parsedCaps.take(3).forEach { row ->
@@ -339,15 +388,7 @@ fun buildAutoAggregatedMonthlySummary(
                 capIndex += 1
             }
         } else {
-            val activityBadge = if (otherActivitySummary.isNotBlank()) {
-                "የስብሰባ ኢንስፔክሽን አልቀረበም ($otherActivitySummary)"
-            } else {
-                "የወሩ ኢንስፔክሽን አልቀረበም"
-            }
-            statusRows.add("$num | ${dept.amharicName} | መደበኛ | $activityBadge | ማሻሻያ የሚሻው | መካከለኛ")
-            if (otherActivitySummary.isNotBlank()) {
-                followUpNotes.add("• ${dept.amharicName}፡ $otherActivitySummary")
-            }
+            statusRows.add("$num | ${dept.amharicName} | መደበኛ | የወሩ ኢንስፔክሽን አልቀረበም | ማሻሻያ የሚሻው | መካከለኛ")
             medCount += 1
         }
     }
@@ -358,13 +399,11 @@ fun buildAutoAggregatedMonthlySummary(
         else -> "satisfactory"
     }
 
-    val totalTrainingAttendees = monthTrainings.sumOf { it.maleParticipants + it.femaleParticipants }
     val execSummary = buildString {
-        append("በ$monthName ወር ($fiscalYear) ከ$totalDepts የግቢ ጉባኤ ክፍሎች ውስጥ የ$auditedMeetingCount ክፍሎች የስብሰባ ኢንስፔክሽን ተተንትኗል። ")
+        append("በ$monthName ወር ($fiscalYear) ከ$totalDepts የግቢ ጉባኤ ክፍሎች ውስጥ የ$auditedMeetingCount ክፍሎች የስብሰባ ኢንስፔክሽን ተተንትኗል።")
         if (auditedMeetingCount > 0L) {
-            append("ምልዓተ ጉባኤ ያሟሉ $quorumMetCount ክፍሎች (ጠቅላላ ተሳታፊ $totalPresent)። ")
+            append(" ምልዓተ ጉባኤ ያሟሉ $quorumMetCount ክፍሎች (ጠቅላላ ተሳታፊ $totalPresent)።")
         }
-        append("ወርሐዊ ዕቅድ ያቀረቡ $plansSubmittedCount ክፍሎች፣ ${monthCourses.size} የኮርስ ኢንስፔክሽን እና ${monthTrainings.size} ስልጠናዎች ($totalTrainingAttendees ተሳታፊ) ተገምግመዋል።")
     }
 
     val resolvedOwnerHead = resolveOwnerHeadName(null, defaultLeaderName)
@@ -373,34 +412,26 @@ fun buildAutoAggregatedMonthlySummary(
         documentRefNo = "ኢ/ኦ/ተ/ቤ/ክ/ውስጥ-ኦዲት/ወርሃዊ/$fiscalYear",
         auditMonth = monthName,
         fiscalYear = fiscalYear,
-        completionDate = today,
+        completionDate = "",
         auditedDepartmentsCount = auditedMeetingCount.coerceIn(0L, totalDepts.toLong()),
         executiveSummary = execSummary,
-        coverageNotes = "$auditedMeetingCount / $totalDepts ክፍሎች ኢንስፔክሽን ተደርጓል • $plansSubmittedCount ወርሐዊ ዕቅድ • ${monthCourses.size} ኮርስ • ${monthTrainings.size} ስልጠና",
+        coverageNotes = "",
         deptStatusTable = statusRows.joinToString("\n"),
-        quorumParticipationSummary = participationNotes.joinToString("\n").ifBlank {
-            "በ$monthName ወር የ9ኙ ክፍሎች የምልዓተ ጉባኤና የአባላት ተሳትፎ ሁኔታ በሰንጠረዡ ተጠቃሏል።"
-        },
+        quorumParticipationSummary = strengthNotes.joinToString("\n"),
         memberQuestionsTable = questionsRows.joinToString("\n"),
         legalitySummary = legalityNotes.joinToString("\n").ifBlank {
             "የተላለፉ ውሳኔዎች ከቃለ ዓዋዲና ከማኅበረ ቅዱሳን መተዳደሪያ ደንብ ጋር መጣጣማቸው ተፈትሿል።"
         },
-        financeAssetSummary = financeNotes.joinToString("\n").ifBlank {
-            "የ9ኙ ክፍሎች የበጀት አጠቃቀምና የንብረት ቁጥጥር ሁኔታ ተገምግሟል።"
-        },
-        followUpPlanSummary = followUpNotes.joinToString("\n").ifBlank {
-            "የወርሐዊ ዕቅድ አፈጻጸምና የክትትል ሥራዎች ተጠቃለዋል።"
-        },
+        financeAssetSummary = "",
+        followUpPlanSummary = scheduleItems.joinToString("\n"),
         agendasTable = agendaRows.joinToString("\n"),
-        rootCauseSummary = rootCauseNotes.joinToString("\n").ifBlank {
-            "ለታዩ የአሠራር ክፍተቶች ዋና መንስኤዎች ተለይተዋል።"
-        },
+        rootCauseSummary = weaknessNotes.joinToString("\n"),
         highRiskCount = highCount,
         mediumRiskCount = medCount,
         lowRiskCount = lowCount,
         overallCenterRating = overallRating,
         correctiveActionsTable = capRows.joinToString("\n").ifBlank {
-            "1 | 9ኙ ክፍሎች | ወቅታዊ የስብሰባ ኢንስፔክሽንና ዕቅድ አቀራረብ | በወሩ መጨረሻ ቅጾችን በወቅቱ ማቅረብ | የክፍላት ተጠሪዎች | ቀጣይ ወር"
+            "1 | 9ኙ ክፍሎች | ወቅታዊ የስብሰባ ኢንስፔክሽን አቀራረብ | በወሩ መጨረሻ ቅጾችን በወቅቱ ማቅረብ | የክፍላት ተጠሪዎች | ቀጣይ ወር"
         },
         leadAuditorName = defaultAuditorName,
         leadAuditorTitle = "ዋና ኦዲተር / ተቆጣጣሪ",
@@ -462,13 +493,27 @@ fun OfficialMonthlyAuditSummaryFormScreen(
     var documentRefNo by remember(existingReport) { mutableStateOf(initialReport.documentRefNo) }
     var auditMonth by remember(existingReport) { mutableStateOf(initialReport.auditMonth) }
     var fiscalYear by remember(existingReport) { mutableStateOf(initialReport.fiscalYear) }
-    var completionDate by remember(existingReport) { mutableStateOf(initialReport.completionDate) }
     var executiveSummary by remember(existingReport) { mutableStateOf(initialReport.executiveSummary) }
-    var coverageNotes by remember(existingReport) { mutableStateOf(initialReport.coverageNotes) }
 
     var deptRows by remember(existingReport) {
         mutableStateOf(parseDeptAuditRows(initialReport.deptStatusTable, departments))
     }
+    var agendaItems by remember(existingReport) {
+        mutableStateOf(
+            parseSimpleAgendaItems(initialReport.agendasTable).ifEmpty {
+                listOf(SimpleAgendaItem())
+            }
+        )
+    }
+    var scheduleItems by remember(existingReport) {
+        mutableStateOf(
+            parseScheduleDetailItems(initialReport.followUpPlanSummary).ifEmpty {
+                listOf(SimpleScheduleDetailItem())
+            }
+        )
+    }
+    var strengthsText by remember(existingReport) { mutableStateOf(initialReport.quorumParticipationSummary) }
+    var weaknessesText by remember(existingReport) { mutableStateOf(initialReport.rootCauseSummary) }
     var correctiveRows by remember(existingReport) {
         mutableStateOf(
             parseSimpleCorrectiveActionRows(initialReport.correctiveActionsTable).ifEmpty {
@@ -477,13 +522,9 @@ fun OfficialMonthlyAuditSummaryFormScreen(
         )
     }
 
-    var quorumSummary by remember(existingReport) { mutableStateOf(initialReport.quorumParticipationSummary) }
     var legalitySummary by remember(existingReport) { mutableStateOf(initialReport.legalitySummary) }
     var financeAssetSummary by remember(existingReport) { mutableStateOf(initialReport.financeAssetSummary) }
-    var followUpSummary by remember(existingReport) { mutableStateOf(initialReport.followUpPlanSummary) }
-    var rootCauseSummary by remember(existingReport) { mutableStateOf(initialReport.rootCauseSummary) }
     var memberQuestionsTable by remember(existingReport) { mutableStateOf(initialReport.memberQuestionsTable) }
-    var agendasTable by remember(existingReport) { mutableStateOf(initialReport.agendasTable) }
     var overallRating by remember(existingReport) { mutableStateOf(initialReport.overallCenterRating) }
 
     var leadAuditorName by remember(existingReport) { mutableStateOf(initialReport.leadAuditorName) }
@@ -503,18 +544,18 @@ fun OfficialMonthlyAuditSummaryFormScreen(
             documentRefNo = documentRefNo.trim(),
             auditMonth = auditMonth,
             fiscalYear = fiscalYear.trim(),
-            completionDate = completionDate.trim(),
+            completionDate = "",
             auditedDepartmentsCount = auditedCount,
             executiveSummary = executiveSummary.trim(),
-            coverageNotes = coverageNotes.trim(),
+            coverageNotes = "",
             deptStatusTable = serializeDeptAuditRows(deptRows),
-            quorumParticipationSummary = quorumSummary.trim(),
+            quorumParticipationSummary = strengthsText.trim(),
             memberQuestionsTable = sanitizeAndRenumberTableRows(memberQuestionsTable).joinToString("\n"),
             legalitySummary = legalitySummary.trim(),
             financeAssetSummary = financeAssetSummary.trim(),
-            followUpPlanSummary = followUpSummary.trim(),
-            agendasTable = sanitizeAndRenumberTableRows(agendasTable).joinToString("\n"),
-            rootCauseSummary = rootCauseSummary.trim(),
+            followUpPlanSummary = serializeScheduleDetailItems(scheduleItems),
+            agendasTable = serializeSimpleAgendaItems(agendaItems),
+            rootCauseSummary = weaknessesText.trim(),
             highRiskCount = highCount,
             mediumRiskCount = medCount,
             lowRiskCount = lowCount,
@@ -522,13 +563,13 @@ fun OfficialMonthlyAuditSummaryFormScreen(
             correctiveActionsTable = serializeCorrectiveActionRows(correctiveRows),
             leadAuditorName = leadAuditorName.trim(),
             leadAuditorTitle = "ዋና ኦዲተር / ተቆጣጣሪ",
-            leadAuditorDate = completionDate.trim(),
+            leadAuditorDate = "",
             auditHeadName = resolveOwnerHeadName(auditHeadName, settings.leaderNamePlaceholder),
             auditHeadTitle = "የኦዲት አገልግሎት ኃላፊ",
-            auditHeadDate = completionDate.trim(),
+            auditHeadDate = "",
             centerDirectorName = centerDirectorName.trim(),
             centerDirectorTitle = "የማዕከሉ ዋና አመራር",
-            centerDirectorDate = completionDate.trim()
+            centerDirectorDate = ""
         )
     }
 
@@ -539,24 +580,20 @@ fun OfficialMonthlyAuditSummaryFormScreen(
             departments = departments,
             inspectionReports = inspectionReports,
             defaultAuditorName = leadAuditorName.ifBlank { defaultAuditorName },
-            defaultLeaderName = resolveOwnerHeadName(auditHeadName, settings.leaderNamePlaceholder),
-            monthlyPlans = monthlyPlans,
-            courseInspectionReports = courseInspectionReports,
-            trainingReports = trainingReports
+            defaultLeaderName = resolveOwnerHeadName(auditHeadName, settings.leaderNamePlaceholder)
         )
         executiveSummary = auto.executiveSummary
-        coverageNotes = auto.coverageNotes
         deptRows = parseDeptAuditRows(auto.deptStatusTable, departments)
+        agendaItems = parseSimpleAgendaItems(auto.agendasTable).ifEmpty { listOf(SimpleAgendaItem()) }
+        scheduleItems = parseScheduleDetailItems(auto.followUpPlanSummary).ifEmpty { listOf(SimpleScheduleDetailItem()) }
+        strengthsText = auto.quorumParticipationSummary
+        weaknessesText = auto.rootCauseSummary
         correctiveRows = parseSimpleCorrectiveActionRows(auto.correctiveActionsTable).ifEmpty {
             listOf(SimpleCorrectiveActionRow())
         }
-        quorumSummary = auto.quorumParticipationSummary
         memberQuestionsTable = auto.memberQuestionsTable
         legalitySummary = auto.legalitySummary
         financeAssetSummary = auto.financeAssetSummary
-        followUpSummary = auto.followUpPlanSummary
-        agendasTable = auto.agendasTable
-        rootCauseSummary = auto.rootCauseSummary
         overallRating = auto.overallCenterRating
     }
 
@@ -655,28 +692,19 @@ fun OfficialMonthlyAuditSummaryFormScreen(
                     Text("ከ9ኙ ክፍላት በራስ-ሰር ሙላ ($auditMonth)")
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = fiscalYear,
-                        onValueChange = { fiscalYear = it },
-                        label = { Text("ዓ.ም") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = completionDate,
-                        onValueChange = { completionDate = it },
-                        label = { Text("ቀን") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                OutlinedTextField(
+                    value = fiscalYear,
+                    onValueChange = { fiscalYear = it },
+                    label = { Text("ዓመተ ምሕረት (ዓ.ም)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
-            // 2. Concise Executive Summary & Overall Rating
+            // 2. Concise Summary & Overall Rating
             PortalCard(accentColor = HeritageGold) {
                 Text(
-                    text = "፪. አጠቃላይ ማጠቃለያ እና የማዕከሉ ምዘና",
+                    text = "፪. ማጠቃለያ እና አጠቃላይ ምዘና",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = HeritageGold
@@ -691,7 +719,7 @@ fun OfficialMonthlyAuditSummaryFormScreen(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "አጠቃላይ የማዕከሉ ምዘና",
+                    text = "አጠቃላይ ምዘና",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -822,6 +850,201 @@ fun OfficialMonthlyAuditSummaryFormScreen(
                 }
             }
 
+            // 3b. NEW: አጀንዳዎች (Agendas)
+            PortalCard(accentColor = AuditSapphire) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "፬. አጀንዳዎች (${agendaItems.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = AuditSapphire
+                    )
+                    TextButton(
+                        onClick = { agendaItems = agendaItems + SimpleAgendaItem() },
+                        modifier = Modifier.testTag("add_monthly_summary_agenda_btn")
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("አጀንዳ ጨምር")
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    agendaItems.forEachIndexed { idx, item ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = AuditSapphire.copy(alpha = 0.06f),
+                            border = BorderStroke(1.dp, AuditSapphire.copy(alpha = 0.25f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(10.dp)
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("አጀንዳ #${idx + 1}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = AuditSapphire)
+                                    if (agendaItems.size > 1) {
+                                        IconButton(
+                                            onClick = { agendaItems = agendaItems.toMutableList().also { it.removeAt(idx) } },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Filled.DeleteOutline, contentDescription = "አጀንዳ አስወግድ", tint = AlertCrimson, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = item.departmentName,
+                                    onValueChange = { v -> agendaItems = agendaItems.toMutableList().also { it[idx] = item.copy(departmentName = v) } },
+                                    label = { Text("ክፍል") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = item.title,
+                                    onValueChange = { v -> agendaItems = agendaItems.toMutableList().also { it[idx] = item.copy(title = v) } },
+                                    label = { Text("የአጀንዳው ርዕስ") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = item.decision,
+                                    onValueChange = { v -> agendaItems = agendaItems.toMutableList().also { it[idx] = item.copy(decision = v) } },
+                                    label = { Text("ውሳኔ / ማጠቃለያ") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3c. NEW: የመርሐግብር ዝርዝሮች (Schedule/Program Details)
+            PortalCard(accentColor = ComplianceEmerald) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "፭. የመርሐግብር ዝርዝሮች (${scheduleItems.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = ComplianceEmerald
+                    )
+                    TextButton(
+                        onClick = { scheduleItems = scheduleItems + SimpleScheduleDetailItem() },
+                        modifier = Modifier.testTag("add_monthly_summary_schedule_btn")
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("መርሐግብር ጨምር")
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    scheduleItems.forEachIndexed { idx, sched ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ComplianceEmerald.copy(alpha = 0.06f),
+                            border = BorderStroke(1.dp, ComplianceEmerald.copy(alpha = 0.25f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(10.dp)
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("መርሐግብር #${idx + 1}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = ComplianceEmerald)
+                                    if (scheduleItems.size > 1) {
+                                        IconButton(
+                                            onClick = { scheduleItems = scheduleItems.toMutableList().also { it.removeAt(idx) } },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Filled.DeleteOutline, contentDescription = "መርሐግብር አስወግድ", tint = AlertCrimson, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = sched.programTitle,
+                                    onValueChange = { v -> scheduleItems = scheduleItems.toMutableList().also { it[idx] = sched.copy(programTitle = v) } },
+                                    label = { Text("የመርሐግብሩ ርዕስ / ክፍል") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = sched.detail,
+                                    onValueChange = { v -> scheduleItems = scheduleItems.toMutableList().also { it[idx] = sched.copy(detail = v) } },
+                                    label = { Text("ዝርዝር መግለጫ") },
+                                    minLines = 2,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3d. NEW: ጠንካራና ደካማ ጎኖች (Strengths & Weaknesses)
+            PortalCard(accentColor = HeritageGold) {
+                Text(
+                    text = "፮. ጠንካራና ደካማ ጎኖች",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = HeritageGold
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ComplianceEmerald.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, ComplianceEmerald.copy(alpha = 0.3f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("ጠንካራ ጎኖች", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = ComplianceEmerald)
+                        OutlinedTextField(
+                            value = strengthsText,
+                            onValueChange = { strengthsText = it },
+                            label = { Text("በወሩ የታዩ ጠንካራ ጎኖች") },
+                            minLines = 3,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("monthly_summary_strengths_input")
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = AlertCrimson.copy(alpha = 0.06f),
+                    border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.28f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("ደካማ ጎኖች", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = AlertCrimson)
+                        OutlinedTextField(
+                            value = weaknessesText,
+                            onValueChange = { weaknessesText = it },
+                            label = { Text("በወሩ የታዩ ደካማ ጎኖች") },
+                            minLines = 3,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("monthly_summary_weaknesses_input")
+                        )
+                    }
+                }
+            }
+
             // 4. Structured Corrective Actions (+ Add / Remove)
             PortalCard {
                 Row(
@@ -830,7 +1053,7 @@ fun OfficialMonthlyAuditSummaryFormScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "፬. የማሻሻያ እርምጃዎች (${correctiveRows.size})",
+                        text = "፯. የማሻሻያ እርምጃዎች (${correctiveRows.size})",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = HeritageGold
@@ -934,7 +1157,7 @@ fun OfficialMonthlyAuditSummaryFormScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "ተሳትፎ፣ ሕጋዊነት፣ ፋይናንስ፣ የመንስኤ ትንተና እና የሰነድ መለያ",
+                            text = "ሕጋዊነት፣ ፋይናንስ እና የሰነድ መለያ",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -957,13 +1180,6 @@ fun OfficialMonthlyAuditSummaryFormScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
-                            value = quorumSummary,
-                            onValueChange = { quorumSummary = it },
-                            label = { Text("የምልዓተ ጉባኤና የአባላት ተሳትፎ") },
-                            minLines = 2,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
                             value = legalitySummary,
                             onValueChange = { legalitySummary = it },
                             label = { Text("የውሳኔዎች ሕጋዊነትና ከቃለ ዓዋዲ ጋር መጣጣም") },
@@ -977,28 +1193,14 @@ fun OfficialMonthlyAuditSummaryFormScreen(
                             minLines = 2,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        OutlinedTextField(
-                            value = followUpSummary,
-                            onValueChange = { followUpSummary = it },
-                            label = { Text("የዕቅድ አፈጻጸም እና ክትትል") },
-                            minLines = 2,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = rootCauseSummary,
-                            onValueChange = { rootCauseSummary = it },
-                            label = { Text("የመንስኤ ትንተና") },
-                            minLines = 2,
-                            modifier = Modifier.fillMaxWidth()
-                        )
                     }
                 }
             }
 
-            // 5. Simple Confirmation Names
+            // 8. Simple Confirmation Names
             PortalCard {
                 Text(
-                    text = "፭. ማረጋገጫ",
+                    text = "፰. ማረጋገጫ",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = HeritageGold
@@ -1100,33 +1302,48 @@ internal fun buildMonthlyAuditSummarySections(
         addAll(sanitizeAndRenumberTableRows(rep.correctiveActionsTable))
     }
 
+    val agendaParsed = parseSimpleAgendaItems(rep.agendasTable)
+    val agendaLines = if (agendaParsed.isEmpty()) {
+        listOf("—")
+    } else {
+        listOf("ተ.ቁ | ክፍል | የአጀንዳው ርዕስ | ውሳኔ / ማጠቃለያ") +
+            agendaParsed.mapIndexed { idx, a ->
+                "${idx + 1} | ${a.departmentName.ifBlank { "አጠቃላይ" }} | ${a.title.ifBlank { "—" }} | ${a.decision.ifBlank { "—" }}"
+            }
+    }
+    val scheduleParsed = parseScheduleDetailItems(rep.followUpPlanSummary)
+    val scheduleLines = if (scheduleParsed.isEmpty()) {
+        listOf("—")
+    } else {
+        scheduleParsed.mapIndexed { idx, s ->
+            if (s.detail.isNotBlank()) "${idx + 1}. ${s.programTitle}፡ ${s.detail}" else "${idx + 1}. ${s.programTitle}"
+        }
+    }
+
     val effectiveAuditHead = resolveOwnerHeadName(rep.auditHeadName, ownerHeadName).ifBlank { "—" }
 
     val sections = mutableListOf(
         "የሰነድ መለያ" to listOf(
             "የሰነድ መለያ ቁጥር፡ ${rep.documentRefNo.ifBlank { "ኢ/ኦ/ተ/ቤ/ክ/ውስጥ-ኦዲት/ወርሃዊ" }}",
             "የኦዲት ወርና ዓ.ም፡ ${rep.auditMonth} ${rep.fiscalYear}",
-            "የሪፖርት ቀን፡ ${rep.completionDate.ifBlank { "—" }}",
             "ኦዲት የተደረጉ ክፍሎች፡ ${rep.auditedDepartmentsCount.coerceIn(0L, 9L)} / 9",
-            "አጠቃላይ የማዕከሉ ምዘና፡ $overallAm"
+            "አጠቃላይ ምዘና፡ $overallAm"
         ),
-        "፩. አጠቃላይ ማጠቃለያ" to listOf(
-            rep.executiveSummary.ifBlank { "—" },
-            "የሽፋን መጠን፡ ${rep.coverageNotes.ifBlank { "9ኙ ክፍሎች ታይተዋል" }}"
+        "፩. ማጠቃለያ" to listOf(
+            rep.executiveSummary.ifBlank { "—" }
         ),
         "፪. የ9ኙ ክፍላት የኦዲትና ቁጥጥር ሁኔታ ሰንጠረዥ" to statusLines,
-        "፫. ዋና ዋና ግኝቶች" to listOf(
-            "ሀ) ተሳትፎና ምልዓተ ጉባኤ፡ ${rep.quorumParticipationSummary.ifBlank { "—" }}",
-            "ለ) ሕጋዊነትና የቃለ ዓዋዲ ተገዢነት፡ ${rep.legalitySummary.ifBlank { "—" }}",
-            "ሐ) ፋይናንስ፣ ንብረትና በጀት፡ ${rep.financeAssetSummary.ifBlank { "—" }}",
-            "መ) የዕቅድ አፈጻጸም ክትትል፡ ${rep.followUpPlanSummary.ifBlank { "—" }}",
-            "ሠ) የመንስኤ ትንተና፡ ${rep.rootCauseSummary.ifBlank { "—" }}"
+        "፫. አጀንዳዎች" to agendaLines,
+        "፬. የመርሐግብር ዝርዝሮች" to scheduleLines,
+        "፭. ጠንካራና ደካማ ጎኖች" to listOf(
+            "ጠንካራ ጎኖች፡ ${rep.quorumParticipationSummary.ifBlank { "—" }}",
+            "ደካማ ጎኖች፡ ${rep.rootCauseSummary.ifBlank { "—" }}"
         ),
-        "፬. የማሻሻያ እርምጃዎች ሰንጠረዥ" to capLines,
-        "፭. ማረጋገጫ" to listOf(
-            "ሪፖርቱን ያጠናቀረው ዋና ኦዲተር፡ ${rep.leadAuditorName.ifBlank { "—" }} • ቀን፡ ${rep.leadAuditorDate.ifBlank { "—" }}",
-            "ሪፖርቱን ያረጋገጠው የኦዲት ክፍል ኃላፊ፡ $effectiveAuditHead • ቀን፡ ${rep.auditHeadDate.ifBlank { "—" }}",
-            "የማዕከሉ ዋና አመራር፡ ${rep.centerDirectorName.ifBlank { "—" }} • ቀን፡ ${rep.centerDirectorDate.ifBlank { "—" }}"
+        "፮. የማሻሻያ እርምጃዎች ሰንጠረዥ" to capLines,
+        "፯. ማረጋገጫ" to listOf(
+            "ሪፖርቱን ያጠናቀረው ዋና ኦዲተር፡ ${rep.leadAuditorName.ifBlank { "—" }}",
+            "ሪፖርቱን ያረጋገጠው የኦዲት ክፍል ኃላፊ፡ $effectiveAuditHead",
+            "የማዕከሉ ዋና አመራር፡ ${rep.centerDirectorName.ifBlank { "—" }}"
         )
     )
     return sections
@@ -1144,7 +1361,8 @@ fun exportMonthlyAuditSummaryPdf(
         fiscalYear = report.fiscalYear.ifBlank { settings.fiscalYear },
         leaderTitle = settings.leaderTitle,
         leaderName = settings.leaderNamePlaceholder,
-        sections = buildMonthlyAuditSummarySections(report, settings.leaderNamePlaceholder)
+        sections = buildMonthlyAuditSummarySections(report, settings.leaderNamePlaceholder),
+        includeExportDateInHeader = false
     )
 }
 
@@ -1160,6 +1378,7 @@ fun exportMonthlyAuditSummaryDocx(
         fiscalYear = report.fiscalYear.ifBlank { settings.fiscalYear },
         leaderTitle = settings.leaderTitle,
         leaderName = settings.leaderNamePlaceholder,
-        sections = buildMonthlyAuditSummarySections(report, settings.leaderNamePlaceholder)
+        sections = buildMonthlyAuditSummarySections(report, settings.leaderNamePlaceholder),
+        includeExportDateInHeader = false
     )
 }

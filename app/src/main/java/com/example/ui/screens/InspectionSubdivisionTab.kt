@@ -441,7 +441,7 @@ fun InspectionSubdivisionTab(
                             EmptyStateCard(
                                 icon = Icons.AutoMirrored.Filled.FactCheck,
                                 title = "የውስጥ ኦዲትና ቁጥጥር ሪፖርት አልገባም",
-                                message = "መደበኛውን ባለ ፮ ክፍል የውስጥ ኦዲትና ቁጥጥር አጠቃላይ ሪፖርት ቅጽ በመሙላት ግኝቶችን፣ የስጋት ደረጃን፣ የኦዲት ምዘናን እና የማሻሻያ እርምጃዎችን ይመዝግቡ።",
+                                message = "መደበኛውን የስብሰባ ኢንስፔክሽን ሪፖርት ቅጽ በመሙላት ግኝቶችን፣ የስጋት ደረጃንና የኦዲት ምዘናን ይመዝግቡ።",
                                 actionLabel = if (isAdminOrOwner || isAuditor) "አዲስ የኦዲት ቅጽ ክፈት" else null,
                                 onAction = if (isAdminOrOwner || isAuditor) { { showOfficialForm = true } } else null
                             )
@@ -511,7 +511,6 @@ fun InspectionSubdivisionTab(
                                 } else ""
                                 val scopeAm = if (rep.auditScopeType == "emergency") "አስቸኳይ" else "መደበኛ"
                                 val parsedAgendas = parseInspectionAgendas(rep.approvedAgendas)
-                                val parsedCaps = parseInspectionCorrectiveRows(rep.correctiveActions)
 
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
@@ -519,6 +518,10 @@ fun InspectionSubdivisionTab(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (rep.findingFinancial.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text("የዕለቱ መርሐግብሮች፡ ${rep.findingFinancial}", style = MaterialTheme.typography.bodySmall)
+                                }
                                 if (parsedAgendas.isNotEmpty()) {
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Text(
@@ -547,24 +550,14 @@ fun InspectionSubdivisionTab(
                                     Text("፫/ለ በአሠራርና በሕጋዊነት የታዩ ክፍተቶች፡ ${rep.findingMinutes}", style = MaterialTheme.typography.bodySmall)
                                 }
                                 if (rep.findingExecution.isNotBlank()) {
-                                    Text("፫/ሐ የቀደሙ ውሳኔዎችና ዕቅድ አፈጻጸም፡ ${rep.findingExecution}", style = MaterialTheme.typography.bodySmall)
+                                    Text("፫/ሐ የታዩ ድክመቶች፡ ${rep.findingExecution}", style = MaterialTheme.typography.bodySmall)
                                 }
                                 if (rep.rootCauses.isNotBlank()) {
                                     Text("፬/ሀ የመንስኤ ትንተና፡ ${rep.rootCauses}", style = MaterialTheme.typography.bodySmall)
                                 }
-                                if (parsedCaps.isNotEmpty()) {
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        "፭. የማሻሻያ እርምጃዎች፡\n" + parsedCaps.mapIndexed { idx, row ->
-                                            "${idx + 1}. ${row.identifiedGap.ifBlank { "ክፍተት" }} → ${row.correctiveAction}"
-                                        }.joinToString("\n"),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = ComplianceEmerald
-                                    )
-                                }
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    "፮. ኦዲተር: ${rep.auditorNamePlaceholder.ifBlank { "—" }} | የክፍሉ ኃላፊ: ${rep.chairpersonNamePlaceholder.ifBlank { "—" }}",
+                                    "፭. ኦዲተር: ${rep.auditorNamePlaceholder.ifBlank { "—" }} | የክፍሉ ኃላፊ: ${rep.chairpersonNamePlaceholder.ifBlank { "—" }}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -764,7 +757,7 @@ fun InspectionSubdivisionTab(
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
-                                            text = "${summary.documentRefNo} • ቀን፡ ${summary.completionDate.ifBlank { "—" }}",
+                                            text = summary.documentRefNo,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = HeritageGold
                                         )
@@ -777,7 +770,7 @@ fun InspectionSubdivisionTab(
                                 }
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "ኦዲት የተደረጉ ክፍሎች፡ ${summary.auditedDepartmentsCount} / 10 • ከፍተኛ ስጋት፡ ${summary.highRiskCount} • መካከለኛ፡ ${summary.mediumRiskCount} • ዝቅተኛ፡ ${summary.lowRiskCount}",
+                                    text = "ኦዲት የተደረጉ ክፍሎች፡ ${summary.auditedDepartmentsCount.coerceIn(0L, 9L)} / 9 • ከፍተኛ ስጋት፡ ${summary.highRiskCount} • መካከለኛ፡ ${summary.mediumRiskCount} • ዝቅተኛ፡ ${summary.lowRiskCount}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

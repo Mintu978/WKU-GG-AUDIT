@@ -567,7 +567,8 @@ object MediaAndExportUtils {
         leaderTitle: String,
         leaderName: String,
         sections: List<Pair<String, List<String>>>,
-        attachments: List<ExportAttachment> = emptyList()
+        attachments: List<ExportAttachment> = emptyList(),
+        includeExportDateInHeader: Boolean = true
     ): Result<Uri> {
         return try {
             val pdf = PdfDocument()
@@ -691,9 +692,14 @@ object MediaAndExportUtils {
                 8f, 8f, strokePaint
             )
             val todayEth = EthiopianCalendarUtils.todayFormatted()
+            val deptHeaderText = if (includeExportDateInHeader) {
+                "$OFFICIAL_DEPT  •  $fiscalYear  •  ቀን፡ $todayEth"
+            } else {
+                "$OFFICIAL_DEPT  •  $fiscalYear"
+            }
             canvas.drawText(OFFICIAL_INVOCATION, pageWidth / 2f, bannerTop + 19f, invocationPaint)
             canvas.drawText(OFFICIAL_INSTITUTION, pageWidth / 2f, bannerTop + 37f, headerPaint)
-            canvas.drawText("$OFFICIAL_DEPT  •  $fiscalYear  •  ቀን፡ $todayEth", pageWidth / 2f, bannerTop + 55f, invocationPaint)
+            canvas.drawText(deptHeaderText, pageWidth / 2f, bannerTop + 55f, invocationPaint)
             y = bannerTop + bannerHeight + 16f
 
             // Report Title Block
@@ -944,16 +950,22 @@ object MediaAndExportUtils {
         leaderTitle: String,
         leaderName: String,
         sections: List<Pair<String, List<String>>>,
-        attachments: List<ExportAttachment> = emptyList()
+        attachments: List<ExportAttachment> = emptyList(),
+        includeExportDateInHeader: Boolean = true
     ): Result<Uri> {
         return try {
             val todayEth = EthiopianCalendarUtils.todayFormatted()
             val bodyXml = StringBuilder()
 
             // Official Header Banner
+            val deptHeaderLine = if (includeExportDateInHeader) {
+                "$OFFICIAL_DEPT • $fiscalYear • ቀን፡ $todayEth"
+            } else {
+                "$OFFICIAL_DEPT • $fiscalYear"
+            }
             bodyXml.append(docxCenteredParagraph(OFFICIAL_INVOCATION, bold = true, sizeHalfPts = 22, colorHex = "125C34", spaceAfter = 60))
             bodyXml.append(docxCenteredParagraph(OFFICIAL_INSTITUTION, bold = true, sizeHalfPts = 22, colorHex = "161E26", spaceAfter = 60))
-            bodyXml.append(docxCenteredParagraph("$OFFICIAL_DEPT • $fiscalYear • ቀን፡ $todayEth", bold = true, sizeHalfPts = 20, colorHex = "B45309", spaceAfter = 180))
+            bodyXml.append(docxCenteredParagraph(deptHeaderLine, bold = true, sizeHalfPts = 20, colorHex = "B45309", spaceAfter = 180))
 
             // Report Title
             bodyXml.append(docxShadedTitleParagraph(reportTitle))

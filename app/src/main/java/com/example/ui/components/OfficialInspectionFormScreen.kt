@@ -86,7 +86,7 @@ fun serializeInspectionAgendas(entries: List<InspectionAgendaEntry>): String {
             val letter = ethiopicLetterForIndex(idx)
             buildString {
                 append("$letter) የአጀንዳው ርዕስ፡ $t")
-                if (d.isNotBlank()) append("\n   የተደረገ ውይይት፡ $d")
+                if (d.isNotBlank()) append("\n   የተደረገ ውይይት እና የአባላት አስተያየቶች፡ $d")
                 if (dec.isNotBlank()) append("\n   የተላለፈ ውሳኔ፡ $dec")
             }
         }
@@ -165,12 +165,11 @@ fun parseInspectionCorrectiveRows(raw: String): List<CorrectiveActionRow> {
 
 /**
  * Official Meeting Inspection Form matching "Inspection FF" (የስብሰባ ኢንስፔክሽን አጠቃላይ ሪፖርት ቅጽ):
- * ፩. አጠቃላይ መረጃ (ክፍል፣ የስብሰባ ዓይነት፣ ምልዓተ ጉባኤ፣ ጠቅላላ / ወንድ / ሴት)
- * ፪. የስብሰባው አጀንዳዎችና ውይይቶች (ሀ, ለ, ሐ, መ — ርዕስ፣ ውይይት፣ ውሳኔ)
+ * ፩. አጠቃላይ መረጃ (ክፍል፣ የስብሰባ ዓይነት፣ ምልዓተ ጉባኤ፣ ጠቅላላ / ወንድ / ሴት፣ የዕለቱ መርሐግብሮች)
+ * ፪. የስብሰባው አጀንዳዎችና ውይይቶች (ሀ, ለ, ሐ, መ — ርዕስ፣ ውይይት እና የአባላት አስተያየቶች፣ ውሳኔ)
  * ፫. የስብሰባው ሂደት ግምገማ (ሀ, ለ, ሐ)
  * ፬. የመንስኤ ትንተናና የስጋት ደረጃ ምዘና (ሀ/ መንስኤ፣ ለ/ ዝቅተኛ/መካከለኛ/ከፍተኛ ስጋት)
- * ፭. የማሻሻያ እርምጃዎች (3-column table: ተ.ቁ | የታየ ክፍተት | የማሻሻያ እርምጃ)
- * ፮. ማረጋገጫ (ኦዲተር እና የክፍሉ ኃላፊ)
+ * ፭. ማረጋገጫ (ኦዲተር እና የክፍሉ ኃላፊ)
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -217,6 +216,7 @@ fun OfficialInspectionFormScreen(
     var totalPresentText by remember {
         mutableStateOf(existingReport?.presentCount?.takeIf { it > 0L }?.toString().orEmpty())
     }
+    var dailyPrograms by remember { mutableStateOf(existingReport?.findingFinancial ?: "") }
 
     // Section ፪: አጀንዳዎችና ውይይቶች (default 4 structured blocks: ሀ, ለ, ሐ, መ)
     val initialAgendas = remember(existingReport?.approvedAgendas) {
@@ -232,29 +232,17 @@ fun OfficialInspectionFormScreen(
     // Section ፫: የስብሰባው ሂደት ግምገማ (ሀ, ለ, ሐ)
     var findingStrengths by remember { mutableStateOf(existingReport?.findingParticipation ?: "") }
     var findingLegalityGaps by remember { mutableStateOf(existingReport?.findingMinutes ?: "") }
-    var findingExecution by remember { mutableStateOf(existingReport?.findingExecution ?: "") }
+    var findingWeaknesses by remember { mutableStateOf(existingReport?.findingExecution ?: "") }
 
     // Section ፬: የመንስኤ ትንተናና የስጋት ደረጃ ምዘና
     var rootCauses by remember { mutableStateOf(existingReport?.rootCauses ?: "") }
     var riskRating by remember { mutableStateOf(existingReport?.riskRating?.ifBlank { "low" } ?: "low") }
 
-    // Section ፭: የማሻሻያ እርምጃዎች (3-column table, 3 default rows)
-    val initialRows = remember(existingReport?.correctiveActions) {
-        val parsed = parseInspectionCorrectiveRows(existingReport?.correctiveActions.orEmpty())
-        when {
-            parsed.size >= 3 -> parsed
-            parsed.isNotEmpty() -> parsed + List(3 - parsed.size) { CorrectiveActionRow() }
-            else -> List(3) { CorrectiveActionRow() }
-        }
-    }
-    val actionRows = remember { mutableStateListOf<CorrectiveActionRow>().apply { addAll(initialRows) } }
-
-    // Section ፮: ማረጋገጫ
+    // Section ፭: ማረጋገጫ
     var auditorName by remember {
         mutableStateOf(existingReport?.auditorNamePlaceholder?.ifBlank { profile.displayName } ?: profile.displayName)
     }
     var deptHeadName by remember { mutableStateOf(existingReport?.chairpersonNamePlaceholder ?: "") }
-    var deptHeadSignatureNote by remember { mutableStateOf(existingReport?.approverTitle ?: "") }
 
     var validationError by remember { mutableStateOf<String?>(null) }
     var exportBanner by remember { mutableStateOf<String?>(null) }
@@ -275,12 +263,6 @@ fun OfficialInspectionFormScreen(
         val femaleCount = femaleCountText.toLongOrNull() ?: 0L
         val presentTotal = totalPresentText.toLongOrNull() ?: (maleCount + femaleCount)
         val serializedAgendas = serializeInspectionAgendas(agendaEntries)
-        val serializedCap = actionRows
-            .filter { it.identifiedGap.isNotBlank() || it.correctiveAction.isNotBlank() }
-            .mapIndexed { idx, row ->
-                "${idx + 1} | ${row.identifiedGap.trim()} | ${row.correctiveAction.trim()}"
-            }
-            .joinToString("\n")
         val derivedRating = when (riskRating) {
             "high" -> "unsatisfactory"
             "medium" -> "needs_improvement"
@@ -302,17 +284,17 @@ fun OfficialInspectionFormScreen(
             approvedAgendas = serializedAgendas,
             findingParticipation = findingStrengths.trim(),
             findingMinutes = findingLegalityGaps.trim(),
-            findingFinancial = "",
-            findingExecution = findingExecution.trim(),
+            findingFinancial = dailyPrograms.trim(),
+            findingExecution = findingWeaknesses.trim(),
             rootCauses = rootCauses.trim(),
             riskRating = riskRating,
             overallAuditRating = derivedRating,
-            correctiveActions = serializedCap,
+            correctiveActions = "",
             auditorNamePlaceholder = auditorName.trim(),
             auditorTitle = "ኦዲት ያደረገው/የታዘበው ኦዲተር",
             auditorSignDate = meetingDate.trim(),
             chairpersonNamePlaceholder = deptHeadName.trim(),
-            approverTitle = deptHeadSignatureNote.trim(),
+            approverTitle = "",
             approverSignDate = meetingDate.trim(),
             status = existingReport?.status ?: "submitted",
             createdBy = existingReport?.createdBy ?: ""
@@ -652,6 +634,17 @@ fun OfficialInspectionFormScreen(
                             .testTag("insp_female_count_input")
                     )
                 }
+
+                // Added: የዕለቱ መርሐግብሮች
+                OutlinedTextField(
+                    value = dailyPrograms,
+                    onValueChange = { dailyPrograms = it },
+                    label = { Text("የዕለቱ መርሐግብሮች") },
+                    minLines = 2,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("insp_daily_programs_input")
+                )
             }
 
             // ፪. የስብሰባው አጀንዳዎችና ውይይቶች (ሀ, ለ, ሐ, መ)
@@ -709,7 +702,7 @@ fun OfficialInspectionFormScreen(
                             OutlinedTextField(
                                 value = entry.discussion,
                                 onValueChange = { agendaEntries[idx] = entry.copy(discussion = it) },
-                                label = { Text("የተደረገ ውይይት") },
+                                label = { Text("የተደረገ ውይይት እና የአባላት አስተያየቶች") },
                                 minLines = 2,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -760,9 +753,9 @@ fun OfficialInspectionFormScreen(
                         .testTag("insp_legality_gaps_input")
                 )
                 OutlinedTextField(
-                    value = findingExecution,
-                    onValueChange = { findingExecution = it },
-                    label = { Text("ሐ) የቀደሙ ውሳኔዎችና የዕቅድ አፈጻጸም ሁኔታ") },
+                    value = findingWeaknesses,
+                    onValueChange = { findingWeaknesses = it },
+                    label = { Text("ሐ) የታዩ ድክመቶች") },
                     minLines = 3,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -840,83 +833,8 @@ fun OfficialInspectionFormScreen(
                 }
             }
 
-            // ፭. የማሻሻያ እርምጃዎች (3-column table: ተ.ቁ | የታየ ክፍተት | የማሻሻያ እርምጃ)
-            InspectionSectionCard(title = "፭. የማሻሻያ እርምጃዎች") {
-                Text(
-                    "[የታዩ ክፍተቶችን ለማስተካከል የሚወሰዱ የማሻሻያ እርምጃዎችን በሰንጠረዥ ይመዝግቡ]፡",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                actionRows.forEachIndexed { idx, row ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    "ተ.ቁ ${idx + 1}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                if (actionRows.size > 1) {
-                                    IconButton(
-                                        onClick = { actionRows.removeAt(idx) },
-                                        modifier = Modifier.size(34.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.DeleteOutline,
-                                            contentDescription = "ረድፍ አስወግድ",
-                                            tint = AlertCrimson
-                                        )
-                                    }
-                                }
-                            }
-                            OutlinedTextField(
-                                value = row.identifiedGap,
-                                onValueChange = { actionRows[idx] = row.copy(identifiedGap = it) },
-                                label = { Text("የታየ ክፍተት") },
-                                minLines = 2,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("insp_cap_gap_$idx")
-                            )
-                            OutlinedTextField(
-                                value = row.correctiveAction,
-                                onValueChange = { actionRows[idx] = row.copy(correctiveAction = it) },
-                                label = { Text("የማሻሻያ እርምጃ") },
-                                minLines = 2,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("insp_cap_action_$idx")
-                            )
-                        }
-                    }
-                }
-                OutlinedButton(
-                    onClick = { actionRows.add(CorrectiveActionRow()) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("insp_add_cap_row_btn")
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("ረድፍ ጨምር")
-                }
-            }
-
-            // ፮. ማረጋገጫ
-            InspectionSectionCard(title = "፮. ማረጋገጫ") {
+            // ፭. ማረጋገጫ
+            InspectionSectionCard(title = "፭. ማረጋገጫ") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -959,15 +877,6 @@ fun OfficialInspectionFormScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("insp_dept_head_name_input")
-                        )
-                        OutlinedTextField(
-                            value = deptHeadSignatureNote,
-                            onValueChange = { deptHeadSignatureNote = it },
-                            label = { Text("ማረጋገጫ") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("insp_dept_head_sig_input")
                         )
                     }
                 }
@@ -1043,18 +952,9 @@ fun buildOfficialInspectionSections(
             val letter = ethiopicLetterForIndex(idx)
             listOf(
                 "$letter) የአጀንዳው ርዕስ፡ ${a.topic.ifBlank { "—" }}",
-                "   የተደረገ ውይይት፡ ${a.discussion.ifBlank { "—" }}",
+                "   የተደረገ ውይይት እና የአባላት አስተያየቶች፡ ${a.discussion.ifBlank { "—" }}",
                 "   የተላለፈ ውሳኔ፡ ${a.decision.ifBlank { "—" }}"
             )
-        }
-    }
-    val capRows = parseInspectionCorrectiveRows(rep.correctiveActions)
-    val capLines = mutableListOf("ተ.ቁ | የታየ ክፍተት | የማሻሻያ እርምጃ")
-    if (capRows.isEmpty()) {
-        capLines.add("1 | — | —")
-    } else {
-        capRows.forEachIndexed { idx, r ->
-            capLines.add("${idx + 1} | ${r.identifiedGap.ifBlank { "—" }} | ${r.correctiveAction.ifBlank { "—" }}")
         }
     }
     return listOf(
@@ -1065,26 +965,28 @@ fun buildOfficialInspectionSections(
             "የውስጥ ኦዲትና ቁጥጥር አገልግሎት ክፍል",
             "የሰነድ መለያ ቁጥር፡ ${rep.documentRefNo.ifBlank { "—" }} • ቀን፡ ${rep.meetingDate.ifBlank { "—" }} • ስብሰባው ተጀምሮ ያለቀበት ሰዓት፡ ${rep.auditTime.ifBlank { "—" }}"
         ),
-        "፩. አጠቃላይ መረጃ" to listOf(
-            "• ኦዲት የተደረገበት ክፍል ስም፡ ${rep.auditedDepartment.ifBlank { rep.meetingTitle }}",
-            "• የስብሰባው ዓይነት፡ $scopeLabel",
-            "• ምልዓተ ጉባኤው፡ $quorumLabel",
-            "• የተሳተፉ አባላት ጠቅላላ ብዛት፡ ${rep.presentCount}    ወንድ፡ $male    ሴት፡ $female"
-        ),
+        "፩. አጠቃላይ መረጃ" to buildList {
+            add("• ኦዲት የተደረገበት ክፍል ስም፡ ${rep.auditedDepartment.ifBlank { rep.meetingTitle }}")
+            add("• የስብሰባው ዓይነት፡ $scopeLabel")
+            add("• ምልዓተ ጉባኤው፡ $quorumLabel")
+            add("• የተሳተፉ አባላት ጠቅላላ ብዛት፡ ${rep.presentCount}    ወንድ፡ $male    ሴት፡ $female")
+            if (rep.findingFinancial.isNotBlank()) {
+                add("• የዕለቱ መርሐግብሮች፡ ${rep.findingFinancial}")
+            }
+        },
         "፪. የስብሰባው አጀንዳዎችና ውይይቶች" to agendaLines,
         "፫. የስብሰባው ሂደት ግምገማ" to listOf(
             "ሀ) የታዩ ጥንካሬዎች፡ ${rep.findingParticipation.ifBlank { "—" }}",
             "ለ) በአሠራርና በሕጋዊነት ላይ የታዩ ክፍተቶች፡ ${rep.findingMinutes.ifBlank { "—" }}",
-            "ሐ) የቀደሙ ውሳኔዎችና የዕቅድ አፈጻጸም ሁኔታ፡ ${rep.findingExecution.ifBlank { "—" }}"
+            "ሐ) የታዩ ድክመቶች፡ ${rep.findingExecution.ifBlank { "—" }}"
         ),
         "፬. የመንስኤ ትንተናና የስጋት ደረጃ ምዘና" to listOf(
             "ሀ) የመንስኤ ትንተና፡ ${rep.rootCauses.ifBlank { "—" }}",
             "ለ/ የስጋት ደረጃ ምዘና፡ ${riskLines.joinToString("   ")}"
         ),
-        "፭. የማሻሻያ እርምጃዎች" to capLines,
-        "፮. ማረጋገጫ" to listOf(
+        "፭. ማረጋገጫ" to listOf(
             "ኦዲት ያደረገው/የታዘበው ኦዲተር — ስም፡ ${rep.auditorNamePlaceholder.ifBlank { "_______________________" }}",
-            "ሪፖርቱን ያረጋገጠው የክፍሉ ኃላፊ — ስም፡ ${rep.chairpersonNamePlaceholder.ifBlank { "_______________________" }}   ማረጋገጫ፡ ${rep.approverTitle.ifBlank { "_______________" }}"
+            "ሪፖርቱን ያረጋገጠው የክፍሉ ኃላፊ — ስም፡ ${rep.chairpersonNamePlaceholder.ifBlank { "_______________________" }}"
         )
     )
 }
