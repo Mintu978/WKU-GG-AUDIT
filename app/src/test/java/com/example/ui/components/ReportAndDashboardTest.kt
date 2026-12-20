@@ -355,12 +355,24 @@ class ReportAndDashboardTest {
         assertTrue(statusRows.none { it.contains("ጽሕፈት ቤት") })
         assertTrue(statusRows.none { it.contains("ኦዲትና ኢንስፔክሽን") })
         assertEquals("ዲ/ን ባለቤት", summary.auditHeadName)
-        assertTrue(summary.executiveSummary.contains("ወርሐዊ ዕቅድ"))
+        assertFalse(summary.executiveSummary.contains("ወርሐዊ ዕቅድ"))
+        assertFalse(summary.executiveSummary.contains("ኮርስ ኢንስፔክሽን"))
+        assertFalse(summary.executiveSummary.contains("ስልጠና"))
+        assertTrue(summary.coverageNotes.isBlank())
 
         val exportSections = buildMonthlyAuditSummarySections(summary, "ዲ/ን ባለቤት")
         val tableSection = exportSections.first { it.first.startsWith("፪.") }.second
         assertEquals(10, tableSection.size) // 1 header + 9 department rows
         assertTrue(tableSection.none { it.contains("ጽሕፈት ቤት") || it.contains("ኦዲትና ኢንስፔክሽን") })
+        val sectionTitles = exportSections.map { it.first }
+        assertTrue(sectionTitles.contains("፩. ማጠቃለያ"))
+        assertTrue(sectionTitles.contains("፫. አጀንዳዎች"))
+        assertTrue(sectionTitles.contains("፬. የመርሐግብር ዝርዝሮች"))
+        assertTrue(sectionTitles.contains("፭. ጠንካራና ደካማ ጎኖች"))
+        val headerLines = exportSections.first { it.first == "የሰነድ መለያ" }.second
+        assertTrue(headerLines.none { it.contains("የማዕከሉ") || it.contains("የሪፖርት ቀን") })
+        val summaryLines = exportSections.first { it.first == "፩. ማጠቃለያ" }.second
+        assertTrue(summaryLines.none { it.contains("የሽፋን መጠን") })
     }
 
     @Test
