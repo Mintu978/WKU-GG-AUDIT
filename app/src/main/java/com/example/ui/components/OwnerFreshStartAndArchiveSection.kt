@@ -108,7 +108,7 @@ fun OwnerFreshStartAndArchiveSection(
                     modifier = Modifier.padding(10.dp)
                 ) {
                     Text(
-                        text = "✓ ምንም መረጃ አይጠፋም — ሁሉም 16+ ምድቦች በቋሚነት በማኅደር ይቀመጣሉ።",
+                        text = "• ምንም መረጃ አይጠፋም — ሁሉም 16+ ምድቦች በቋሚነት በማኅደር ይቀመጣሉ።",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                         color = LightPrimaryGreen

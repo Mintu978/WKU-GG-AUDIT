@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -889,6 +890,8 @@ fun QuarterlyAuditReportTab(
         )
     }
 
+    var viewMode by remember { mutableStateOf(0) } // 0 = Official PDF Form, 1 = Automated Analysis
+
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1131,6 +1134,42 @@ fun QuarterlyAuditReportTab(
                 }
             }
         }
+
+        // Mode switcher: strict official PDF form (default) vs. live automated system analysis
+        item(key = "quarterly_mode_switcher") {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                FilterChip(
+                    selected = viewMode == 0,
+                    onClick = { viewMode = 0 },
+                    label = { Text("ይፋዊ ቅጽ (PDF)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("quarterly_mode_official_pdf")
+                )
+                FilterChip(
+                    selected = viewMode == 1,
+                    onClick = { viewMode = 1 },
+                    label = { Text("ራስ-ሰር ትንተና", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("quarterly_mode_auto_analysis")
+                )
+            }
+        }
+
+        if (viewMode == 0) {
+            item(key = "official_quarterly_pdf_form") {
+                OfficialQuarterlyReportFormPanel(
+                    quarter = selectedQuarter,
+                    fiscalYear = settings.fiscalYear
+                )
+            }
+        } else {
 
         // 2. Recurring Q1 -> Q4 Comparison Strip & Verdict Card
         item {
@@ -1755,7 +1794,7 @@ fun QuarterlyAuditReportTab(
                     accentColor = LightPrimaryGreen
                 ) {
                     analysis.strengths.forEach { s ->
-                        Text("✓ $s", style = MaterialTheme.typography.bodySmall)
+                        Text("• $s", style = MaterialTheme.typography.bodySmall)
                     }
                 }
 
@@ -1777,6 +1816,7 @@ fun QuarterlyAuditReportTab(
                     }
                 }
             }
+        }
         }
     }
 }

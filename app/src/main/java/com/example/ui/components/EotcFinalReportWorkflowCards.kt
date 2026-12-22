@@ -648,7 +648,7 @@ fun DepartmentBudgetFlowSection(
                                             )
                                         }
                                         Text(
-                                            text = "የተጠየቀ፡ ${MediaAndExportUtils.formatBirr(req.requestedAmount)} • ቃለ ጉባኤ፡ ${req.minutesRef.ifBlank { "—" }} • ኦዲት፡ ${if (req.auditorCompliant) "ተገዢ ✓" else "በክትትል"}",
+                                            text = "የተጠየቀ፡ ${MediaAndExportUtils.formatBirr(req.requestedAmount)} • ቃለ ጉባኤ፡ ${req.minutesRef.ifBlank { "—" }} • ኦዲት፡ ${if (req.auditorCompliant) "ተገዢ" else "በክትትል"}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

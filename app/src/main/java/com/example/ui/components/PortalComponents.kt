@@ -594,10 +594,10 @@ fun PhotoAttachmentPicker(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 val buttonText = when {
-                    !allowMultiple && photos.isNotEmpty() -> "$label (ተያይዟል ✓)"
+                    !allowMultiple && photos.isNotEmpty() -> "$label (ተያይዟል)"
                     !allowMultiple -> label
                     photos.isEmpty() -> "$label (ብዙ ፎቶዎችን መምረጥ ይቻላል)"
-                    photos.size >= effectiveMax -> "$label (${photos.size}/$effectiveMax ፎቶዎች ✓)"
+                    photos.size >= effectiveMax -> "$label (${photos.size}/$effectiveMax ፎቶዎች)"
                     else -> "+ ተጨማሪ ፎቶ ጨምር (${photos.size}/$effectiveMax)"
                 }
                 Text(buttonText, maxLines = 1, overflow = TextOverflow.Ellipsis)

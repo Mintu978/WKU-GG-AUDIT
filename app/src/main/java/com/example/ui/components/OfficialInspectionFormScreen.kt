@@ -8,8 +8,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
@@ -323,7 +323,7 @@ fun OfficialInspectionFormScreen(
                         onClick = onDismiss,
                         modifier = Modifier.testTag("inspection_form_back_btn")
                     ) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "ተመለስ")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "ተመለስ")
                     }
                 },
                 actions = {
@@ -937,12 +937,12 @@ fun buildOfficialInspectionSections(
     rep: InspectionReport
 ): List<Pair<String, List<String>>> {
     val (male, female) = parseGenderAttendanceMeta(rep.venue)
-    val scopeLabel = if (rep.auditScopeType == "emergency") "[✓] አስቸኳይ   [ ] መደበኛ" else "[✓] መደበኛ   [ ] አስቸኳይ"
-    val quorumLabel = if (rep.quorumMet) "[✓] ተሟልቷል   [ ] አልተሟላም" else "[ ] ተሟልቷል   [✓] አልተሟላም"
+    val scopeLabel = if (rep.auditScopeType == "emergency") "[X] አስቸኳይ   [ ] መደበኛ" else "[X] መደበኛ   [ ] አስቸኳይ"
+    val quorumLabel = if (rep.quorumMet) "[X] ተሟልቷል   [ ] አልተሟላም" else "[ ] ተሟልቷል   [X] አልተሟላም"
     val riskLines = listOf(
-        "${if (rep.riskRating == "low") "[✓]" else "[ ]"} ዝቅተኛ ስጋት",
-        "${if (rep.riskRating == "medium") "[✓]" else "[ ]"} መካከለኛ ስጋት",
-        "${if (rep.riskRating == "high") "[✓]" else "[ ]"} ከፍተኛ ስጋት"
+        "${if (rep.riskRating == "low") "[X]" else "[ ]"} ዝቅተኛ ስጋት",
+        "${if (rep.riskRating == "medium") "[X]" else "[ ]"} መካከለኛ ስጋት",
+        "${if (rep.riskRating == "high") "[X]" else "[ ]"} ከፍተኛ ስጋት"
     )
     val agendas = parseInspectionAgendas(rep.approvedAgendas)
     val agendaLines = if (agendas.isEmpty()) {

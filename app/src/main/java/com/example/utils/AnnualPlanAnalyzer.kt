@@ -44,7 +44,8 @@ data class AnalyzedAnnualDocument(
     val totalBudgetBirr: Double,
     val scheduledItems: List<ScheduledPlanWorkItem>,
     val scheduledTasksJson: String,
-    val parsedAutomatically: Boolean
+    val parsedAutomatically: Boolean,
+    val parseWarningAmharic: String = ""
 )
 
 /**
@@ -1016,9 +1017,13 @@ object AnnualPlanAnalyzer {
      */
     fun sanitizeDisplayText(raw: String): String {
         if (raw.isBlank()) return ""
-        return raw.lines()
+        return raw.replace("\uFFFD", "")
+            .replace("\uFEFF", "")
+            .replace(Regex("""\|+"""), " ")
+            .replace(Regex("""[ \t]{2,}"""), " ")
+            .lines()
             .mapNotNull { rawLine ->
-                val trimmed = rawLine.trim()
+                val trimmed = rawLine.replace(Regex("""\s+"""), " ").trim()
                 if (trimmed.isBlank()) return@mapNotNull null
                 if (trimmed.contains('•')) {
                     val cleanSegments = trimmed.split('•')
@@ -1030,6 +1035,24 @@ object AnnualPlanAnalyzer {
                 }
             }
             .joinToString("\n")
+    }
+
+    fun buildVerificationSummaryAmharic(doc: AnalyzedAnnualDocument): String {
+        if (!doc.parsedAutomatically) {
+            return doc.parseWarningAmharic.ifBlank {
+                "ፋይሉ (${doc.fileName}) ሊነበብ አልቻለም ወይም ምንም ተነባቢ መረጃ አልተገኘበትም።"
+            }
+        }
+        val missing = buildList {
+            if (doc.extractedPlan.isBlank()) add("የዕቅድ ዝርዝር")
+            if (doc.extractedBudget.isBlank()) add("የበጀት ዝርዝር")
+            if (doc.scheduledItems.isEmpty()) add("የጊዜ ሰሌዳ")
+        }
+        return if (missing.isEmpty()) {
+            "ፋይሉ በትክክል ተነቧል፤ ${doc.scheduledItems.size} የጊዜ ሰሌዳ ያላቸው ተግባራት ተለይተዋል።"
+        } else {
+            "ፋይሉ ተነቧል። በፋይሉ ውስጥ ያልተገኙ መስኮች (—): ${missing.joinToString("፣ ")}።"
+        }
     }
 
     private fun extractPdfText(bytes: ByteArray): String {
@@ -1536,7 +1559,8 @@ object AnnualPlanAnalyzer {
         totalBudgetBirr = 0.0,
         scheduledItems = emptyList(),
         scheduledTasksJson = "[]",
-        parsedAutomatically = false
+        parsedAutomatically = false,
+        parseWarningAmharic = "ፋይሉ ($fileName) ሊነበብ አልቻለም ወይም ተነባቢ ጽሑፍ አልተገኘበትም። እባክዎ ትክክለኛ PDF፣ DOCX፣ CSV ወይም TXT ፋይል ይምረጡ።"
     )
 
     private fun resolveDocumentDisplayName(context: Context, uri: Uri): String {

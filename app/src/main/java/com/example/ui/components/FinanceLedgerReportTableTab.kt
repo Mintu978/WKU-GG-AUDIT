@@ -149,7 +149,7 @@ fun buildFinanceLedgerReportRows(
         val receiptDisplay = when {
             receiptNum.isNotBlank() && hasPhoto -> "$receiptNum (ፎቶ)"
             receiptNum.isNotBlank() -> receiptNum
-            hasPhoto -> "ፎቶ አለ ✓"
+            hasPhoto -> "ፎቶ አለ"
             else -> "—"
         }
         val reasonDisplay = buildString {

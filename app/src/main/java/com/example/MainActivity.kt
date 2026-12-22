@@ -428,7 +428,7 @@ private fun AuthenticatedPortalShell(
 
     var firestoreError by remember { mutableStateOf<String?>(null) }
     var firestoreRetryTick by remember { mutableIntStateOf(0) }
-    val dbAndCachedProfile by produceState<Pair<FirebaseFirestore, UserProfile?>?>(
+    val dbAndCachedProfile by produceState<Triple<FirebaseFirestore, UserProfile?, com.example.data.model.SystemSettings>?>(
         initialValue = null,
         context,
         currentUserId,
@@ -438,11 +438,13 @@ private fun AuthenticatedPortalShell(
         firestoreError = null
         val loaded = withContext(Dispatchers.IO) {
             runCatching {
-                val db = FirestoreProvider.getInstance(context).also {
+                val appCtx = context.applicationContext
+                val db = FirestoreProvider.getInstance(appCtx).also {
                     FirebaseBootstrapFlags.firestoreWarmedUp.set(true)
                 }
                 val profile = themePrefs.getCachedUserProfile(currentUserId)
-                db to profile
+                val cachedSettings = com.example.data.offline.SystemSettingsCache.load(appCtx)
+                Triple(db, profile, cachedSettings)
             }
         }
         loaded.fold(
@@ -519,7 +521,7 @@ private fun AuthenticatedPortalShell(
         return
     }
 
-    val (db, cachedProfile) = loadedPair
+    val (db, cachedProfile, cachedSettings) = loadedPair
 
     val viewModel: AuditPortalViewModel = viewModel(
         key = currentUserId,
@@ -531,7 +533,8 @@ private fun AuthenticatedPortalShell(
                     currentUserId = currentUserId,
                     initialCachedProfile = cachedProfile,
                     notificationRepo = NotificationRepository(context.applicationContext),
-                    appContext = context.applicationContext
+                    appContext = context.applicationContext,
+                    initialCachedSettings = cachedSettings
                 )
             }
         }
@@ -834,10 +837,11 @@ private fun ApprovedPortalWorkspace(
     var backgroundMonitorsReady by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        // Let the first rendered frame complete its SurfaceSyncGroup transaction cleanly before
-        // initializing WorkManager SQLite, requesting runtime notification permission, or starting
-        // secondary background monitors.
-        delay(1_200L)
+        // Wait for the initial rendered frames to commit and settle so SurfaceSyncGroup never
+        // times out due to WorkManager SQLite init or a racing system permission dialog window.
+        withFrameNanos { }
+        withFrameNanos { }
+        delay(1_800L)
         val appCtx = workspaceContext.applicationContext
         withContext(Dispatchers.IO) {
             NotificationPreferencesStore.init(appCtx)
@@ -1285,26 +1289,85 @@ private fun ApprovedPortalWorkspace(
                             val allUsers by viewModel.allUsers.collectAsStateWithLifecycle()
                             val metrics by viewModel.metrics.collectAsStateWithLifecycle()
                             val departments by viewModel.departments.collectAsStateWithLifecycle()
+                            val strategicTasks by viewModel.strategicTasks.collectAsStateWithLifecycle()
+                            val monthlyPlans by viewModel.monthlyPlans.collectAsStateWithLifecycle()
+                            val annualDocuments by viewModel.departmentAnnualDocuments.collectAsStateWithLifecycle()
+                            val budgetRequests by viewModel.budgetRequests.collectAsStateWithLifecycle()
                             val inspectionReports by viewModel.inspectionReports.collectAsStateWithLifecycle()
+                            val monthlyAuditSummaries by viewModel.monthlyAuditSummaries.collectAsStateWithLifecycle()
+                            val courseInspectionReports by viewModel.courseInspectionReports.collectAsStateWithLifecycle()
+                            val trainingReports by viewModel.trainingReports.collectAsStateWithLifecycle()
+                            val bylawArticles by viewModel.bylawArticles.collectAsStateWithLifecycle()
+                            val financeLedger by viewModel.financeLedger.collectAsStateWithLifecycle()
+                            val fixedAssets by viewModel.fixedAssets.collectAsStateWithLifecycle()
+                            val developmentAssets by viewModel.developmentAssets.collectAsStateWithLifecycle()
                             val breadDaily by viewModel.breadDailyReports.collectAsStateWithLifecycle()
+                            val breadMerchants by viewModel.breadMerchantLogs.collectAsStateWithLifecycle()
+                            val breadMerchantSheets by viewModel.breadMerchantSheets.collectAsStateWithLifecycle()
                             val broadcasts by viewModel.broadcasts.collectAsStateWithLifecycle()
+                            val spiritualTeachings by viewModel.spiritualTeachings.collectAsStateWithLifecycle()
+                            val dynamicForms by viewModel.dynamicForms.collectAsStateWithLifecycle()
+                            val dynamicSubmissions by viewModel.dynamicFormSubmissions.collectAsStateWithLifecycle()
+                            val accessRequests by viewModel.accessRequests.collectAsStateWithLifecycle()
                             val groupChatMessages by viewModel.groupChatMessages.collectAsStateWithLifecycle()
-                            val portalSummary = remember(
-                                settings.fiscalYear,
-                                settings.gaApprovedBudget,
+                            val aiSnapshot = remember(
+                                settings,
                                 metrics,
-                                departments.size,
-                                inspectionReports.size,
-                                breadDaily.size
+                                departments,
+                                strategicTasks,
+                                monthlyPlans,
+                                annualDocuments,
+                                budgetRequests,
+                                inspectionReports,
+                                monthlyAuditSummaries,
+                                courseInspectionReports,
+                                trainingReports,
+                                bylawArticles,
+                                financeLedger,
+                                fixedAssets,
+                                developmentAssets,
+                                breadDaily,
+                                breadMerchants,
+                                breadMerchantSheets,
+                                teamRosters,
+                                allUsers,
+                                broadcasts,
+                                spiritualTeachings,
+                                dynamicForms,
+                                dynamicSubmissions,
+                                accessRequests
                             ) {
-                                buildString {
-                                    append("Fiscal Year: ${settings.fiscalYear}. ")
-                                    append("Departments tracked: ${departments.size}. ")
-                                    append("GA Approved Budget: ${String.format(Locale.US, "%.2f", settings.gaApprovedBudget)} ETB; ")
-                                    append("Total Income: ${String.format(Locale.US, "%.2f", metrics.totalIncome)} ETB; ")
-                                    append("Total Expense: ${String.format(Locale.US, "%.2f", metrics.totalExpense)} ETB. ")
-                                    append("Inspection Reports: ${inspectionReports.size}; ")
-                                    append("Fasting Bread Daily Logs: ${breadDaily.size}.")
+                                com.example.data.ai.WkuAiDatabaseSnapshot(
+                                    settings = settings,
+                                    metrics = metrics,
+                                    departments = departments,
+                                    strategicTasks = strategicTasks,
+                                    monthlyPlans = monthlyPlans,
+                                    annualDocuments = annualDocuments,
+                                    budgetRequests = budgetRequests,
+                                    inspectionReports = inspectionReports,
+                                    monthlyAuditSummaries = monthlyAuditSummaries,
+                                    courseInspectionReports = courseInspectionReports,
+                                    trainingReports = trainingReports,
+                                    bylawArticles = bylawArticles,
+                                    financeLedger = financeLedger,
+                                    fixedAssets = fixedAssets,
+                                    developmentAssets = developmentAssets,
+                                    breadDailyReports = breadDaily,
+                                    breadMerchantLogs = breadMerchants,
+                                    breadMerchantSheets = breadMerchantSheets,
+                                    teamRosters = teamRosters,
+                                    allUsers = allUsers,
+                                    broadcasts = broadcasts,
+                                    spiritualTeachings = spiritualTeachings,
+                                    dynamicForms = dynamicForms,
+                                    dynamicFormSubmissions = dynamicSubmissions,
+                                    accessRequests = accessRequests
+                                )
+                            }
+                            val portalSummary by produceState(initialValue = "", aiSnapshot) {
+                                value = withContext(Dispatchers.Default) {
+                                    com.example.data.ai.WkuAiDatabaseContextBuilder.build(aiSnapshot)
                                 }
                             }
                             TeamBroadcastScreen(

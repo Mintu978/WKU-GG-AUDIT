@@ -289,7 +289,7 @@ fun AuditGroupRosterTab(
             if (canManage) {
                 item {
                     Text(
-                        text = "ማስታወሻ፡ ማንኛውንም አባል ለማስተካከል ወይም ለመሰረዝ ስሙን ይንኩ፤ የቡድን ርዕስ ለመቀየር ✏️ ወይም አዲስ አባል ለመጨመር + ይጫኑ።",
+                        text = "ማስታወሻ፡ ማንኛውንም አባል ለማስተካከል ወይም ለመሰረዝ ስሙን ይንኩ፤ የቡድን ርዕስ ለመቀየር አርትዕ ወይም አዲስ አባል ለመጨመር + ይጫኑ።",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

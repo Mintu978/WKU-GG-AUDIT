@@ -2,15 +2,18 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -21,35 +24,43 @@ import com.example.ui.theme.ComplianceEmerald
 import com.example.ui.theme.HeritageGold
 
 /**
+ * Permanent, immutable official charter for Wolkite University Gibi Gubae (Mahibere Kidusan).
+ * Locked as read-only so Vision, Mission, and Objectives never reset or get overwritten.
+ */
+object OfficialGibiGubaeCharter {
+    const val VISION: String = "ቤተ ክርስቲያን ሁለንተናዊ የመሪነት ሚናዋን ስትወጣ ማየት"
+
+    const val MISSION: String =
+        "ለቤተ ክርስቲያን ተልእኮ መሳካት እና ለሕልውናዋ የሚተጋ፣ የተደራጀ ፣ ምሉዕ ኦርቶዶክሳዊ፤ ርቱዕ ዘመናዊ፤ ሁለገብ መሪ ትውልድ ማፍራት እና ማሰማራት"
+
+    val OBJECTIVES: List<String> = listOf(
+        "የቤተ ክርስቲያን ተቋማዊ አስተዳደር፣ የአሠራር ሥርዐትና አስተሳሰብ፣ በቴክኖሎጂ እና በልዩ ልዩ መንገዶች በመደገፍ ዘመኑን ለዋጀ ጠንካራ አገልግሎት ማብቃት፤",
+        "የከፍተኛ ትምህርት ተቋማት ተማሪዎችን ሙሉ ሰብእናን የሚገነባ ሥርዐተ ትምህርት በማስተማር ዘመኑን የዋጁ ምሉዕ ኦርቶዶክሳዊ የሆኑ በቤተ ክርስቲያን አስተዳደራዊ መዋቅር የሚያገለግሉ እንዲሁም በማኅበራዊ፣ በኢኮኖሚያዊ በፖለቲካዊ እና በሀገር አስተዳደር ጉዳዮች መሪ/ንቁ ተሳታፊ አገልጋዮችን ማፍራት እና ማሠማራት፤",
+        "የተተኪውን ትውልድ ምንጭ ለማጎልበት የሰ/ት/ቤቶችን አቅም በማጠናከር የሕጻናት እና የወጣቶችን የተተኪነት ሚና ማሳደግ፤",
+        "ኦርቶዶክሳዊ መንፈሳዊነትን በተግባር የሚገልጽ ቤተሰብ እና አንድነቱን የጠበቀ ኦርቶዶክሳዊ ማኅበረሰብ በመገንባት የተደራጀ እና የተናበበ አገልግሎት መስጠት፤",
+        "በተደራጀ እና ተደራሹን ማእከል ባደረገ መንገድ ስብከተ ወንጌልንና ሐዋርያዊ ተልእኮን ዘርፈ ብዙ በሆኑ መንገዶች በመላው ዓለም ማስፋፋት፤",
+        "በቤተ ክርስቲያን ላይ የሚነዙትን የርእዮተ ዓለም፣ የሐሰት ትርክቶች እና የአጽራረ ቤተ ክርስቲያንን እንቅስቃሴ ጥናት እና ምርምር ላይ ተመርኩዞ መሞገት እና የተሳሳቱትን በማረም፣ በጠንካራ የዕቅበተ እምነት አገልግሎት የቤተ ክርስቲያንን ሕልውና ማስጠበቅ፤",
+        "በተመረጡ ገዳማት እና አብነት ትምህርት ቤቶች የልኅቀት ማእከል እና የተለየ ክርስቲያናዊ ተልእኮ የሚፈጽሙ እንዲሆኑ የሚያስችል ሁለገብ የአእምሮ ልማት ድጋፍ ማድረግ፤",
+        "ማኅበሩ ዘመኑን የዋጀ ተቋማዊ የአሠራር ሥርዓት በመዘርጋት ተልእኮውን ማሳካት የሚችልበት አቅም መፍጥር ( በአመራር፣ በሰው ኃይል፣ በመንፈሳዊነት፣ በግንኙነት፣ በዕውቀት፣በልማት፣ በፋይናንስ፣ በቴክኖሎጂ)፤",
+        "ዓለም አቀፍ ግንኙነትና የትብብር አገልግሎትን መርሕ ያደረገ የኦርቶዶክሳውያን ኢኮኖሚያዊ፣ ማኅበራዊና ፖለቲካዊ ተሳትፎ ማሳደግ፣"
+    )
+
+    val OBJECTIVES_TEXT: String = OBJECTIVES.joinToString("\n")
+}
+
+/**
  * Dashboard card visible to ALL users (Owner, Admin, Auditor, Sira Asfetsami, Maekel, Visitor).
- * Displays the manually entered Gibi Gubae Purpose, Vision, Mission, and Plan
- * (የግቢ ጉባኤው ዓላማ፣ ራዕይ እና ተልዕኮ).
- * Filled and edited manually by the Owner (ባለቤት) — no auto-filled PDF text or hardcoded defaults.
+ * Displays the permanent, non-editable official Gibi Gubae Vision, Mission, and Objectives
+ * (ርእይ፣ ተልእኮ እና ዓላማዎች).
  */
 @Composable
 fun GibiGubaeMissionVisionCard(
     @Suppress("UNUSED_PARAMETER") annualDocuments: List<DepartmentAnnualDocument> = emptyList(),
-    settings: SystemSettings = SystemSettings(),
-    isOwner: Boolean = false,
-    onSaveMissionVisionPlan: ((vision: String, mission: String, objectives: String, plan: String) -> Unit)? = null,
+    @Suppress("UNUSED_PARAMETER") settings: SystemSettings = SystemSettings(),
+    @Suppress("UNUSED_PARAMETER") isOwner: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") onSaveMissionVisionPlan: ((vision: String, mission: String, objectives: String, plan: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val manualVision = settings.gibiGubaeVision.trim()
-    val manualMission = settings.gibiGubaeMission.trim()
-    val manualObjectives = remember(settings.gibiGubaeObjectives) {
-        settings.gibiGubaeObjectives
-            .lines()
-            .map { it.trim().removePrefix("•").removePrefix("-").trim() }
-            .filter { it.isNotBlank() }
-    }
-    val manualPlan = settings.gibiGubaePlan.trim()
-    val hasAnyManualContent = manualVision.isNotBlank() ||
-        manualMission.isNotBlank() ||
-        manualObjectives.isNotEmpty() ||
-        manualPlan.isNotBlank()
-
-    var showEditDialog by remember { mutableStateOf(false) }
-
     PortalCard(
         accentColor = AuditSapphire,
         modifier = modifier.testTag("gibi_gubae_mission_vision_card")
@@ -67,7 +78,7 @@ fun GibiGubaeMissionVisionCard(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "የግቢ ጉባኤው ዓላማ፣ ራዕይ እና ተልዕኮ",
+                    text = "የግቢ ጉባኤው ርእይ፣ ተልእኮ እና ዓላማዎች",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = AuditSapphire
@@ -78,233 +89,78 @@ fun GibiGubaeMissionVisionCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            if (isOwner && onSaveMissionVisionPlan != null) {
-                FilledTonalIconButton(
-                    onClick = { showEditDialog = true },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("edit_mission_vision_button")
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = AuditSapphire.copy(alpha = 0.1f),
+                border = BorderStroke(1.dp, AuditSapphire.copy(alpha = 0.28f))
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Edit,
-                        contentDescription = "ዓላማ፣ ራዕይ እና ተልዕኮ በእጅ ሙላ",
-                        tint = AuditSapphire
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = "ቋሚ እና የማይቀየር",
+                        tint = AuditSapphire,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "ቋሚ",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AuditSapphire
                     )
                 }
             }
         }
 
-        if (!hasAnyManualContent) {
-            Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            MissionVisionBlock(
+                badge = "ርእይ",
+                accentColor = HeritageGold,
+                body = OfficialGibiGubaeCharter.VISION
+            )
+            MissionVisionBlock(
+                badge = "ተልእኮ",
+                accentColor = AuditSapphire,
+                body = OfficialGibiGubaeCharter.MISSION
+            )
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                color = ComplianceEmerald.copy(alpha = 0.08f),
+                border = BorderStroke(1.dp, ComplianceEmerald.copy(alpha = 0.3f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(10.dp)
                 ) {
                     Text(
-                        text = "የግቢ ጉባኤው ዓላማ፣ ራዕይ እና ተልዕኮ ገና በእጅ አልተሞላም።",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = "ዓላማዎች",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = ComplianceEmerald
                     )
-                    if (isOwner && onSaveMissionVisionPlan != null) {
-                        Button(
-                            onClick = { showEditDialog = true },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("fill_mission_vision_manually_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.EditNote,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("በእጅ ሙላ")
-                        }
+                    OfficialGibiGubaeCharter.OBJECTIVES.forEachIndexed { idx, aim ->
+                        Text(
+                            text = "${idx + 1}. $aim",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
-                }
-            }
-        } else {
-            Spacer(modifier = Modifier.height(10.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (manualVision.isNotBlank()) {
-                    MissionVisionBlock(
-                        badge = "ራዕይ",
-                        accentColor = HeritageGold,
-                        body = manualVision
-                    )
-                }
-                if (manualMission.isNotBlank()) {
-                    MissionVisionBlock(
-                        badge = "ተልዕኮ",
-                        accentColor = AuditSapphire,
-                        body = manualMission
-                    )
-                }
-                if (manualObjectives.isNotEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = ComplianceEmerald.copy(alpha = 0.08f),
-                        border = BorderStroke(1.dp, ComplianceEmerald.copy(alpha = 0.3f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(10.dp)
-                        ) {
-                            Text(
-                                text = "ዋና ዋና ዓላማዎች",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = ComplianceEmerald
-                            )
-                            manualObjectives.forEachIndexed { idx, aim ->
-                                Text(
-                                    text = "${idx + 1}. $aim",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    }
-                }
-                if (manualPlan.isNotBlank()) {
-                    MissionVisionBlock(
-                        badge = "የግቢ ጉባኤው ዕቅድ (${settings.fiscalYear})",
-                        accentColor = ComplianceEmerald,
-                        body = manualPlan
-                    )
                 }
             }
         }
     }
-
-    if (showEditDialog && isOwner && onSaveMissionVisionPlan != null) {
-        EditMissionVisionDialog(
-            initialVision = manualVision,
-            initialMission = manualMission,
-            initialObjectives = settings.gibiGubaeObjectives.trim(),
-            initialPlan = manualPlan,
-            onDismiss = { showEditDialog = false },
-            onSave = { v, m, obj, p ->
-                onSaveMissionVisionPlan(v, m, obj, p)
-                showEditDialog = false
-            }
-        )
-    }
-}
-
-@Composable
-private fun EditMissionVisionDialog(
-    initialVision: String,
-    initialMission: String,
-    initialObjectives: String,
-    initialPlan: String,
-    onDismiss: () -> Unit,
-    onSave: (vision: String, mission: String, objectives: String, plan: String) -> Unit
-) {
-    var vision by remember { mutableStateOf(initialVision) }
-    var mission by remember { mutableStateOf(initialMission) }
-    var objectives by remember { mutableStateOf(initialObjectives) }
-    var plan by remember { mutableStateOf(initialPlan) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Filled.EditNote,
-                contentDescription = null,
-                tint = AuditSapphire
-            )
-        },
-        title = {
-            Text(
-                text = "የግቢ ጉባኤው ዓላማ፣ ራዕይ እና ተልዕኮ (በእጅ መሙያ)",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 440.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                OutlinedTextField(
-                    value = vision,
-                    onValueChange = { vision = it },
-                    label = { Text("ራዕይ") },
-                    placeholder = { Text("የግቢ ጉባኤውን ራዕይ በእጅ ያስገቡ...") },
-                    minLines = 2,
-                    maxLines = 5,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("edit_vision_input")
-                )
-                OutlinedTextField(
-                    value = mission,
-                    onValueChange = { mission = it },
-                    label = { Text("ተልዕኮ") },
-                    placeholder = { Text("የግቢ ጉባኤውን ተልዕኮ በእጅ ያስገቡ...") },
-                    minLines = 2,
-                    maxLines = 5,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("edit_mission_input")
-                )
-                OutlinedTextField(
-                    value = objectives,
-                    onValueChange = { objectives = it },
-                    label = { Text("ዋና ዋና ዓላማዎች (በየመስመሩ አንድ ዓላማ)") },
-                    placeholder = { Text("እያንዳንዱን ዓላማ በአዲስ መስመር ይጻፉ...") },
-                    minLines = 3,
-                    maxLines = 8,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("edit_objectives_input")
-                )
-                OutlinedTextField(
-                    value = plan,
-                    onValueChange = { plan = it },
-                    label = { Text("የግቢ ጉባኤው ዕቅድ (አማራጭ)") },
-                    placeholder = { Text("ተጨማሪ የግቢ ጉባኤ ዕቅድ ካለ ይጻፉ...") },
-                    minLines = 2,
-                    maxLines = 6,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("edit_plan_input")
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(vision.trim(), mission.trim(), objectives.trim(), plan.trim()) },
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("save_mission_vision_button")
-            ) {
-                Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("አስቀምጥ")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("ይቅር") }
-        }
-    )
 }
 
 @Composable
 private fun MissionVisionBlock(
     badge: String,
-    accentColor: androidx.compose.ui.graphics.Color,
+    accentColor: Color,
     body: String
 ) {
     Surface(

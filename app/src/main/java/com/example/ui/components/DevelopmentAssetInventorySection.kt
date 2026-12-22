@@ -51,7 +51,7 @@ internal fun assetConditionLabel(condition: String): String = when (condition) {
 }
 
 internal fun monthlyStatusLabel(status: String): String = when (status) {
-    "verified" -> "ተረጋግጧል ✓"
+    "verified" -> "ተረጋግጧል"
     "issue_found" -> "ችግር ተገኝቷል"
     else -> "በመጠባበቅ ላይ"
 }
@@ -178,7 +178,7 @@ fun LazyListScope.departmentPropertyInventoryItems(
                     val badge = when {
                         dItems.isEmpty() -> ""
                         dItems.any { it.monthlyCheckStatus == "issue_found" } -> " !"
-                        dItems.all { it.monthlyCheckStatus == "verified" } -> " ✓"
+                        dItems.all { it.monthlyCheckStatus == "verified" } -> " (OK)"
                         else -> " (${dItems.size})"
                     }
                     FilterChip(
@@ -289,7 +289,7 @@ fun LazyListScope.departmentPropertyInventoryItems(
                 else -> "pending"
             }
             val (statusText, statusColor) = when (deptStatus) {
-                "verified" -> "ወርሃዊ ፍተሻ ተረጋግጧል ✓" to ComplianceEmerald
+                "verified" -> "ወርሃዊ ፍተሻ ተረጋግጧል" to ComplianceEmerald
                 "issue_found" -> "ማስተካከያ ያስፈልጋል ($issueCount)" to AlertCrimson
                 "pending" -> "ፍተሻ በመጠባበቅ ላይ" to HeritageGold
                 else -> "ቅጽ አልተሞላም" to MaterialTheme.colorScheme.onSurfaceVariant
@@ -501,7 +501,7 @@ private fun OfficialDepartmentHandoverFormCard(
                 }
                 val checkText = when {
                     hasIssue -> "የኃላፊ ወርሃዊ ፍተሻ: ችግር ተገኝቷል"
-                    allVerified -> "የኃላፊ ወርሃዊ ፍተሻ: ተረጋግጧል ✓"
+                    allVerified -> "የኃላፊ ወርሃዊ ፍተሻ: ተረጋግጧል"
                     else -> "የኃላፊ ወርሃዊ ፍተሻ: በመጠባበቅ ላይ"
                 }
                 StatusPill(
@@ -577,7 +577,7 @@ private fun OfficialDepartmentHandoverFormCard(
                             )
                             FormTableCell(assetConditionLabel(item.condition), 108.dp, borderColor = borderColor, alignCenter = true)
                             FormTableCell(
-                                item.receiverSignature.ifBlank { if (item.handoverSigned) "ተረጋግጧል ✓" else "—" },
+                                item.receiverSignature.ifBlank { if (item.handoverSigned) "ተረጋግጧል" else "—" },
                                 96.dp,
                                 borderColor = borderColor,
                                 alignCenter = true
@@ -1091,7 +1091,7 @@ fun OwnerMonthlyPropertyCheckDialog(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
-                        "verified" to "ተረጋግጧል ✓",
+                        "verified" to "ተረጋግጧል",
                         "issue_found" to "ችግር አለ",
                         "pending" to "በመጠባበቅ"
                     ).forEach { (k, l) ->

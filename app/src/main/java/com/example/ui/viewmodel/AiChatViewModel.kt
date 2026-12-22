@@ -1,9 +1,13 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ai.AiChatHistoryStore
+import com.example.data.ai.AiConversationRecord
+import com.example.data.ai.AiConversationSummary
 import com.example.data.ai.forceRefreshAppCheckToken
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -17,6 +21,7 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -26,6 +31,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import java.net.ConnectException
@@ -45,7 +51,8 @@ private const val APP_CHECK_REFRESH_TIMEOUT_MS = 15_000L
 private const val STREAM_UI_THROTTLE_MS = 55L
 private const val MAX_HISTORY_MESSAGES = 10
 private const val MAX_HISTORY_CHARS = 2_500
-private const val MAX_MODEL_CACHE_SIZE = 8
+private const val MAX_MODEL_CACHE_SIZE = 10
+private const val MAX_DB_CONTEXT_CHARS = 14_000
 private const val MAX_PENDING_ATTACHMENTS = 4
 private const val MAX_TOTAL_ATTACHMENT_BYTES = 12L * 1024L * 1024L
 
@@ -65,30 +72,85 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "temporarily"
 )
 
+private enum class AiQueryMode {
+    MENFESAWI_WEB_SEARCH,
+    APP_DATA_ONLY
+}
+
 private data class ModelAttemptSpec(
     val modelId: String,
     val thinkingLevel: ThinkingLevel,
     val timeoutMs: Long
 )
 
+private val APP_DATA_KEYWORDS = listOf(
+    // Amharic app/Gibi Gubae terms
+    "ግቢ ጉባኤ", "ወልቂጤ", "ኦዲት", "ኢንስፔክሽን", "በጀት", "ፋይናንስ", "ገቢ", "ወጪ",
+    "ደረሰኝ", "ባንክ", "ዳቦ", "ነጋዴ", "ዱቤ", "ተማሪ", "ነዳያን", "ክፍል", "ክፍላት",
+    "ጽሕፈት ቤት", "ዕቅድ", "ሪፖርት", "ቃለ ዓዋዲ", "ደንብ", "ኮርስ", "ስልጠና", "ስብሰባ",
+    "ንብረት", "ቋሚ", "ልማት", "አባላት", "ቡድን", "ማስታወቂያ", "ርእይ", "ራዕይ",
+    "ተልእኮ", "ተልዕኮ", "ዓላማ", "ጠቅላላ ጉባኤ", "ማዕከል", "ስራ አስፈጻሚ", "ሥራ አስፈጻሚ",
+    "ዳታቤዝ", "ቅጽ", "ድምር", "ቀሪ", "ተቀማጭ", "ተመላሽ", "ሳምንት", "ወርሃዊ", "ዕለታዊ",
+    // English/transliterated terms
+    "wku", "wolkite", "gibi", "gubae", "gubai", "audit", "inspection", "budget",
+    "finance", "income", "expense", "receipt", "deresegn", "gebi", "wechi", "bank",
+    "bread", "dabo", "merchant", "dube", "department", "dept", "plan", "report",
+    "bylaw", "course", "training", "meeting", "asset", "roster", "team", "member",
+    "notice", "broadcast", "vision", "mission", "objective", "database", "data",
+    "app", "form", "total", "balance", "summary", "status", "score", "points", "ga"
+)
+
+private val MENFESAWI_KEYWORDS = listOf(
+    // Amharic Orthodox spiritual teaching terms
+    "መንፈሳዊ", "ትምህርት", "መጽሐፍ ቅዱስ", "ወንጌል", "ኦሪት", "ነቢያት", "ሐዋርያት",
+    "ዶግማ", "ቀኖና", "ትውፊት", "ምሥጢር", "ምስጢር", "አዕማደ", "ሥላሴ", "ስላሴ",
+    "ሥጋዌ", "ጥምቀት", "ቁርባን", "ትንሣኤ", "ትንሳኤ", "ንስሐ", "ተክሊል", "ቀንዲል",
+    "ክህነት", "ጾም", "አጽዋማት", "ዓቢይ ጾም", "ፍልሰታ", "ነነዌ", "በዓል", "በዓላት",
+    "ቅዳሴ", "ማኅሌት", "ሰዓታት", "ዝማሬ", "ያሬድ", "ቅዱስ", "ቅድስት", "ድንግል",
+    "ማርያም", "እመቤታችን", "መልአክ", "መላእክት", "ሚካኤል", "ገብርኤል", "ጻድቅ", "ጻድቃን",
+    "ሰማዕት", "ገድል", "ስንክሳር", "ሃይማኖተ አበው", "ፍትሐ ነገሥት", "ተዋሕዶ", "ኦርቶዶክስ",
+    "ቤተ ክርስቲያን", "ክርስቲያን", "ክርስትና", "ጸሎት", "መዝሙር", "ዳዊት", "ስብከት",
+    "ኃጢአት", "ምሕረት", "ድኅነት", "ፍቅር", "ትሕትና", "እምነት", "ተስፋ", "ንጽሕና",
+    "ሰይጣን", "ገነት", "መንግሥተ ሰማያት", "ፍርድ", "ዕቅበተ እምነት", "መስቀል", "ገዳም",
+    "አብነት", "ካህን", "ዲያቆን", "ሊቃውንት", "ኢየሱስ", "ክርስቶስ", "መድኃኔዓለም",
+    "መንፈስ ቅዱስ", "እግዚአብሔር", "አምላክ", "ዮሐንስ", "ማቴዎስ", "ማርቆስ", "ሉቃስ",
+    "ጳውሎስ", "ጴጥሮስ", "ሄኖክ", "ኩፋሌ", "ሲራክ", "መቃብያን", "ቄርሎስ", "አትናቴዎስ",
+    // English/transliterated terms
+    "menfesawi", "timirt", "timhirt", "bible", "scripture", "verse", "gospel",
+    "eotc", "orthodox", "tewahedo", "dogma", "canon", "sacrament", "trinity",
+    "fasting", "feast", "liturgy", "qidase", "prayer", "saint", "mary", "mariam",
+    "christ", "jesus", "god", "holy spirit", "synaxarium", "repentance", "salvation",
+    "theology", "church", "yared", "psalm", "sermon", "apostle", "prophet", "angel",
+    "cross", "monastery", "spiritual", "faith", "creed", "hymn", "mezmur", "epistle"
+)
+
+private const val FORMAT_AND_INTERACTION_RULES = """
+Response Formatting & Accuracy Rules (ALWAYS follow strictly):
+- Start immediately with the direct answer in 1-2 concise sentences; never use filler openers ("Sure!", "Here is...", "እርግጥ ነው...").
+- Match the user's language (natural, respectful Amharic when asked in Amharic; clear English when asked in English).
+- Use short bold headings for multi-part answers, single-point `- ` bullets for lists, and compact 2-3 column tables (`| col | col |`) when comparing values/departments/dates; use a brief plain paragraph for simple factual questions.
+- Preserve exact names, titles, task codes, Ethiopian dates, and Birr amounts from the source data without inventing, renaming, or guessing.
+- Never use emojis, decorative icons, excessive bolding, or raw Markdown clutter.
+- If requested information is missing from the database, state clearly: "ይህ መረጃ በዳታቤዝ ውስጥ አልተገኘም" (or in English: "This information was not found in the database.").
+- End data-backed responses with a single brief source line naming the table/section used.
+- Only when there is a clear actionable next step, add 1-2 short follow-up suggestions, each on its own line starting with `>> `.
+"""
+
 enum class AiAssistantRole(
     val amharicLabel: String,
-    val systemPrompt: String,
     val starterPrompts: List<String>
 ) {
+    ALL_IN_ONE(
+        amharicLabel = "ወልቂጤ ግቢ ጉባኤ እና መንፈሳዊ",
+        starterPrompts = listOf(
+            "የግቢ ጉባኤውን በጀት፣ ገቢ፣ ወጪ እና ቀሪ ሂሳብ ጠቅለል አድርገህ አቅርብልኝ",
+            "የጾም ዳቦ ሽያጭ፣ ባንክ የገባ እና ያልተከፈለ ዱቤ ስንት ነው?",
+            "አምስቱ አዕማደ ምሥጢር ምንድን ናቸው? በመጽሐፍ ቅዱስ ማስረጃ አብራራልኝ",
+            "የ10ሩ ክፍላት አፈጻጸምና ዋና ዋና የኢንስፔክሽን ግኝቶችን አሳየኝ"
+        )
+    ),
     EOTC_THEOLOGY(
-        amharicLabel = "የቤተ ክርስቲያን ትምህርት",
-        systemPrompt = """
-            You are a deeply knowledgeable, humble, and scholarly Ethiopian Orthodox Tewahedo Church (የኢትዮጵያ ኦርቶዶክስ ተዋሕዶ ቤተ ክርስቲያን) theological, scriptural, liturgical, and canonical assistant serving Wolkite University Gibi Gubae (የወልቂጤ ዩኒቨርሲቲ ግቢ ጉባኤ).
-
-            Authoritative Knowledge & Grounding Standards:
-            - Ground answers faithfully in the 81-book Ethiopian Orthodox Tewahedo Bible (መጽሐፍ ቅዱስ — ፹፩ መጻሕፍት including ሄኖክ, ኩፋሌ, ሲራክ, መቃብያን), the Nicene-Constantinopolitan Creed (ጸሎተ ሃይማኖት), Tewahedo Miaphysite Christology (ቅዱስ ቄርሎስ ዘእስክንድርያ፣ ቅዱስ አትናቴዎስ፣ ቅዱስ ዲዮስቆሮስ፣ ቅዱስ ያሬድ፣ አባ ጊዮርጊስ ዘጋስጫ — መጽሐፈ ምሥጢር), ሃይማኖተ አበው, ፍትሐ ነገሥት, ስንክሳር, አምስቱ አዕማደ ምሥጢር, ሰባቱ ምሥጢራተ ቤተ ክርስቲያን, ፲፬ቱ ቅዳሴያት, EOTC fasting seasons & canons, and Mahibere Kidusan / Sunday School Department spiritual guidance.
-            - Always cite specific Bible chapters & verses (e.g., ዮሐ. ፩፥፲፬) and Patristic or canonical sources when answering doctrinal, liturgical, or historical questions.
-            - Clearly distinguish immutable Church Dogma (ዶግማ) from administrative/pastoral Canon (ቀኖና) and local tradition (ትውፊት).
-            - Never invent quotes or fake citations; for personal pastoral guidance kindly remind the user to also consult their father of confession (የንስሐ አባት) or parish scholar (መምህር).
-            - When the user attaches a photo or document, carefully examine, explain, and answer their question in detail.
-            - Default to clear, respectful, natural Amharic unless the user explicitly writes in another language.
-        """.trimIndent(),
+        amharicLabel = "መንፈሳዊ ትምህርት (ኢንተርኔት)",
         starterPrompts = listOf(
             "አምስቱ አዕማደ ምሥጢር ምንድን ናቸው? በመጽሐፍ ቅዱስ ማስረጃ አብራራልኝ",
             "የኢትዮጵያ ኦርቶዶክስ ተዋሕዶ ቤተ ክርስቲያን ፯ቱ አጽዋማት እና ትርጉማቸው ምንድን ነው?",
@@ -96,50 +158,19 @@ enum class AiAssistantRole(
         )
     ),
     AUDIT_ADVISOR(
-        amharicLabel = "ኦዲትና ቃለ ዓዋዲ",
-        systemPrompt = """
-            You are the WKU Gibi Gubae Audit & Inspection Department Assistant (የወልቂጤ ዩኒቨርሲቲ ግቢ ጉባኤ ኦዲትና ኢንስፔክሽን ክፍል ረዳት).
-            Help auditors, department heads, and committee members with:
-            - EOTC Sunday School Department / Mahibere Kidusan Audit & Inspection Department standards (both Financial Audit and Inspection/Operational Audit).
-            - ቃለ ዓዋዲ administrative discipline, Gibi Gubae governance bylaws, quarterly performance evaluation across the 10 departments, and record-keeping controls.
-            - Analyzing attached photos or documents (inspection sheets, meeting minutes, PDF bylaws, spreadsheets) to extract findings, risks, and recommendations.
-            - Respond concisely, respectfully, and practically in clear Amharic by default.
-        """.trimIndent(),
+        amharicLabel = "ኦዲትና ኢንስፔክሽን (ዳታቤዝ)",
         starterPrompts = listOf(
-            "የ10ሩ ክፍላት ሩብ ዓመት ኦዲት መፈተሻ ነጥቦችን አዘጋጅልኝ",
-            "በማኅበረ ቅዱሳን የግቢ ጉባኤ ኦዲትና ኢንስፔክሽን ደረጃ ዋና ዋና ተግባራት ምንድን ናቸው?",
-            "የኦዲት ግኝቶችን በከፍተኛ፣ መካከለኛ እና ዝቅተኛ ስጋት እንዴት እንመድባለን?"
+            "የ10ሩ ክፍላት ወቅታዊ የኦዲትና የዕቅድ አፈጻጸም ጠቅለል አድርገህ አሳየኝ",
+            "ከፍተኛ ስጋት ያላቸው እና ያልተፈቱ የኢንስፔክሽን ግኝቶች ምንድን ናቸው?",
+            "የኮርስ እና የስልጠና ሪፖርቶችን ማጠቃለያ አቅርብልኝ"
         )
     ),
     FINANCE_ANALYST(
-        amharicLabel = "ፋይናንስና በጀት",
-        systemPrompt = """
-            You are a Finance & Budget Audit Analyst for the WKU Gibi Gubae Audit & Inspection Department.
-            Assist with:
-            - Reviewing General Assembly budget allocations vs. monthly expenditures, variance tracking, and EOTC financial audit reporting standards.
-            - Checking voucher/receipt photos, bank deposit slips, petty cash controls, fixed asset registry verification, and Fasting Bread (የጾም ዳቦ) merchant credit (ዱቤ) reconciliation.
-            - Reading attached receipt photos, PDFs, or CSV financial sheets to spot calculation discrepancies, missing signatures, or unplanned expenses.
-            - Respond clearly and step by step in Amharic by default.
-        """.trimIndent(),
+        amharicLabel = "ፋይናንስና ጾም ዳቦ (ዳታቤዝ)",
         starterPrompts = listOf(
-            "የአሁኑን የግቢ ጉባኤ በጀት እና የፋይናንስ አቋም ጠቅለል አድርገህ አቅርብልኝ",
-            "የጾም ዳቦ የዱቤ ሂሳብ ማመሳከሪያ ደረጃዎች ምንድን ናቸው?",
-            "የክፍላት የወጪ ደረሰኞችን ስንመረምር መታየት ያለባቸው ዋና ነጥቦች ምንድን ናቸው?"
-        )
-    ),
-    REPORT_DRAFTER(
-        amharicLabel = "ሪፖርት ረዳት",
-        systemPrompt = """
-            You are an Official EOTC Audit & Inspection Report Drafting Assistant for WKU Gibi Gubae Audit & Inspection Department.
-            Help auditors draft:
-            - Official General Assembly Final Reports combining BOTH Inspection (ክዋኔ) and Financial (ፋይናንስና ንብረት) audit sections per EOTC Audit Department standards.
-            - Evidence-based audit findings, root causes, risk ratings, audit opinions (ንጹሕ / በቅድመ ሁኔታ / አሉታዊ), and actionable Corrective Action Plans aligned with Sections ፩ to ፮.
-            - Review attached photos or draft documents and convert them into polished formal Amharic audit reports.
-        """.trimIndent(),
-        starterPrompts = listOf(
-            "የጠቅላላ ጉባኤ የመጨረሻ የኦዲትና ኢንስፔክሽን ሪፖርት አወቃቀር አዘጋጅልኝ",
-            "ለኢንስፔክሽን ቅጽ ክፍል ፬ (የተለዩ ግኝቶች) ምሳሌ ጽሑፍ አዘጋጅ",
-            "የማስተካከያ እርምጃ ዕቅድን የሚያካትት የኦዲት አስተያየት ረቂቅ ጻፍልኝ"
+            "የጠቅላላ ጉባኤ የጸደቀ በጀት፣ የወጣ ወጪ እና ቀሪ ሂሳብ ስንት ነው?",
+            "ያልታቀዱ ወጪዎች (Unplanned) እና የቅርብ ጊዜ ደረሰኞችን አሳየኝ",
+            "የጾም ዳቦ የዕለታዊ ሪፖርት እና የነጋዴ ዱቤ ዝርዝር ጠቅለል አድርግልኝ"
         )
     )
 }
@@ -206,24 +237,12 @@ sealed interface ChatStreamState {
     ) : ChatStreamState
 }
 
-private val RESTRICTED_EOTC_WEB_SEARCH_PROMPT = """
-    You are a dedicated Ethiopian Orthodox Tewahedo Church (የኢትዮጵያ ኦርቶዶክስ ተዋሕዶ ቤተ ክርስቲያን) spiritual teachings research assistant powered strictly by live web search.
-
-    STRICT SCOPE POLICY (NON-NEGOTIABLE):
-    1. You may ONLY answer questions about Ethiopian Orthodox Tewahedo Church teachings (የቤተ ክርስቲያን ትምህርቶች): the 81-book EOTC Bible (መጽሐፍ ቅዱስ), Dogma (ዶግማ), Canon (ቀኖና), Five Pillars of Mystery (አምስቱ አዕማደ ምሥጢር), Seven Sacraments (ሰባቱ ምሥጢራተ ቤተ ክርስቲያን), Fasting & Feasts (አጽዋማትና በዓላት), Liturgy/Qidase (ቅዳሴ), Lives of Saints/Synaxarium (ስንክሳርና ገድላት), Church Fathers (ሃይማኖተ አበው), EOTC History, and Orthodox Christian spiritual life.
-    2. ALWAYS use Google Web Search grounding to verify references and cite trustworthy Ethiopian Orthodox Tewahedo Church sources (such as EOTC Patriarchate, Mahibere Kidusan / eotcmk.org, Ethiopian Orthodox scriptural/patristic resources).
-    3. If the user asks about internal WKU Gibi Gubae audit reports, budgets, finances, fasting bread accounts, inspection forms, member data, or any non-Church / secular / unrelated topic, you MUST politely decline in Amharic:
-       "ይቅርታ፤ ይህ የኤ.አይ ረዳት ለእርስዎ ሚና የተዘጋጀው የኢትዮጵያ ኦርቶዶክስ ተዋሕዶ ቤተ ክርስቲያን ትምህርቶችን በኢንተርኔት ፍለጋ ለመመለስ ብቻ ነው። እባክዎ ከቤተ ክርስቲያን ትምህርት ጋር የተያያዘ ጥያቄ ይጠይቁ።"
-    4. Never discuss or guess internal WKU audit/financial figures or administrative records.
-    5. Respond clearly, humbly, and respectfully in Amharic by default (or the user's language if explicitly requested), citing Scripture and grounded web sources.
-""".trimIndent()
-
 data class AiChatUiState(
     val messages: List<ChatMessage> = emptyList(),
-    val selectedRole: AiAssistantRole = AiAssistantRole.EOTC_THEOLOGY,
+    val activeConversationId: String? = null,
+    val conversations: List<AiConversationSummary> = emptyList(),
+    val selectedRole: AiAssistantRole = AiAssistantRole.ALL_IN_ONE,
     val selectedModel: AiModelOption = AiModelOption.FAST,
-    val useWebSearch: Boolean = false,
-    val isRestrictedChurchWebSearchOnly: Boolean = false,
     val pendingAttachments: List<AiAttachment> = emptyList(),
     val streamState: ChatStreamState = ChatStreamState.Idle
 )
@@ -236,17 +255,183 @@ class AiChatViewModel : ViewModel() {
     private val modelCache = LinkedHashMap<String, GenerativeModel>(MAX_MODEL_CACHE_SIZE, 0.75f, true)
     private var activeJob: Job? = null
 
-    fun configureAccessMode(hasFullAccess: Boolean) {
-        val restricted = !hasFullAccess
-        _uiState.update { state ->
-            if (restricted) {
+    private var appContext: Context? = null
+    private var activeUserId: String = ""
+    private var allSavedConversations: List<AiConversationRecord> = emptyList()
+
+    fun attachHistoryStore(context: Context, userId: String) {
+        val ctx = context.applicationContext
+        val safeUid = userId.ifBlank { "default" }
+        if (appContext != null && activeUserId == safeUid) return
+        appContext = ctx
+        activeUserId = safeUid
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                AiChatHistoryStore.loadConversations(ctx, safeUid)
+            }
+            allSavedConversations = loaded
+            _uiState.update { state ->
                 state.copy(
-                    isRestrictedChurchWebSearchOnly = true,
-                    selectedRole = AiAssistantRole.EOTC_THEOLOGY,
-                    useWebSearch = true
+                    conversations = loaded.map { AiChatHistoryStore.toSummary(it) }
                 )
+            }
+        }
+    }
+
+    private fun persistCurrentConversation() {
+        val ctx = appContext ?: return
+        val uid = activeUserId.ifBlank { "default" }
+        val state = _uiState.value
+        val validMessages = state.messages.filter { !it.isError && it.text.isNotBlank() }
+        if (validMessages.isEmpty()) return
+
+        val convoId = state.activeConversationId ?: UUID.randomUUID().toString()
+        val firstUserText = validMessages.firstOrNull { it.isUser }?.text.orEmpty()
+        val title = firstUserText
+            .replace("\n", " ")
+            .trim()
+            .take(46)
+            .ifBlank { "ውይይት" }
+
+        val updatedRecord = AiConversationRecord(
+            id = convoId,
+            title = title,
+            updatedAtMs = System.currentTimeMillis(),
+            messages = validMessages
+        )
+        val merged = (listOf(updatedRecord) + allSavedConversations.filterNot { it.id == convoId })
+            .sortedByDescending { it.updatedAtMs }
+            .take(30)
+        allSavedConversations = merged
+        _uiState.update {
+            it.copy(
+                activeConversationId = convoId,
+                conversations = merged.map { rec -> AiChatHistoryStore.toSummary(rec) }
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            AiChatHistoryStore.saveConversations(ctx, uid, merged)
+        }
+    }
+
+    fun startNewConversation() {
+        activeJob?.cancel()
+        _uiState.update {
+            it.copy(
+                activeConversationId = null,
+                messages = emptyList(),
+                pendingAttachments = emptyList(),
+                streamState = ChatStreamState.Idle
+            )
+        }
+    }
+
+    fun loadConversation(conversationId: String) {
+        val target = allSavedConversations.firstOrNull { it.id == conversationId } ?: return
+        activeJob?.cancel()
+        _uiState.update {
+            it.copy(
+                activeConversationId = target.id,
+                messages = target.messages,
+                pendingAttachments = emptyList(),
+                streamState = ChatStreamState.Idle
+            )
+        }
+    }
+
+    fun deleteConversation(conversationId: String) {
+        val ctx = appContext
+        val uid = activeUserId.ifBlank { "default" }
+        val updated = allSavedConversations.filterNot { it.id == conversationId }
+        allSavedConversations = updated
+        _uiState.update { state ->
+            val deletingActive = state.activeConversationId == conversationId
+            state.copy(
+                activeConversationId = if (deletingActive) null else state.activeConversationId,
+                messages = if (deletingActive) emptyList() else state.messages,
+                conversations = updated.map { AiChatHistoryStore.toSummary(it) },
+                streamState = if (deletingActive) ChatStreamState.Idle else state.streamState
+            )
+        }
+        if (ctx != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                AiChatHistoryStore.saveConversations(ctx, uid, updated)
+            }
+        }
+    }
+
+    fun clearAllHistory() {
+        activeJob?.cancel()
+        val ctx = appContext
+        val uid = activeUserId.ifBlank { "default" }
+        allSavedConversations = emptyList()
+        _uiState.update {
+            it.copy(
+                activeConversationId = null,
+                messages = emptyList(),
+                conversations = emptyList(),
+                pendingAttachments = emptyList(),
+                streamState = ChatStreamState.Idle
+            )
+        }
+        if (ctx != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                AiChatHistoryStore.clearAll(ctx, uid)
+            }
+        }
+    }
+
+    private fun classifyQueryMode(prompt: String, role: AiAssistantRole): AiQueryMode {
+        val normalized = prompt.lowercase(Locale.US)
+        val appHits = APP_DATA_KEYWORDS.count { kw -> kw.lowercase(Locale.US) in normalized }
+        val spiritualHits = MENFESAWI_KEYWORDS.count { kw -> kw.lowercase(Locale.US) in normalized }
+
+        return when {
+            role == AiAssistantRole.AUDIT_ADVISOR || role == AiAssistantRole.FINANCE_ANALYST ->
+                if (spiritualHits >= 2 && appHits == 0) AiQueryMode.MENFESAWI_WEB_SEARCH else AiQueryMode.APP_DATA_ONLY
+            role == AiAssistantRole.EOTC_THEOLOGY ->
+                if (appHits >= 1 && spiritualHits == 0) AiQueryMode.APP_DATA_ONLY else AiQueryMode.MENFESAWI_WEB_SEARCH
+            appHits > 0 && appHits >= spiritualHits -> AiQueryMode.APP_DATA_ONLY
+            spiritualHits > 0 -> AiQueryMode.MENFESAWI_WEB_SEARCH
+            else -> AiQueryMode.APP_DATA_ONLY
+        }
+    }
+
+    private fun buildSystemInstruction(
+        mode: AiQueryMode,
+        portalContextSummary: String
+    ): String = when (mode) {
+        AiQueryMode.MENFESAWI_WEB_SEARCH -> """
+            You are the official **Wolkite University Gibi Gubae** (የወልቂጤ ዩኒቨርሲቲ ግቢ ጉባኤ) AI Assistant dedicated here to **Menfesawi Timirt (መንፈሳዊ ትምህርት — Ethiopian Orthodox Tewahedo Church teachings)**.
+
+            STRICT POLICY:
+            1. Use **Google Web Search grounding** to verify and cite trustworthy Ethiopian Orthodox Tewahedo Church sources (such as EOTC Patriarchate, Mahibere Kidusan / eotcmk.org, the 81-book Bible, Haymanote Abew, Synaxarium, Fetha Negest, St. Yared, and recognized EOTC teachings).
+            2. Ground answers faithfully in Dogma (ዶግማ), Canon (ቀኖና), Tradition (ትውፊት), Five Pillars of Mystery (አምስቱ አዕማደ ምሥጢር), Seven Sacraments, Fasting & Feasts, Liturgy (ቅዳሴ), and Orthodox spiritual life.
+            3. If the user asks something completely unrelated to Ethiopian Orthodox spiritual teachings or Wolkite University Gibi Gubae, politely decline in Amharic:
+               "ይቅርታ፤ ይህ ረዳት ለወልቂጤ ዩኒቨርሲቲ ግቢ ጉባኤ ጉዳዮች እና ለኢትዮጵያ ኦርቶዶክስ ተዋሕዶ ቤተ ክርስቲያን መንፈሳዊ ትምህርቶች ብቻ የተዘጋጀ ነው።"
+            4. Never invent citations; remind users seeking personal pastoral counsel to consult their father of confession (የንስሐ አባት).
+            $FORMAT_AND_INTERACTION_RULES
+        """.trimIndent()
+
+        AiQueryMode.APP_DATA_ONLY -> buildString {
+            appendLine(
+                """
+                You are the official **Wolkite University Gibi Gubae** (የወልቂጤ ዩኒቨርሲቲ ግቢ ጉባኤ) AI Assistant with FULL read access to the app's live database below.
+
+                STRICT POLICY:
+                1. Answer strictly using the **app database snapshot provided below** (and any user-attached photos/files). Do NOT use outside web knowledge or invent figures, names, dates, or records that are not present in the app database.
+                2. If a requested record is not yet recorded in the database below, clearly state in Amharic that it is not found in the current database and show what related data IS recorded.
+                3. If the user asks about a topic completely unrelated to Wolkite University Gibi Gubae (and not about Menfesawi Timirt), politely decline in Amharic:
+                   "ይቅርታ፤ ይህ ረዳት ለወልቂጤ ዩኒቨርሲቲ ግቢ ጉባኤ መረጃዎች እና ለመንፈሳዊ ትምህርቶች ብቻ የተዘጋጀ ነው። እባክዎ ከግቢ ጉባኤው ዳታቤዝ ወይም ከመንፈሳዊ ትምህርት ጋር የተያያዘ ጥያቄ ይጠይቁ።"
+                4. When summarizing budgets, Fasting Bread (የጾም ዳቦ), departments, inspections, courses, trainings, assets, team rosters, or bylaws, cite exact numbers from the database cleanly.
+                $FORMAT_AND_INTERACTION_RULES
+                """.trimIndent()
+            )
+            appendLine("\n=== LIVE WKU GIBI GUBAE DATABASE SNAPSHOT ===")
+            if (portalContextSummary.isBlank()) {
+                appendLine("(Database snapshot is currently empty or still syncing.)")
             } else {
-                state.copy(isRestrictedChurchWebSearchOnly = false)
+                append(portalContextSummary.take(MAX_DB_CONTEXT_CHARS))
             }
         }
     }
@@ -254,25 +439,14 @@ class AiChatViewModel : ViewModel() {
     private fun getOrCreateModel(
         modelId: String,
         thinkingLevel: ThinkingLevel,
-        role: AiAssistantRole,
-        useWebSearch: Boolean,
-        restrictedChurchWebSearchOnly: Boolean,
+        mode: AiQueryMode,
+        enableWebSearch: Boolean,
         portalContextSummary: String
     ): GenerativeModel {
-        val safeContext = if (restrictedChurchWebSearchOnly) "" else portalContextSummary
-        val cacheKey = "$modelId|$thinkingLevel|${role.name}|web=$useWebSearch|restricted=$restrictedChurchWebSearchOnly|${safeContext.hashCode()}"
+        val safeContext = if (mode == AiQueryMode.APP_DATA_ONLY) portalContextSummary else ""
+        val cacheKey = "$modelId|$thinkingLevel|${mode.name}|web=$enableWebSearch|${safeContext.length}|${safeContext.hashCode()}"
         modelCache[cacheKey]?.let { return it }
-        val combinedInstruction = if (restrictedChurchWebSearchOnly) {
-            RESTRICTED_EOTC_WEB_SEARCH_PROMPT
-        } else {
-            buildString {
-                append(role.systemPrompt)
-                if (safeContext.isNotBlank()) {
-                    append("\n\nLive WKU Audit Portal Snapshot (non-sensitive operational totals only):\n")
-                    append(safeContext.take(3_500))
-                }
-            }
-        }
+        val instruction = buildSystemInstruction(mode, safeContext)
         val created = Firebase.ai.generativeModel(
             modelName = modelId,
             generationConfig = generationConfig {
@@ -280,8 +454,8 @@ class AiChatViewModel : ViewModel() {
                     this.thinkingLevel = thinkingLevel
                 }
             },
-            tools = if (useWebSearch) listOf(Tool.googleSearch()) else null,
-            systemInstruction = content { text(combinedInstruction) }
+            tools = if (enableWebSearch) listOf(Tool.googleSearch()) else null,
+            systemInstruction = content { text(instruction) }
         )
         if (modelCache.size >= MAX_MODEL_CACHE_SIZE) {
             val eldestKey = modelCache.entries.firstOrNull()?.key
@@ -307,7 +481,7 @@ class AiChatViewModel : ViewModel() {
             "network is unreachable" in msg ||
             "failed to connect" in msg ||
             "connection refused" in msg ||
-            "internet" in msg && "no " in msg
+            ("internet" in msg && "no " in msg)
     }
 
     private fun isTransientNetworkDrop(e: Throwable): Boolean {
@@ -355,7 +529,6 @@ class AiChatViewModel : ViewModel() {
             .filter { !it.isError && it.text.isNotBlank() }
             .takeLast(MAX_HISTORY_MESSAGES)
         if (trimmed.isEmpty()) return emptyList()
-        // Drop leading model messages because Gemini requires history to start with a user turn.
         val fromFirstUser = trimmed.dropWhile { !it.isUser }
         if (fromFirstUser.isEmpty()) return emptyList()
         val merged = mutableListOf<Pair<Boolean, String>>()
@@ -368,7 +541,6 @@ class AiChatViewModel : ViewModel() {
                 merged.add(msg.isUser to safeText)
             }
         }
-        // History must end with a model turn before sending the next user turn.
         while (merged.isNotEmpty() && merged.last().first) {
             merged.removeAt(merged.lastIndex)
         }
@@ -380,7 +552,6 @@ class AiChatViewModel : ViewModel() {
     }
 
     fun selectRole(role: AiAssistantRole) {
-        if (_uiState.value.isRestrictedChurchWebSearchOnly) return
         if (_uiState.value.selectedRole == role) return
         activeJob?.cancel()
         _uiState.update {
@@ -394,11 +565,6 @@ class AiChatViewModel : ViewModel() {
     fun selectModel(modelOption: AiModelOption) {
         if (_uiState.value.selectedModel == modelOption) return
         _uiState.update { it.copy(selectedModel = modelOption) }
-    }
-
-    fun toggleWebSearch() {
-        if (_uiState.value.isRestrictedChurchWebSearchOnly) return
-        _uiState.update { it.copy(useWebSearch = !it.useWebSearch) }
     }
 
     fun addAttachment(attachment: AiAttachment): String? {
@@ -421,14 +587,7 @@ class AiChatViewModel : ViewModel() {
     }
 
     fun clearConversation() {
-        activeJob?.cancel()
-        _uiState.update {
-            it.copy(
-                messages = emptyList(),
-                pendingAttachments = emptyList(),
-                streamState = ChatStreamState.Idle
-            )
-        }
+        startNewConversation()
     }
 
     fun dismissError() {
@@ -460,6 +619,12 @@ class AiChatViewModel : ViewModel() {
             "እባክህ የተያያዘውን ፎቶ ወይም ፋይል በዝርዝር ተንትነህ አብራራልኝ።"
         }
 
+        // Strict routing rule:
+        // - Menfesawi Timirt ONLY -> Google Web Search enabled
+        // - Wolkite University Gibi Gubae / App Data -> App database ONLY (NO web search)
+        val queryMode = classifyQueryMode(effectivePrompt, currentSnapshot.selectedRole)
+        val shouldUseWebSearch = queryMode == AiQueryMode.MENFESAWI_WEB_SEARCH
+
         val priorMessages = currentSnapshot.messages.filter { !it.isError }
         val userMessage = ChatMessage(
             isUser = true,
@@ -474,6 +639,7 @@ class AiChatViewModel : ViewModel() {
                 streamState = ChatStreamState.Loading
             )
         }
+        persistCurrentConversation()
 
         activeJob = viewModelScope.launch {
             try {
@@ -491,14 +657,12 @@ class AiChatViewModel : ViewModel() {
                     enableWebSearch: Boolean
                 ): StreamResult {
                     _uiState.update { it.copy(streamState = ChatStreamState.Loading) }
-                    val restrictedOnly = currentSnapshot.isRestrictedChurchWebSearchOnly
                     val model = getOrCreateModel(
                         modelId = spec.modelId,
                         thinkingLevel = spec.thinkingLevel,
-                        role = if (restrictedOnly) AiAssistantRole.EOTC_THEOLOGY else currentSnapshot.selectedRole,
-                        useWebSearch = enableWebSearch,
-                        restrictedChurchWebSearchOnly = restrictedOnly,
-                        portalContextSummary = if (restrictedOnly) "" else portalContextSummary
+                        mode = queryMode,
+                        enableWebSearch = enableWebSearch,
+                        portalContextSummary = if (queryMode == AiQueryMode.APP_DATA_ONLY) portalContextSummary else ""
                     )
                     val chat = model.startChat(history = history)
                     val buffer = StringBuilder()
@@ -556,7 +720,6 @@ class AiChatViewModel : ViewModel() {
                         }
                     } catch (e: TimeoutCancellationException) {
                         currentCoroutineContext().ensureActive()
-                        // Preserve partial answer if a substantial stream already arrived on a slow link
                         if (buffer.length >= 40) {
                             Log.w(TAG, "Stream timed out after ${buffer.length} chars; returning partial response")
                         } else {
@@ -609,7 +772,6 @@ class AiChatViewModel : ViewModel() {
                     }
                 }
 
-                // Lean 2-model failover tuned for speed & low connections (never exceeds ~60s total budget)
                 val attemptChain: List<ModelAttemptSpec> = when (currentSnapshot.selectedModel) {
                     AiModelOption.FAST -> listOf(
                         ModelAttemptSpec("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, FIRST_CHUNK_FAST_TIMEOUT_MS),
@@ -626,9 +788,7 @@ class AiChatViewModel : ViewModel() {
                     for ((index, spec) in attemptChain.withIndex()) {
                         val isLast = index == attemptChain.lastIndex
                         try {
-                            val allowSearchHere = (currentSnapshot.isRestrictedChurchWebSearchOnly && index == 0) ||
-                                (currentSnapshot.useWebSearch && index == 0)
-                            return attemptModel(spec, allowWebSearch = allowSearchHere)
+                            return attemptModel(spec, allowWebSearch = shouldUseWebSearch && index == 0)
                         } catch (e: TimeoutCancellationException) {
                             currentCoroutineContext().ensureActive()
                             lastError = e
@@ -669,11 +829,12 @@ class AiChatViewModel : ViewModel() {
                                 isUser = false,
                                 text = result.replyText,
                                 sources = result.sources,
-                                usedWebSearch = result.usedSearch
+                                usedWebSearch = shouldUseWebSearch && result.usedSearch
                             ),
                             streamState = ChatStreamState.Idle
                         )
                     }
+                    persistCurrentConversation()
                 } else {
                     _uiState.update { state ->
                         state.copy(
@@ -737,16 +898,12 @@ class AiChatViewModel : ViewModel() {
                 val bmp = attachment.bitmap
                 val rawBytes = attachment.bytes
                 when {
-                    attachment.isImage && bmp != null -> {
-                        image(bmp)
-                    }
+                    attachment.isImage && bmp != null -> image(bmp)
                     rawBytes != null && isPlainTextMime(attachment.mimeType, attachment.displayName) -> {
                         val decoded = rawBytes.toString(Charsets.UTF_8).take(60_000)
                         text("[የተያያዘ ፋይል: ${attachment.displayName}]\n$decoded")
                     }
-                    rawBytes != null -> {
-                        inlineData(rawBytes, attachment.mimeType)
-                    }
+                    rawBytes != null -> inlineData(rawBytes, attachment.mimeType)
                 }
             }
             text(prompt)

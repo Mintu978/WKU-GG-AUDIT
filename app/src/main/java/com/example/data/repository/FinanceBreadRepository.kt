@@ -13,6 +13,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -40,9 +41,17 @@ class FinanceBreadRepository(
         clazz: Class<T>
     ): Flow<List<T>> = flow {
         val uid = requireUid()
+        val query = db.collection(collectionName)
+            .whereEqualTo("workspaceId", WORKSPACE_ID)
+        val cached = runCatching {
+            query.get(Source.CACHE).await()
+                .toObjects(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }.getOrNull()
+        if (!cached.isNullOrEmpty()) {
+            emit(cached)
+        }
         emitAll(
-            db.collection(collectionName)
-                .whereEqualTo("workspaceId", WORKSPACE_ID)
+            query
                 .snapshots()
                 .map { snap -> snap.toObjects(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
                 .distinctUntilChanged()

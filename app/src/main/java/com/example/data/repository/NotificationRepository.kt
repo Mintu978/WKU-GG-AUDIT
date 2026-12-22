@@ -167,6 +167,7 @@ class NotificationRepository(private val context: Context) {
 
     suspend fun registerDeviceFcmToken(uid: String): Result<String> = runCatching {
         if (uid.isBlank()) return@runCatching ""
+        @Suppress("DEPRECATION")
         val liveToken = runCatching { FirebaseMessaging.getInstance().token.await() }.getOrNull()
         val token = liveToken?.takeIf { it.isNotBlank() }
             ?: NotificationPreferencesStore.getPendingFcmToken(context)
@@ -192,6 +193,7 @@ class NotificationRepository(private val context: Context) {
     suspend fun unregisterDeviceFcmToken(uid: String) = withContext(NonCancellable) {
         if (uid.isBlank()) return@withContext
         runCatching {
+            @Suppress("DEPRECATION")
             val token = NotificationPreferencesStore.getPendingFcmToken(context)
                 .ifBlank { runCatching { FirebaseMessaging.getInstance().token.await() }.getOrDefault("") }
             if (token.isNotBlank()) {

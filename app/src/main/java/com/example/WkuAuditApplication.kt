@@ -77,8 +77,7 @@ class WkuAuditApplication : Application(), Configuration.Provider {
         com.example.utils.MediaAndExportUtils.initDiskCache(this)
 
         appScope.launch {
-            // Brief yield so Frame 1 commits cleanly, then warm Firestore + offline cache immediately.
-            kotlinx.coroutines.delay(350L)
+            // Warm notification channels, Firestore, and offline cache immediately off the main thread.
 
             runCatching { com.example.notifications.NotificationPreferencesStore.init(this@WkuAuditApplication) }
                 .onFailure { Log.w(TAG, "Failed to init NotificationPreferencesStore", it) }
@@ -104,6 +103,8 @@ class WkuAuditApplication : Application(), Configuration.Provider {
                 Log.w(TAG, "FirebaseAuth unavailable during Application startup", it)
             }
 
+            // Brief yield before initializing SQLite-backed offline sync & periodic jobs.
+            kotlinx.coroutines.delay(250L)
             runCatching { OfflineFormSyncManager.init(this@WkuAuditApplication) }
                 .onFailure { Log.w(TAG, "Failed to init OfflineFormSyncManager", it) }
             runCatching { BackgroundNotificationJobService.schedulePeriodic(this@WkuAuditApplication) }

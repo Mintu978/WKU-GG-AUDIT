@@ -122,69 +122,11 @@ object SeedData {
     }
 
     /**
-     * All 31 official Strategic Plan tasks from the 2019 Audit & Inspection CSV template,
-     * with editable weights and zero progress by default.
+     * All 32 official Strategic Plan tasks verbatim from the 2019 Audit & Inspection Department
+     * Annual Plan PDF (weights sum = 251: 97 + 82 + 72; manpower sum = 73: 35 + 20 + 18).
      */
-    fun strategicPlanTasks(creatorUid: String): List<StrategicPlanTask> = listOf(
-        // Division 1: Main Audit Department (1.1 - 1.12, 11 tasks)
-        task("plan_1_1", "DIV1_MAIN", "1.1", "የክፍሉን ዓመታዊ ስልታዊ ዕቅድ ማዘጋጀትና ማጽደቅ", "የጸደቀ ዕቅድ", 3.0, 1.0, creatorUid),
-        task("plan_1_2", "DIV1_MAIN", "1.2", "የኦዲትና ኢንስፔክሽን ክፍል አባላትን መመልመልና ማደራጀት", "የተደራጁ አባላት", 3.0, 2.0, creatorUid),
-        task("plan_1_3", "DIV1_MAIN", "1.3", "ለክፍሉ አባላት የኦዲትና መተዳደሪያ ደንብ ሥልጠና መስጠት", "የሥልጠና ብዛት", 4.0, 2.0, creatorUid),
-        task("plan_1_4", "DIV1_MAIN", "1.4", "የክፍሉን ሳምንታዊና ወርሐዊ መደበኛ ስብሰባዎች ማካሄድ", "የስብሰባ ብዛት", 3.0, 12.0, creatorUid),
-        task("plan_1_5", "DIV1_MAIN", "1.5", "የሁሉንም ክፍላት ዓመታዊና ወርሐዊ ዕቅዶች ሰብስቦ መገምገም", "የተገመገሙ ዕቅዶች", 4.0, 10.0, creatorUid),
-        task("plan_1_6", "DIV1_MAIN", "1.6", "በሥራ አስፈጻሚ ስብሰባዎች ላይ በታዛቢነት መገኘትና ቃለ ጉባኤ መከታተል", "የተገኙ ስብሰባዎች", 3.0, 12.0, creatorUid),
-        task("plan_1_7", "DIV1_MAIN", "1.7", "የሩብ ዓመትና የግማሽ ዓመት የኦዲት ሪፖርት ለሥራ አስፈጻሚ ማቅረብ", "የቀረቡ ሪፖርቶች", 4.0, 4.0, creatorUid),
-        task("plan_1_8", "DIV1_MAIN", "1.8", "ከወልቂጤ ማዕከል ኦዲትና ኢንስፔክሽን ክፍል ጋር የሥራ ግንኙነት ማድረግ", "የግንኙነት ሪፖርት", 3.0, 4.0, creatorUid),
-        task("plan_1_10", "DIV1_MAIN", "1.10", "የኦዲት ግኝቶችንና የማስተካከያ እርምጃዎችን አፈጻጸም መከታተል", "የተስተካከሉ ግኝቶች", 4.0, 4.0, creatorUid),
-        task("plan_1_11", "DIV1_MAIN", "1.11", "ዓመታዊ የኦዲት ሪፖርት ለጠቅላላ ጉባኤ ማቅረብ", "ጠቅላላ ጉባኤ ሪፖርት", 4.0, 1.0, creatorUid),
-        task("plan_1_12", "DIV1_MAIN", "1.12", "የክፍሉን ሰነዶች፣ ቃለ ጉባኤዎችና የርክክብ መዛግብት በአግባቡ ማደራጀት", "የተደራጀ ፋይል", 3.0, 2.0, creatorUid),
-
-        // Division 2: Operational Audit / Inspection (2.1 - 2.11, 11 tasks)
-        task("plan_2_1", "DIV2_OPERATIONAL", "2.1", "የግቢ ጉባኤው አገልግሎት በመተዳደሪያ ደንቡ መሠረት መከናወኑን መፈተሽ", "የደንብ ፍተሻ", 3.0, 4.0, creatorUid),
-        task("plan_2_2", "DIV2_OPERATIONAL", "2.2", "የ10ሩን ክፍላት ወርሐዊ አክሽን ፕላንና ሪፖርት ንጽጽር ማድረግ", "ወርሐዊ ትንተና", 3.5, 10.0, creatorUid),
-        task("plan_2_3", "DIV2_OPERATIONAL", "2.3", "የክፍላትን መደበኛ ስብሰባዎች በ6-ክፍል ኢንስፔክሽን ቅጽ መገምገም", "የስብሰባ ኢንስፔክሽን", 3.5, 12.0, creatorUid),
-        task("plan_2_4", "DIV2_OPERATIONAL", "2.4", "የትምህርትና ጉባኤ መርሐ ግብራትን ሰዓትና ጥራት ኢንስፔክሽን ማድረግ", "የመርሐ ግብር ፍተሻ", 3.0, 8.0, creatorUid),
-        task("plan_2_5", "DIV2_OPERATIONAL", "2.5", "የባችና ፋኩልቲ ማስተባበሪያ አገልግሎቶችን አፈጻጸም መገምገም", "የባች ኦዲት", 2.5, 4.0, creatorUid),
-        task("plan_2_6", "DIV2_OPERATIONAL", "2.6", "የአባላት ምዝገባና የተሳትፎ መረጃ ትክክለኛነትን ማረጋገጥ", "የመረጃ ማረጋገጫ", 2.5, 2.0, creatorUid),
-        task("plan_2_7", "DIV2_OPERATIONAL", "2.7", "የመዝሙርና ኪነ ጥበባት ዝግጅቶችን ከቤተ ክርስቲያን ሥርዓት አንጻር መፈተሽ", "የሥርዓት ፍተሻ", 2.5, 4.0, creatorUid),
-        task("plan_2_8", "DIV2_OPERATIONAL", "2.8", "የበጎ አድራጎትና የአብነት ድጋፍ ተደራሽነትን ማረጋገጥ", "የበጎ አድራጎት ኦዲት", 3.0, 2.0, creatorUid),
-        task("plan_2_9", "DIV2_OPERATIONAL", "2.9", "የቃለ ጉባኤ አያያዝና የውሳኔዎች አፈጻጸም ቁጥጥር ማድረግ", "የቃለ ጉባኤ ፍተሻ", 3.0, 4.0, creatorUid),
-        task("plan_2_10", "DIV2_OPERATIONAL", "2.10", "የአገልጋዮች የሥራ ርክክብ በሰነድና በደንብ መከናወኑን ማረጋገጥ", "የርክክብ ቁጥጥር", 3.0, 2.0, creatorUid),
-        task("plan_2_11", "DIV2_OPERATIONAL", "2.11", "የክዋኔ ኦዲት ማጠቃለያ ሪፖርትና የመፍትሔ ሐሳብ ማዘጋጀት", "የክዋኔ ሪፖርት", 3.5, 4.0, creatorUid),
-
-        // Division 3: Finance Audit (3.1 - 3.9, 9 tasks)
-        task("plan_3_1", "DIV3_FINANCE", "3.1", "በጠቅላላ ጉባኤ የጸደቀውን ዓመታዊ በጀትና የክፍላት ድልድል መፈተሽ", "የበጀት ኦዲት", 3.5, 1.0, creatorUid),
-        task("plan_3_2", "DIV3_FINANCE", "3.2", "የገቢ ደረሰኞችንና የባንክ ገቢ ማስረጃዎችን ትክክለኛነት ማረጋገጥ", "የገቢ ኦዲት", 3.5, 12.0, creatorUid),
-        task("plan_3_3", "DIV3_FINANCE", "3.3", "የወጪ ማስረጃዎችን፣ ከዕቅድ ውጭ ወጪዎችንና ወጪ ማወራረጃን መፈተሽ", "የወጪ ኦዲት", 4.0, 12.0, creatorUid),
-        task("plan_3_4", "DIV3_FINANCE", "3.4", "የፋሲካ፣ የገናና የልዩ ገቢ ማስገኛ መርሐ ግብራትን ሒሳብ ኦዲት ማድረግ", "የበዓላት ሒሳብ ኦዲት", 3.0, 3.0, creatorUid),
-        task("plan_3_5", "DIV3_FINANCE", "3.5", "በጾም ወቅት የሚወጡ ዳቦዎችን ዕለታዊ፣ ሳምንታዊና ወርሐዊ ሒሳብ መቆጣጠር", "የጾም ዳቦ ኦዲት", 4.0, 8.0, creatorUid),
-        task("plan_3_6", "DIV3_FINANCE", "3.6", "የነጋዴዎች ዳቦ ሽያጭና ያልተከፈለ ዱቤ አሰባሰብን በየቀኑ ማረጋገጥ", "የዱቤ ቁጥጥር", 3.0, 8.0, creatorUid),
-        task("plan_3_7", "DIV3_FINANCE", "3.7", "የግቢ ጉባኤውን ቋሚ ንብረቶች በየሦስት ወሩ መቁጠርና ማመሳከር", "የንብረት ቆጠራ", 3.0, 3.0, creatorUid),
-        task("plan_3_8", "DIV3_FINANCE", "3.8", "በዓመቱ መጨረሻ የቋሚ ንብረትና የባንክ ሒሳብ ርክክብ ከማዕከል ጋር ማረጋገጥ", "ዓመታዊ ርክክብ", 2.5, 1.0, creatorUid),
-        task("plan_3_9", "DIV3_FINANCE", "3.9", "ወርሐዊና ዓመታዊ የፋይናንስ ኦዲት ሪፖርት ማዘጋጀትና ማቅረብ", "የፋይናንስ ሪፖርት", 2.5, 4.0, creatorUid)
-    )
-
-    private fun task(
-        id: String,
-        division: String,
-        code: String,
-        title: String,
-        kpi: String,
-        weight: Double,
-        target: Double,
-        creatorUid: String
-    ) = StrategicPlanTask(
-        id = id,
-        divisionCode = division,
-        taskCode = code,
-        departmentId = "dept_audit",
-        titleAmharic = title,
-        kpiMetric = kpi,
-        weightPoints = weight,
-        targetCount = target,
-        status = "not_started",
-        createdBy = creatorUid
-    )
+    fun strategicPlanTasks(creatorUid: String): List<StrategicPlanTask> =
+        OfficialAuditAnnualPlan2019.toStrategicPlanTasks(creatorUid)
 
     fun officialBylawArticles(): List<BylawArticle> = listOf(
         BylawArticle(

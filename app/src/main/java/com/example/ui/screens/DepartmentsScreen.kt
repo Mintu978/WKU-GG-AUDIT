@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -253,7 +254,7 @@ fun DepartmentsScreen(
                                     )
                                 }
                                 Icon(
-                                    imageVector = Icons.Filled.KeyboardArrowRight,
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                     contentDescription = "ክፈት",
                                     tint = HeritageGold
                                 )
@@ -417,7 +418,7 @@ fun DepartmentsScreen(
                                     )
                                 }
                                 Icon(
-                                    imageVector = Icons.Filled.KeyboardArrowRight,
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                     contentDescription = "ክፈት",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -733,7 +734,7 @@ private fun DepartmentDetailWorkspace(
                                     resolvedScheduled.take(6).forEach { sched ->
                                         val done = sched.status.equals("completed", ignoreCase = true)
                                         Text(
-                                            text = "${if (done) "✓" else "•"} [${sched.scheduledTimeLabel}] ${sched.taskTitle}",
+                                            text = "${if (done) "[X]" else "[ ]"} [${sched.scheduledTimeLabel}] ${sched.taskTitle}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = if (done) ComplianceEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.padding(vertical = 2.dp)

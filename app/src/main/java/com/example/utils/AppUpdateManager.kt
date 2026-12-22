@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -158,7 +160,8 @@ object AppUpdateManager {
     private const val MANIFEST_READ_TIMEOUT_MS = 8_000
     private const val DOWNLOAD_CONNECT_TIMEOUT_MS = 10_000
     private const val DOWNLOAD_READ_TIMEOUT_MS = 20_000
-    private const val DOWNLOAD_BUFFER_SIZE = 64 * 1024
+    private const val DOWNLOAD_BUFFER_SIZE = 128 * 1024
+    private const val OUTPUT_BUFFER_SIZE = 64 * 1024
     private const val PROGRESS_EMIT_BYTES = 128 * 1024L
     private const val PROGRESS_EMIT_INTERVAL_MS = 120L
     private val RETRY_BACKOFFS_MS = longArrayOf(1_200L, 2_500L, 4_500L, 7_000L)
@@ -856,47 +859,58 @@ object AppUpdateManager {
         )
     }
 
-    private suspend fun fetchGitHubUpdate(repo: String): AppUpdateInfo? = coroutineScope {
+    private suspend fun fetchFirstValidUpdate(
+        urls: List<String>,
+        acceptJson: Boolean,
+        parser: (String) -> AppUpdateInfo?
+    ): AppUpdateInfo? = coroutineScope {
+        val channel = Channel<AppUpdateInfo?>(capacity = urls.size)
+        val jobs = urls.map { url ->
+            async(Dispatchers.IO) {
+                val parsed = runCatching {
+                    fetchTextWithRedirects(
+                        urlString = url,
+                        acceptJson = acceptJson,
+                        connectTimeoutMs = MANIFEST_CONNECT_TIMEOUT_MS,
+                        readTimeoutMs = MANIFEST_READ_TIMEOUT_MS
+                    )
+                }.getOrNull()?.let(parser)
+                channel.trySend(parsed)
+            }
+        }
+        var winner: AppUpdateInfo? = null
+        repeat(urls.size) {
+            val result = channel.receive()
+            if (result != null) {
+                winner = result
+                jobs.forEach { it.cancel() }
+                channel.close()
+                return@coroutineScope winner
+            }
+        }
+        channel.close()
+        null
+    }
+
+    private suspend fun fetchGitHubUpdate(repo: String): AppUpdateInfo? {
         val cacheBuster = System.currentTimeMillis()
-        // 1. Check both direct zero-rate-limit manifests in parallel for fast detection
+        // 1. Race direct zero-rate-limit manifests; return the first valid response immediately
         val manifestUrls = listOf(
             "https://github.com/$repo/releases/latest/download/version.json?t=$cacheBuster",
             "https://github.com/$repo/releases/download/latest-apk/version.json?t=$cacheBuster"
         )
-        val manifestResults = manifestUrls.map { url ->
-            async(Dispatchers.IO) {
-                runCatching {
-                    fetchTextWithRedirects(
-                        urlString = url,
-                        acceptJson = false,
-                        connectTimeoutMs = MANIFEST_CONNECT_TIMEOUT_MS,
-                        readTimeoutMs = MANIFEST_READ_TIMEOUT_MS
-                    )
-                }.getOrNull()?.let { parseVersionManifestJson(it, repo) }
-            }
-        }.mapNotNull { it.await() }
+        fetchFirstValidUpdate(manifestUrls, acceptJson = false) {
+            parseVersionManifestJson(it, repo)
+        }?.let { return it }
 
-        manifestResults.maxByOrNull { it.versionCode }?.let { return@coroutineScope it }
-
-        // 2. Fallback to GitHub Releases API in parallel
+        // 2. Race GitHub Releases API mirrors as fallback
         val apiUrls = listOf(
             "https://api.github.com/repos/$repo/releases/latest",
             "https://api.github.com/repos/$repo/releases/tags/latest-apk"
         )
-        val apiResults = apiUrls.map { url ->
-            async(Dispatchers.IO) {
-                runCatching {
-                    fetchTextWithRedirects(
-                        urlString = url,
-                        acceptJson = true,
-                        connectTimeoutMs = MANIFEST_CONNECT_TIMEOUT_MS,
-                        readTimeoutMs = MANIFEST_READ_TIMEOUT_MS
-                    )
-                }.getOrNull()?.let { parseGitHubReleaseJson(it, repo) }
-            }
-        }.mapNotNull { it.await() }
-
-        apiResults.maxByOrNull { it.versionCode }
+        return fetchFirstValidUpdate(apiUrls, acceptJson = true) {
+            parseGitHubReleaseJson(it, repo)
+        }
     }
 
     private fun parseIsoTimestampToVersionCode(iso: String): Int {
@@ -1015,7 +1029,7 @@ object AppUpdateManager {
 
             val buf = ByteArray(DOWNLOAD_BUFFER_SIZE)
             BufferedInputStream(conn.inputStream, DOWNLOAD_BUFFER_SIZE).use { input ->
-                FileOutputStream(target, /* append = */ isPartial).use { output ->
+                BufferedOutputStream(FileOutputStream(target, /* append = */ isPartial), OUTPUT_BUFFER_SIZE).use { output ->
                     while (true) {
                         val read = input.read(buf)
                         if (read == -1) break
@@ -1065,6 +1079,7 @@ object AppUpdateManager {
                 setRequestProperty("Cache-Control", "no-cache, no-store, max-age=0")
                 setRequestProperty("Pragma", "no-cache")
                 setRequestProperty("Accept-Encoding", "identity")
+                setRequestProperty("Connection", "keep-alive")
                 if (rangeStartBytes > 0L) {
                     setRequestProperty("Range", "bytes=$rangeStartBytes-")
                     if (ifRangeEtag.isNotBlank()) {

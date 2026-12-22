@@ -87,7 +87,7 @@ object PortalNotificationEngine {
         val prefs = NotificationPreferencesStore.effectiveForRole(NotificationPreferencesStore.load(context), role)
         val soundUri = resolveSoundUri(prefs.customSoundUri)
         val audioAttrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT)
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
 

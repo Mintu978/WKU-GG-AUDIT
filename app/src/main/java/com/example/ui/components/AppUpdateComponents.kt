@@ -32,6 +32,7 @@ import com.example.utils.AppUpdateManager
 import com.example.utils.AppUpdateUiState
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 /**
  * Mandatory post-startup & foreground update gate:
@@ -45,13 +46,24 @@ fun AutoAppUpdatePromptHost(settings: SystemSettings = SystemSettings()) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by AppUpdateManager.uiState.collectAsStateWithLifecycle()
+    val coroutineScope = rememberCoroutineScope()
+    var windowSettled by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        // Ensure MainActivity finishes its initial SurfaceSyncGroup before any Dialog window attaches.
+        withFrameNanos { }
+        withFrameNanos { }
+        kotlinx.coroutines.delay(1_500L)
+        windowSettled = true
+    }
 
     LaunchedEffect(
         settings.githubUpdateRepo,
         settings.latestApkDownloadUrl,
         settings.latestAppVersionCode
     ) {
-        kotlinx.coroutines.delay(900L)
+        withFrameNanos { }
+        kotlinx.coroutines.delay(1_800L)
         AppUpdateManager.checkForUpdatesIfDue(context, settings)
     }
 
@@ -69,15 +81,18 @@ fun AutoAppUpdatePromptHost(settings: SystemSettings = SystemSettings()) {
                     skippedInitialAttach = true
                     return@LifecycleEventObserver
                 }
-                AppUpdateManager.resumeIfPermissionGranted(context)
-                AppUpdateManager.checkForUpdatesIfDue(context, settings)
+                coroutineScope.launch {
+                    kotlinx.coroutines.delay(350L)
+                    AppUpdateManager.resumeIfPermissionGranted(context)
+                    AppUpdateManager.checkForUpdatesIfDue(context, settings)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    if (AppUpdateManager.isMandatoryState(uiState)) {
+    if (windowSettled && AppUpdateManager.isMandatoryState(uiState)) {
         MandatoryUpdateGate(
             state = uiState,
             onStartOrResume = { info -> AppUpdateManager.startDownloadAndInstall(context, info) },

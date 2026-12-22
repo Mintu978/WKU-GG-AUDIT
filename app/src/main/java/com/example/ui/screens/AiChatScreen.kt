@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -30,12 +33,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -45,8 +46,11 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
-import com.example.data.model.UserRoles
+import com.example.data.ai.AiConversationSummary
+import com.example.ui.components.AiFormattedMessage
 import com.example.ui.theme.AiComposerSendBlue
+import com.example.ui.theme.AuditSapphire
+import com.example.ui.theme.ComplianceEmerald
 import com.example.ui.viewmodel.AiAssistantRole
 import com.example.ui.viewmodel.AiAttachment
 import com.example.ui.viewmodel.AiChatViewModel
@@ -58,38 +62,56 @@ import com.example.utils.MediaAndExportUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiChatScreen(
-    userRole: String,
+    @Suppress("UNUSED_PARAMETER") userRole: String,
     portalContextSummary: String,
     onShowSnackbar: (String) -> Unit,
+    userId: String = "default",
     chatViewModel: AiChatViewModel = viewModel()
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val uiState by chatViewModel.uiState.collectAsStateWithLifecycle()
-    val hasFullAiAccess = remember(userRole) {
-        userRole == UserRoles.OWNER || userRole == UserRoles.ADMIN
-    }
-    val isRestrictedChurchWebSearchOnly = !hasFullAiAccess
-    val availableRoles = remember(hasFullAiAccess) {
-        if (hasFullAiAccess) AiAssistantRole.entries else listOf(AiAssistantRole.EOTC_THEOLOGY)
-    }
-    val effectivePortalContext = if (hasFullAiAccess) portalContextSummary else ""
-    LaunchedEffect(hasFullAiAccess) {
-        chatViewModel.configureAccessMode(hasFullAiAccess)
+
+    LaunchedEffect(context, userId) {
+        chatViewModel.attachHistoryStore(context, userId)
     }
 
     var inputText by remember { mutableStateOf("") }
     var isReadingAttachment by remember { mutableStateOf(false) }
+    var showHistorySheet by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    val clipboardManager = LocalClipboardManager.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     val isGenerating = uiState.streamState is ChatStreamState.Loading ||
         uiState.streamState is ChatStreamState.Streaming
     val streamingText = (uiState.streamState as? ChatStreamState.Streaming)?.partialText
     val isEmptyConversation = uiState.messages.isEmpty() && !isGenerating && uiState.streamState !is ChatStreamState.Error
+
+    val copyToClipboard: (String) -> Unit = { raw ->
+        val plain = raw.replace(Regex("^>>.*$", RegexOption.MULTILINE), "").trim()
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("WKU AI Response", plain))
+        onShowSnackbar("ምላሹ ተቀድቷል።")
+    }
+
+    val shareText: (String) -> Unit = { raw ->
+        val plain = raw.replace(Regex("^>>.*$", RegexOption.MULTILINE), "").trim()
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, plain)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(sendIntent, "ምላሹን አጋራ"))
+        }.onFailure {
+            onShowSnackbar("ማጋራት አልተቻለም።")
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -203,13 +225,7 @@ fun AiChatScreen(
 
     val launchFilePicker: () -> Unit = {
         filePickerLauncher.launch(
-            arrayOf(
-                "application/pdf",
-                "text/*",
-                "image/*",
-                "application/json",
-                "application/csv"
-            )
+            arrayOf("application/pdf", "text/*", "image/*", "application/json", "application/csv")
         )
     }
 
@@ -227,7 +243,7 @@ fun AiChatScreen(
         if (canSend) {
             val toSend = inputText.trim()
             inputText = ""
-            chatViewModel.sendMessage(toSend, effectivePortalContext)
+            chatViewModel.sendMessage(toSend, portalContextSummary)
         }
     }
 
@@ -235,16 +251,65 @@ fun AiChatScreen(
         contentAlignment = Alignment.TopCenter,
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 780.dp)
+                .widthIn(max = 800.dp)
                 .imePadding()
         ) {
+            // Top bar: Mode selector + History + New Chat
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
+            ) {
+                CompactRoleBadge(
+                    selectedRole = uiState.selectedRole,
+                    onSelectRole = { chatViewModel.selectRole(it) }
+                )
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { showHistorySheet = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("ai_history_button")
+                    ) {
+                        BadgedBox(
+                            badge = {
+                                if (uiState.conversations.isNotEmpty()) {
+                                    Badge { Text("${uiState.conversations.size}") }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DateRange,
+                                contentDescription = "የውይይት ታሪክ",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = { chatViewModel.startNewConversation() },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("ai_new_chat_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = "አዲስ ውይይት",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
             if (isEmptyConversation) {
-                // Centered greeting & starter prompts in upper space, while composer bar stays anchored to bottom
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
@@ -252,16 +317,21 @@ fun AiChatScreen(
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
-                    CompactRoleBadge(
-                        selectedRole = uiState.selectedRole,
-                        availableRoles = availableRoles,
-                        useWebSearch = uiState.useWebSearch || isRestrictedChurchWebSearchOnly,
-                        isRestrictedChurchWebSearchOnly = isRestrictedChurchWebSearchOnly,
-                        onSelectRole = { chatViewModel.selectRole(it) }
-                    )
-
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.size(60.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(14.dp))
-
                     Text(
                         text = "ዛሬ ምን ልርዳዎት?",
                         style = MaterialTheme.typography.headlineSmall,
@@ -270,21 +340,16 @@ fun AiChatScreen(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.testTag("ai_empty_headline")
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "ለወልቂጤ ዩ. ግቢ ጉባኤ መረጃዎች ከመተግበሪያው ዳታቤዝ • ለመንፈሳዊ ትምህርት ብቻ ከኢንተርኔት ምንጭ",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                    Spacer(modifier = Modifier.height(20.dp))
 
-                    if (isRestrictedChurchWebSearchOnly) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "የኢትዮጵያ ኦርቶዶክስ ተዋሕዶ ቤተ ክርስቲያን ትምህርቶችን በኢንተርኔት ፍለጋ ይጠይቁ",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(22.dp))
-
-                    // Quiet single-row starter suggestions
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(horizontal = 4.dp),
@@ -293,62 +358,35 @@ fun AiChatScreen(
                         items(uiState.selectedRole.starterPrompts.size) { index ->
                             val prompt = uiState.selectedRole.starterPrompts[index]
                             Surface(
-                                onClick = { chatViewModel.sendMessage(prompt, effectivePortalContext) },
-                                shape = RoundedCornerShape(20.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                onClick = { chatViewModel.sendMessage(prompt, portalContextSummary) },
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                                 border = BorderStroke(
-                                    width = 0.8.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                    width = 0.9.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
                                 ),
                                 modifier = Modifier
-                                    .widthIn(max = 260.dp)
+                                    .widthIn(min = 180.dp, max = 250.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("ai_starter_prompt_$index")
                             ) {
-                                Text(
-                                    text = prompt,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                Box(
+                                    contentAlignment = Alignment.CenterStart,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                                )
+                                ) {
+                                    Text(
+                                        text = prompt,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
                 }
             } else {
-                // Minimal slim active conversation header
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp)
-                ) {
-                    CompactRoleBadge(
-                        selectedRole = uiState.selectedRole,
-                        availableRoles = availableRoles,
-                        useWebSearch = uiState.useWebSearch || isRestrictedChurchWebSearchOnly,
-                        isRestrictedChurchWebSearchOnly = isRestrictedChurchWebSearchOnly,
-                        onSelectRole = { chatViewModel.selectRole(it) }
-                    )
-
-                    if (uiState.messages.isNotEmpty()) {
-                        IconButton(
-                            onClick = { chatViewModel.clearConversation() },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("ai_clear_chat_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.DeleteSweep,
-                                contentDescription = stringResource(R.string.cd_ai_clear),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
                 LazyColumn(
                     state = listState,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -361,9 +399,10 @@ fun AiChatScreen(
                     items(uiState.messages, key = { it.id }) { msg ->
                         ChatBubble(
                             message = msg,
-                            onCopy = {
-                                clipboardManager.setText(AnnotatedString(msg.text))
-                                onShowSnackbar("ምላሹ ተቀድቷል።")
+                            onCopy = { copyToClipboard(msg.text) },
+                            onShare = { shareText(msg.text) },
+                            onFollowUpClick = { followUp ->
+                                chatViewModel.sendMessage(followUp, portalContextSummary)
                             },
                             onOpenSource = { source ->
                                 runCatching {
@@ -379,7 +418,7 @@ fun AiChatScreen(
                     when (val state = uiState.streamState) {
                         ChatStreamState.Loading -> {
                             item(key = "streaming_loading") {
-                                AssistantLoadingBubble(useWebSearch = uiState.useWebSearch)
+                                AssistantLoadingBubble()
                             }
                         }
                         is ChatStreamState.Streaming -> {
@@ -392,6 +431,8 @@ fun AiChatScreen(
                                     ),
                                     isStreaming = true,
                                     onCopy = {},
+                                    onShare = {},
+                                    onFollowUpClick = {},
                                     onOpenSource = {}
                                 )
                             }
@@ -400,7 +441,7 @@ fun AiChatScreen(
                             item(key = "stream_error") {
                                 AiErrorBanner(
                                     message = state.message,
-                                    onRetry = { chatViewModel.retryLastFailed(effectivePortalContext) },
+                                    onRetry = { chatViewModel.retryLastFailed(portalContextSummary) },
                                     onDismiss = { chatViewModel.dismissError() }
                                 )
                             }
@@ -410,7 +451,6 @@ fun AiChatScreen(
                 }
             }
 
-            // Always pinned cleanly to the bottom of the screen
             if (uiState.pendingAttachments.isNotEmpty() || isReadingAttachment) {
                 PendingAttachmentsStrip(
                     attachments = uiState.pendingAttachments,
@@ -424,16 +464,12 @@ fun AiChatScreen(
                 inputText = inputText,
                 onInputChange = { inputText = it },
                 selectedModel = uiState.selectedModel,
-                useWebSearch = uiState.useWebSearch || isRestrictedChurchWebSearchOnly,
-                isWebSearchLocked = isRestrictedChurchWebSearchOnly,
                 selectedRole = uiState.selectedRole,
-                availableRoles = availableRoles,
                 isGenerating = isGenerating,
                 isReadingAttachment = isReadingAttachment,
                 canSend = canSend,
                 onPickPhoto = launchPhotoPicker,
                 onPickFile = launchFilePicker,
-                onToggleWebSearch = { chatViewModel.toggleWebSearch() },
                 onSelectModel = { chatViewModel.selectModel(it) },
                 onSelectRole = { chatViewModel.selectRole(it) },
                 onVoiceClick = launchVoiceDictation,
@@ -441,104 +477,242 @@ fun AiChatScreen(
             )
         }
     }
+
+    if (showHistorySheet) {
+        AiChatHistorySheet(
+            conversations = uiState.conversations,
+            activeConversationId = uiState.activeConversationId,
+            onDismiss = { showHistorySheet = false },
+            onNewChat = {
+                chatViewModel.startNewConversation()
+                showHistorySheet = false
+            },
+            onSelectConversation = { id ->
+                chatViewModel.loadConversation(id)
+                showHistorySheet = false
+            },
+            onDeleteConversation = { id ->
+                chatViewModel.deleteConversation(id)
+            },
+            onClearAll = {
+                chatViewModel.clearAllHistory()
+                showHistorySheet = false
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AiChatHistorySheet(
+    conversations: List<AiConversationSummary>,
+    activeConversationId: String?,
+    onDismiss: () -> Unit,
+    onNewChat: () -> Unit,
+    onSelectConversation: (String) -> Unit,
+    onDeleteConversation: (String) -> Unit,
+    onClearAll: () -> Unit
+) {
+    val dateFmt = remember { SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault()) }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "የውይይት ታሪክ (${conversations.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (conversations.isNotEmpty()) {
+                        TextButton(onClick = onClearAll) {
+                            Text("ሁሉንም አጥፋ", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    FilledTonalButton(onClick = onNewChat) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("አዲስ")
+                    }
+                }
+            }
+
+            if (conversations.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "እስካሁን የተቀመጠ የውይይት ታሪክ የለም። አዲስ ጥያቄ ሲጠይቁ በራስ-ሰር እዚህ ይቀመጣል።",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                ) {
+                    items(conversations, key = { it.id }) { item ->
+                        val isActive = item.id == activeConversationId
+                        Surface(
+                            onClick = { onSelectConversation(item.id) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isActive) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ai_history_item_${item.id}")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (item.usedWebSearch) Icons.Filled.Search else Icons.Filled.Storage,
+                                    contentDescription = null,
+                                    tint = if (item.usedWebSearch) AuditSapphire else ComplianceEmerald,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (item.lastPreview.isNotBlank()) {
+                                        Text(
+                                            text = item.lastPreview,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = "${item.messageCount} መልዕክቶች • ${dateFmt.format(Date(item.updatedAtMs))}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDeleteConversation(item.id) },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = "ታሪክ ሰርዝ",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
 private fun CompactRoleBadge(
     selectedRole: AiAssistantRole,
-    availableRoles: List<AiAssistantRole>,
-    useWebSearch: Boolean,
-    isRestrictedChurchWebSearchOnly: Boolean,
     onSelectRole: (AiAssistantRole) -> Unit
 ) {
     var roleMenuExpanded by remember { mutableStateOf(false) }
-    val canSwitchRole = availableRoles.size > 1 && !isRestrictedChurchWebSearchOnly
 
     Box {
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
             border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-            modifier = if (canSwitchRole) {
-                Modifier
-                    .clip(RoundedCornerShape(20.dp))
-                    .clickable { roleMenuExpanded = true }
-                    .testTag("ai_role_switcher_pill")
-            } else {
-                Modifier.testTag("ai_role_switcher_pill")
-            }
+            modifier = Modifier
+                .clip(RoundedCornerShape(20.dp))
+                .heightIn(min = 40.dp)
+                .clickable { roleMenuExpanded = true }
+                .testTag("ai_role_switcher_pill")
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Icon(
                     imageVector = Icons.Filled.AutoAwesome,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(15.dp)
                 )
                 Text(
-                    text = if (isRestrictedChurchWebSearchOnly) {
-                        "የቤተ ክርስቲያን ትምህርት • የኢንተርኔት ፍለጋ"
-                    } else {
-                        selectedRole.amharicLabel
-                    },
+                    text = selectedRole.amharicLabel,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 200.dp)
                 )
-                if (useWebSearch) {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = "የኢንተርኔት ፍለጋ በርቷል",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(13.dp)
-                    )
-                }
-                if (canSwitchRole) {
-                    Icon(
-                        imageVector = Icons.Filled.KeyboardArrowDown,
-                        contentDescription = "የረዳት ዘርፍ ቀይር",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Filled.KeyboardArrowDown,
+                    contentDescription = "የረዳት ዘርፍ ቀይር",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
             }
         }
 
-        if (canSwitchRole) {
-            DropdownMenu(
-                expanded = roleMenuExpanded,
-                onDismissRequest = { roleMenuExpanded = false }
-            ) {
-                availableRoles.forEach { role ->
-                    val isSelected = role == selectedRole
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = role.amharicLabel,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+        DropdownMenu(
+            expanded = roleMenuExpanded,
+            onDismissRequest = { roleMenuExpanded = false }
+        ) {
+            AiAssistantRole.entries.forEach { role ->
+                val isSelected = role == selectedRole
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = role.amharicLabel,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                        )
+                    },
+                    trailingIcon = if (isSelected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
                             )
-                        },
-                        trailingIcon = if (isSelected) {
-                            {
-                                Icon(
-                                    imageVector = Icons.Filled.Check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        } else null,
-                        onClick = {
-                            onSelectRole(role)
-                            roleMenuExpanded = false
-                        },
-                        modifier = Modifier.testTag("ai_role_${role.name.lowercase()}")
-                    )
-                }
+                        }
+                    } else null,
+                    onClick = {
+                        onSelectRole(role)
+                        roleMenuExpanded = false
+                    },
+                    modifier = Modifier.testTag("ai_role_${role.name.lowercase()}")
+                )
             }
         }
     }
@@ -549,16 +723,12 @@ private fun MinimalAiComposerBar(
     inputText: String,
     onInputChange: (String) -> Unit,
     selectedModel: AiModelOption,
-    useWebSearch: Boolean,
-    isWebSearchLocked: Boolean,
     selectedRole: AiAssistantRole,
-    availableRoles: List<AiAssistantRole>,
     isGenerating: Boolean,
     isReadingAttachment: Boolean,
     canSend: Boolean,
     onPickPhoto: () -> Unit,
     onPickFile: () -> Unit,
-    onToggleWebSearch: () -> Unit,
     onSelectModel: (AiModelOption) -> Unit,
     onSelectRole: (AiAssistantRole) -> Unit,
     onVoiceClick: () -> Unit,
@@ -583,7 +753,6 @@ private fun MinimalAiComposerBar(
                 .fillMaxWidth()
                 .padding(horizontal = 6.dp, vertical = 4.dp)
         ) {
-            // Left circular "+" button for Photo, File, Web Search & Role switching
             Box {
                 IconButton(
                     onClick = { plusMenuExpanded = true },
@@ -616,11 +785,7 @@ private fun MinimalAiComposerBar(
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.cd_ai_attach_photo)) },
                         leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.AddAPhoto,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
+                            Icon(Icons.Filled.AddAPhoto, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         },
                         onClick = {
                             plusMenuExpanded = false
@@ -631,11 +796,7 @@ private fun MinimalAiComposerBar(
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.cd_ai_attach_file)) },
                         leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.UploadFile,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
+                            Icon(Icons.Filled.UploadFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         },
                         onClick = {
                             plusMenuExpanded = false
@@ -643,80 +804,43 @@ private fun MinimalAiComposerBar(
                         },
                         modifier = Modifier.testTag("ai_attach_file_button")
                     )
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                when {
-                                    isWebSearchLocked -> "የኢንተርኔት ፍለጋ፡ በርቷል (የቤተ ክርስቲያን ትምህርት)"
-                                    useWebSearch -> "የኢንተርኔት ፍለጋ፡ በርቷል"
-                                    else -> "የኢንተርኔት ፍለጋ፡ ጠፍቷል"
-                                }
-                            )
-                        },
-                        enabled = !isWebSearchLocked,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.Search,
-                                contentDescription = null,
-                                tint = if (useWebSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        trailingIcon = if (useWebSearch) {
-                            {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    AiAssistantRole.entries.forEach { role ->
+                        val isSelected = role == selectedRole
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = role.amharicLabel,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Filled.Check,
+                                    imageVector = Icons.Filled.AutoAwesome,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp)
                                 )
-                            }
-                        } else null,
-                        onClick = {
-                            plusMenuExpanded = false
-                            if (!isWebSearchLocked) onToggleWebSearch()
-                        },
-                        modifier = Modifier.testTag("ai_web_search_toggle")
-                    )
-                    if (availableRoles.size > 1) {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        availableRoles.forEach { role ->
-                            val isSelected = role == selectedRole
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = role.amharicLabel,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                },
-                                leadingIcon = {
+                            },
+                            trailingIcon = if (isSelected) {
+                                {
                                     Icon(
-                                        imageVector = Icons.Filled.AutoAwesome,
+                                        imageVector = Icons.Filled.Check,
                                         contentDescription = null,
-                                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(18.dp)
                                     )
-                                },
-                                trailingIcon = if (isSelected) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Filled.Check,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                } else null,
-                                onClick = {
-                                    plusMenuExpanded = false
-                                    onSelectRole(role)
                                 }
-                            )
-                        }
+                            } else null,
+                            onClick = {
+                                plusMenuExpanded = false
+                                onSelectRole(role)
+                            }
+                        )
                     }
                 }
             }
 
-            // Center clean borderless input
             Box(
                 contentAlignment = Alignment.CenterStart,
                 modifier = Modifier
@@ -736,9 +860,7 @@ private fun MinimalAiComposerBar(
                     value = inputText,
                     onValueChange = onInputChange,
                     enabled = !isGenerating,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        color = MaterialTheme.colorScheme.onSurface
-                    ),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     maxLines = 4,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -749,7 +871,6 @@ private fun MinimalAiComposerBar(
                 )
             }
 
-            // Inline compact speed/model selector ("ፈጣን ⌄" / "ብልህ ⌄")
             Box {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -789,11 +910,7 @@ private fun MinimalAiComposerBar(
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                     )
                                     Text(
-                                        text = if (option == AiModelOption.FAST) {
-                                            "ለፈጣንና አጭር ምላሾች"
-                                        } else {
-                                            "ለጥልቅ ትንተና እና ዝርዝር መልስ"
-                                        },
+                                        text = if (option == AiModelOption.FAST) "ለፈጣንና አጭር ምላሾች" else "ለጥልቅ ትንተና እና ዝርዝር መልስ",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -826,7 +943,6 @@ private fun MinimalAiComposerBar(
                 }
             }
 
-            // Voice dictation microphone button
             IconButton(
                 onClick = onVoiceClick,
                 enabled = !isGenerating,
@@ -842,7 +958,6 @@ private fun MinimalAiComposerBar(
                 )
             }
 
-            // Circular bright blue upward-arrow send button
             IconButton(
                 onClick = onSend,
                 enabled = canSend,
@@ -932,8 +1047,8 @@ private fun PendingAttachmentChip(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(start = 6.dp, end = 2.dp, top = 2.dp, bottom = 2.dp)
         ) {
             val bmp = attachment.bitmap
             if (attachment.isImage && bmp != null) {
@@ -947,17 +1062,13 @@ private fun PendingAttachmentChip(
                 )
             } else {
                 Icon(
-                    imageVector = if (attachment.mimeType == "application/pdf") {
-                        Icons.Filled.PictureAsPdf
-                    } else {
-                        Icons.Filled.Description
-                    },
+                    imageVector = if (attachment.mimeType == "application/pdf") Icons.Filled.PictureAsPdf else Icons.Filled.Description,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(22.dp)
                 )
             }
-            Column(modifier = Modifier.widthIn(max = 140.dp)) {
+            Column(modifier = Modifier.widthIn(max = 132.dp)) {
                 Text(
                     text = attachment.displayName,
                     style = MaterialTheme.typography.labelSmall,
@@ -973,7 +1084,7 @@ private fun PendingAttachmentChip(
             }
             IconButton(
                 onClick = onRemove,
-                modifier = Modifier.size(32.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     imageVector = Icons.Filled.Close,
@@ -990,6 +1101,8 @@ private fun ChatBubble(
     message: ChatMessage,
     isStreaming: Boolean = false,
     onCopy: () -> Unit,
+    onShare: () -> Unit,
+    onFollowUpClick: (String) -> Unit,
     onOpenSource: (GroundedSource) -> Unit
 ) {
     val isUser = message.isUser
@@ -1003,6 +1116,7 @@ private fun ChatBubble(
     } else {
         MaterialTheme.colorScheme.onSurface
     }
+    val accentColor = if (message.usedWebSearch) AuditSapphire else ComplianceEmerald
     val bubbleShape = if (isUser) {
         RoundedCornerShape(topStart = 20.dp, topEnd = 6.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
     } else {
@@ -1017,7 +1131,7 @@ private fun ChatBubble(
             color = containerColor,
             contentColor = contentColor,
             shape = bubbleShape,
-            modifier = Modifier.widthIn(max = 580.dp)
+            modifier = Modifier.widthIn(max = 600.dp)
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1030,34 +1144,53 @@ private fun ChatBubble(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
                         Icon(
-                            imageVector = if (isUser) Icons.Filled.Person else Icons.Filled.AutoAwesome,
+                            imageVector = when {
+                                isUser -> Icons.Filled.Person
+                                message.usedWebSearch -> Icons.Filled.Search
+                                else -> Icons.Filled.Storage
+                            },
                             contentDescription = null,
+                            tint = if (isUser) contentColor else accentColor,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = when {
                                 isUser -> "እርስዎ"
                                 isStreaming -> "በመጻፍ ላይ…"
-                                message.usedWebSearch -> "ረዳት • ከኢንተርኔት ምንጭ"
-                                else -> "ረዳት"
+                                message.usedWebSearch -> "መንፈሳዊ ትምህርት • የኢንተርኔት ምንጭ"
+                                else -> "የወልቂጤ ዩ. ግቢ ጉባኤ ዳታቤዝ"
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isUser) contentColor else accentColor
                         )
                     }
                     if (!isUser && !isStreaming) {
-                        IconButton(
-                            onClick = onCopy,
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.ContentCopy,
-                                contentDescription = stringResource(R.string.cd_ai_copy),
-                                modifier = Modifier.size(16.dp)
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onCopy,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.ContentCopy,
+                                    contentDescription = stringResource(R.string.cd_ai_copy),
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onShare,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Share,
+                                    contentDescription = "ምላሹን አጋራ",
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1074,11 +1207,7 @@ private fun ChatBubble(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Description,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(13.dp)
-                                    )
+                                    Icon(Icons.Filled.Description, contentDescription = null, modifier = Modifier.size(13.dp))
                                     Text(
                                         text = label,
                                         style = MaterialTheme.typography.labelSmall,
@@ -1091,10 +1220,20 @@ private fun ChatBubble(
                     }
                 }
 
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyMedium
-                )
+                if (isUser) {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                } else {
+                    AiFormattedMessage(
+                        rawText = message.text,
+                        textColor = contentColor,
+                        accentColor = accentColor,
+                        showFollowUps = !isStreaming,
+                        onFollowUpClick = onFollowUpClick
+                    )
+                }
 
                 if (!isUser && message.sources.isNotEmpty()) {
                     HorizontalDivider(
@@ -1136,7 +1275,7 @@ private fun ChatBubble(
 }
 
 @Composable
-private fun AssistantLoadingBubble(useWebSearch: Boolean) {
+private fun AssistantLoadingBubble() {
     Row(
         horizontalArrangement = Arrangement.Start,
         modifier = Modifier.fillMaxWidth()
@@ -1150,12 +1289,9 @@ private fun AssistantLoadingBubble(useWebSearch: Boolean) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp
-                )
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                 Text(
-                    text = if (useWebSearch) "ምንጮችን እየፈለገና እያሰበ ነው…" else "ምላሽ በማዘጋጀት ላይ…",
+                    text = "መረጃ እየፈለገና ምላሽ እያዘጋጀ ነው…",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1171,9 +1307,7 @@ private fun AiErrorBanner(
     onDismiss: () -> Unit
 ) {
     Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer
-        ),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -1187,11 +1321,7 @@ private fun AiErrorBanner(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Filled.ErrorOutline,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onErrorContainer
-                )
+                Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
                 Text(
                     text = "የረዳት ስህተት",
                     style = MaterialTheme.typography.titleSmall,
@@ -1220,11 +1350,7 @@ private fun AiErrorBanner(
                     ),
                     modifier = Modifier.testTag("ai_retry_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Refresh,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("እንደገና ሞክር")
                 }

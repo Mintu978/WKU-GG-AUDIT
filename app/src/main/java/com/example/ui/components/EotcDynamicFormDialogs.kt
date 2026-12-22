@@ -652,7 +652,7 @@ fun EotcFillDynamicFormDialog(
                                         base64Image = photos[label].orEmpty(),
                                         onImagePicked = { b64 ->
                                             photos[label] = b64
-                                            values[label] = if (b64.isNotBlank()) "ፎቶ ማስረጃ ተያይዟል ✓" else ""
+                                            values[label] = if (b64.isNotBlank()) "ፎቶ ማስረጃ ተያይዟል" else ""
                                         }
                                     )
                                 }

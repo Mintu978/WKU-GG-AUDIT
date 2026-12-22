@@ -104,11 +104,11 @@ object MediaAndExportUtils {
 
     fun trimMemoryCache(level: Int) {
         when {
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
                 decodedImageCache.evictAll()
                 splitImagesCache.evictAll()
             }
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
                 decodedImageCache.trimToSize(imageCacheMaxKb / 2)
             }
         }

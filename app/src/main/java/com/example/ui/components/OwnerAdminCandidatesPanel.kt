@@ -309,7 +309,7 @@ private fun AdminCandidateCard(
             Spacer(modifier = Modifier.height(8.dp))
             if (alreadyGranted) {
                 Text(
-                    text = "✓ በፖርታሉ የአስተዳዳሪ ሚና አግኝቷል (${matchedUser.email})",
+                    text = "በፖርታሉ የአስተዳዳሪ ሚና አግኝቷል (${matchedUser.email})",
                     style = MaterialTheme.typography.labelSmall,
                     color = ComplianceEmerald
                 )

@@ -232,7 +232,8 @@ fun TeamBroadcastScreen(
                 AiChatScreen(
                     userRole = profile.role,
                     portalContextSummary = portalContextSummary,
-                    onShowSnackbar = onShowSnackbar
+                    onShowSnackbar = onShowSnackbar,
+                    userId = profile.uid
                 )
             }
         }

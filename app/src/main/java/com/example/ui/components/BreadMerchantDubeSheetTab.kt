@@ -350,7 +350,7 @@ fun LazyListScope.breadMerchantDubeItems(
                     modifier = Modifier.weight(1f)
                 )
                 StatusPill(
-                    text = if (activeCloudSheet != null && !hasUnsavedSheetChanges) "ተቀምጧል ✓" else "ለውጥ አስቀምጥ",
+                    text = if (activeCloudSheet != null && !hasUnsavedSheetChanges) "ተቀምጧል" else "ለውጥ አስቀምጥ",
                     containerColor = if (activeCloudSheet != null && !hasUnsavedSheetChanges) {
                         ComplianceEmerald.copy(alpha = 0.2f)
                     } else {
@@ -541,7 +541,7 @@ fun LazyListScope.breadMerchantDubeItems(
                 FilterChip(
                     selected = state.showAll36Rows,
                     onClick = { state.showAll36Rows = !state.showAll36Rows },
-                    label = { Text(if (state.showAll36Rows) "36 ረድፎች ✓" else "ሙሉ 36 ረድፍ") },
+                    label = { Text(if (state.showAll36Rows) "36 ረድፎች (ንቁ)" else "ሙሉ 36 ረድፍ") },
                     modifier = Modifier.testTag("form1_toggle_36_rows")
                 )
 
@@ -1051,7 +1051,7 @@ fun LazyListScope.breadMerchantDubeItems(
                                 fontWeight = FontWeight.Bold
                             )
                             if (isLoaded) {
-                                StatusPill("ክፍት ✓", ComplianceEmerald.copy(alpha = 0.2f), ComplianceEmerald)
+                                StatusPill("ክፍት", ComplianceEmerald.copy(alpha = 0.2f), ComplianceEmerald)
                             }
                         }
                         Text(
@@ -1111,7 +1111,7 @@ fun LazyListScope.breadMerchantDubeItems(
                 subtitle = if (unpaidAll.isNotEmpty()) {
                     "ጠቅላላ ያልተከፈለ ዱቤ: ${MediaAndExportUtils.formatBirr(unpaidAll.sumOf { it.unpaidCreditToday })}"
                 } else {
-                    "የዕለቱ ዱቤዎች በሙሉ ተከፍለው ተረጋግጠዋል ✓"
+                    "የዕለቱ ዱቤዎች በሙሉ ተከፍለው ተረጋግጠዋል"
                 }
             )
         }
@@ -1195,7 +1195,7 @@ fun LazyListScope.breadMerchantDubeItems(
                                 modifier = Modifier.weight(1f)
                             )
                             StatusPill(
-                                text = "ተከፍሏል ✓",
+                                text = "ተከፍሏል",
                                 containerColor = ComplianceEmerald.copy(alpha = 0.16f),
                                 contentColor = ComplianceEmerald
                             )
@@ -1255,7 +1255,7 @@ private fun MerchantDubeConfirmCell(
             }
         } else {
             Text(
-                text = "ተከፍሏል ✓",
+                text = "ተከፍሏል",
                 fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = ComplianceEmerald
@@ -1522,7 +1522,7 @@ fun BreadMerchantDubeDialogs(
                         val resolvedDailyReportId = when {
                             matchedDaily != null -> matchedDaily.id
                             explicitWeek != null -> "week_$explicitWeek"
-                            !currentEditing?.dailyReportId.isNullOrBlank() -> currentEditing!!.dailyReportId
+                            !currentEditing?.dailyReportId.isNullOrBlank() -> currentEditing.dailyReportId
                             else -> "standalone"
                         }
                         val payload = BreadMerchantLog(

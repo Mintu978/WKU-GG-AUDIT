@@ -725,7 +725,7 @@ fun NoticesSmsBroadcastTab(
                                 }
                             }
                             if (hasRead) {
-                                StatusPill("ተነቧል ✓", ComplianceEmerald.copy(alpha = 0.2f), ComplianceEmerald)
+                                StatusPill("ተነቧል", ComplianceEmerald.copy(alpha = 0.2f), ComplianceEmerald)
                             } else {
                                 FilledTonalButton(
                                     onClick = { onAcknowledgeBroadcast(notice.id, notice.readByUids) },

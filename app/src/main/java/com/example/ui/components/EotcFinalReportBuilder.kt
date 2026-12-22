@@ -1260,7 +1260,7 @@ fun buildMkEotcFinalPdfSections(
     part1Intro.add("")
     part1Intro.add("1.1 የግቢ ጉባኤው አጠቃላይ የሥራ ግምገማ (${selectedPeriod.amharic} — ምን ተሠራ፣ ምን አልተሠራም፣ ምን መሻሻል አለበት)፡")
     part1Intro.add("   ሀ) በዋናነት የተሠሩ ሥራዎች (ጠንካራ ክንውኖች)፡")
-    execVerdict.doneHighlights.forEach { part1Intro.add("      ✓ $it") }
+    execVerdict.doneHighlights.forEach { part1Intro.add("      • $it") }
     part1Intro.add("   ለ) ያልተሠሩ ሥራዎች እና የታዩ ክፍተቶች፡")
     execVerdict.notDoneGaps.forEach { part1Intro.add("      • $it") }
     part1Intro.add("   ሐ) በቀጣይ መሻሻል ያለባቸው ዋና ጉዳዮች፡")
@@ -1566,7 +1566,7 @@ fun buildMkEotcFinalPdfSections(
         part4Finance.add("4.2.1 የክፍላት የፋይናንስ በጀት ጥያቄዎች ዝርዝር (${budgetRequests.size})፡")
         part4Finance.add("ተ.ቁ | ክፍል | የበጀት ርዕስ | የተጠየቀ ብር | ቃለ ጉባኤ | ሁኔታ | የኦዲት ተገዢነት")
         budgetRequests.forEachIndexed { idx, req ->
-            val compliance = if (req.auditorCompliant) "ተገዢ ✓" else "በክትትል"
+            val compliance = if (req.auditorCompliant) "ተገዢ" else "በክትትል"
             part4Finance.add(
                 "${idx + 1} | ${req.departmentName.ifBlank { "—" }} | ${req.lineItem.ifBlank { req.purpose }} | ${MediaAndExportUtils.formatBirr(req.requestedAmount)} | ${req.minutesRef.ifBlank { "—" }} | ${budgetRequestStatusLabelAmharic(req.status)} | $compliance"
             )

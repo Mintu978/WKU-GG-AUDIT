@@ -71,22 +71,12 @@ fun SpiritualTeachingsTopSection(
     var deletingTeaching by remember { mutableStateOf<SpiritualTeaching?>(null) }
     var showAllTeachings by remember { mutableStateOf(false) }
 
-    // Notification bar is NOT visible to any user and notifications are ON by default.
-    // On Android 13+, silently request runtime notification permission once if not yet granted.
-    val notifPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { _ -> }
-
+    // Notification channel setup off the main thread; runtime permission prompt is handled
+    // once in MainActivity after initial frames settle so it never blocks SurfaceSyncGroup.
     LaunchedEffect(Unit) {
-        SpiritualTeachingNotifier.ensureChannel(context)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !SpiritualTeachingNotifier.hasNotificationPermission(context)
-        ) {
-            val prefs = context.getSharedPreferences("wku_notif_auto_prompt", android.content.Context.MODE_PRIVATE)
-            if (!prefs.getBoolean("prompted_once", false)) {
-                prefs.edit { putBoolean("prompted_once", true) }
-                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
+        val appCtx = context.applicationContext
+        withContext(Dispatchers.IO) {
+            SpiritualTeachingNotifier.ensureChannel(appCtx)
         }
     }
 

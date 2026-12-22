@@ -373,7 +373,7 @@ fun FinanceSubdivisionTab(
                                     }
                                     if (receiptPhotos.isNotEmpty()) {
                                         StatusPill(
-                                            "ደረሰኝ ፎቶ (${receiptPhotos.size}) ✓",
+                                            "ደረሰኝ ፎቶ (${receiptPhotos.size})",
                                             MaterialTheme.colorScheme.secondaryContainer,
                                             MaterialTheme.colorScheme.onSecondaryContainer
                                         )
@@ -383,11 +383,11 @@ fun FinanceSubdivisionTab(
                                             FilterChip(
                                                 selected = entry.settledFlag,
                                                 onClick = { onToggleSettled(entry.id, !entry.settledFlag) },
-                                                label = { Text(if (entry.settledFlag) "ተወራርዷል ✓" else "ወጪ ማወራረጃ") }
+                                                label = { Text(if (entry.settledFlag) "ተወራርዷል" else "ወጪ ማወራረጃ") }
                                             )
                                         } else {
                                             StatusPill(
-                                                text = if (entry.settledFlag) "ተወራርዷል ✓" else "ያልተወራረደ",
+                                                text = if (entry.settledFlag) "ተወራርዷል" else "ያልተወራረደ",
                                                 containerColor = (if (entry.settledFlag) ComplianceEmerald else HeritageGold).copy(alpha = 0.2f),
                                                 contentColor = if (entry.settledFlag) ComplianceEmerald else HeritageGold
                                             )
@@ -740,12 +740,12 @@ fun FinanceSubdivisionTab(
                                         )
                                     } else {
                                         StatusPill(
-                                            text = if (asset.handoverSigned) "ርክክብ ተረጋግጧል ✓" else "ርክክብ ያልተረጋገጠ",
+                                            text = if (asset.handoverSigned) "ርክክብ ተረጋግጧል" else "ርክክብ ያልተረጋገጠ",
                                             containerColor = (if (asset.handoverSigned) ComplianceEmerald else HeritageGold).copy(alpha = 0.2f),
                                             contentColor = if (asset.handoverSigned) ComplianceEmerald else HeritageGold
                                         )
                                         StatusPill(
-                                            text = if (asset.yearEndCenterHandover) "የማዕከል ርክክብ ✓" else "በክፍሉ እጅ",
+                                            text = if (asset.yearEndCenterHandover) "የማዕከል ርክክብ" else "በክፍሉ እጅ",
                                             containerColor = (if (asset.yearEndCenterHandover) ComplianceEmerald else HeritageGold).copy(alpha = 0.2f),
                                             contentColor = if (asset.yearEndCenterHandover) ComplianceEmerald else HeritageGold
                                         )

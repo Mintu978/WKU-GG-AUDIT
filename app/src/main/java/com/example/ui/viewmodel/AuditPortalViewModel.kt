@@ -63,7 +63,8 @@ class AuditPortalViewModel(
     private val currentUserId: String,
     initialCachedProfile: UserProfile? = null,
     private val notificationRepo: NotificationRepository? = null,
-    private val appContext: android.content.Context? = null
+    private val appContext: android.content.Context? = null,
+    initialCachedSettings: SystemSettings? = null
 ) : ViewModel() {
 
     private val _snackbarMessage = MutableSharedFlow<String>(extraBufferCapacity = 10)
@@ -260,8 +261,7 @@ class AuditPortalViewModel(
         .map { session -> session?.takeIf { isStaffRole(it.role) } }
         .distinctUntilChanged()
 
-    private val initialCachedSettings: SystemSettings =
-        appContext?.let { com.example.data.offline.SystemSettingsCache.load(it) } ?: SystemSettings()
+    private val initialSettingsValue: SystemSettings = initialCachedSettings ?: SystemSettings()
 
     val settings: StateFlow<SystemSettings> = auditRepo.observeSystemSettingsWithMeta()
         .map { (remote, exists) ->
@@ -270,7 +270,8 @@ class AuditPortalViewModel(
                 com.example.data.offline.SystemSettingsCache.mergeWithRemote(it, remote, exists)
             } ?: remote
         }
-        .safeStateIn(initialCachedSettings, "settings")
+        .flowOn(Dispatchers.IO)
+        .safeStateIn(initialSettingsValue, "settings")
 
     // Visible to ALL approved roles including Visitor
     val departments: StateFlow<List<GibiGubaeDepartment>> = approvedSessionFlow

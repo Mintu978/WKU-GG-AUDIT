@@ -474,7 +474,7 @@ fun BudgetTrackingScreen(
                                 onClick = {
                                     onReviewBudgetRequest(req.id, null, !req.auditorCompliant, req.auditorNotes)
                                 },
-                                label = { Text(if (req.auditorCompliant) "በደንብ ተገቢ ✓" else "የኦዲት ማረጋገጫ") }
+                                label = { Text(if (req.auditorCompliant) "በደንብ ተገቢ" else "የኦዲት ማረጋገጫ") }
                             )
                             if (req.status == "pending") {
                                 Button(
@@ -488,7 +488,7 @@ fun BudgetTrackingScreen(
                             }
                         } else {
                             StatusPill(
-                                text = if (req.auditorCompliant) "በደንብ ተገቢ ✓" else "በግምገማ ላይ",
+                                text = if (req.auditorCompliant) "በደንብ ተገቢ" else "በግምገማ ላይ",
                                 containerColor = (if (req.auditorCompliant) ComplianceEmerald else HeritageGold).copy(alpha = 0.2f),
                                 contentColor = if (req.auditorCompliant) ComplianceEmerald else HeritageGold
                             )

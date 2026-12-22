@@ -89,7 +89,10 @@ fun AuditSubdivisionScreen(
 
     val allowedTabs: List<Pair<Int, String>> = remember(profile.role) {
         when {
-            isVisitor -> listOf(0 to "3.1 ክዋኔ ኦዲት")
+            isVisitor -> listOf(
+                0 to "3.1 ክዋኔ ኦዲት",
+                4 to "የኦዲት ክፍል ዕቅድ"
+            )
             isOwnerOrAdmin -> listOf(
                 0 to "3.1 ክዋኔ ኦዲት",
                 1 to "3.2 ፋይናንስ",
@@ -99,7 +102,8 @@ fun AuditSubdivisionScreen(
             )
             profile.role == UserRoles.SIRA_ASFETSAMI -> listOf(
                 0 to "3.1 ክዋኔ ኦዲት",
-                1 to "3.2 ፋይናንስ"
+                1 to "3.2 ፋይናንስ",
+                4 to "የኦዲት ክፍል ዕቅድ"
             )
             // Auditor & Maekel: 3.3 Final Report & 3.4 Quarterly Audit Report visible only to Owner & Admin
             else -> listOf(
@@ -145,7 +149,9 @@ fun AuditSubdivisionScreen(
                     val tag = when (tabId) {
                         0 -> "audit_tab_inspection"
                         1 -> "audit_tab_finance"
-                        else -> "audit_tab_final_report"
+                        2 -> "audit_tab_final_report"
+                        3 -> "audit_tab_quarterly_report"
+                        else -> "audit_tab_department_plan"
                     }
                     Tab(
                         selected = effectiveTabId == tabId,

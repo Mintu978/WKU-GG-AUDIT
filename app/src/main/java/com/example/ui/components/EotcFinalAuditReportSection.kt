@@ -592,7 +592,7 @@ fun EotcFinalAuditReportTab(
                 AnalyzedFormSummaryBlock(
                     title = "1.1 ሀ) በዋናነት የተሠሩ ሥራዎች (ጠንካራ ክንውኖች)",
                     accent = ComplianceEmerald,
-                    lines = execVerdict.doneHighlights.map { "✓ $it" }
+                    lines = execVerdict.doneHighlights.map { "• $it" }
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 AnalyzedFormSummaryBlock(
@@ -1254,7 +1254,7 @@ private fun FourOperationalFormsAnalysisCard(
                     "የኦዲት ደረጃ" to "በጣም ጥሩ ${tr.excellentCount}  |  ጥሩ ${tr.goodCount}  |  ማሻሻያ ${tr.needsImprovementCount}"
                 ),
                 highlights = buildList {
-                    tr.strengths.take(2).forEach { add("✓ ጥንካሬ፡ $it") }
+                    tr.strengths.take(2).forEach { add("ጥንካሬ፡ $it") }
                     tr.gaps.take(2).forEach { add("ክፍተት፡ $it") }
                     tr.recommendations.take(2).forEach { add("ምክረ ሀሳብ፡ $it") }
                 }

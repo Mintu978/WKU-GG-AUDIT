@@ -1170,7 +1170,7 @@ private fun SavedDailyPriceSlipCard(
                 fontWeight = FontWeight.Bold
             )
             StatusPill(
-                text = if (report.handoverConfirmed) "ርክክብ ✓" else "ርክክብ ይጠበቃል",
+                text = if (report.handoverConfirmed) "ርክክብ ተረጋግጧል" else "ርክክብ ይጠበቃል",
                 containerColor = if (report.handoverConfirmed) ComplianceEmerald.copy(alpha = 0.2f) else HeritageGold.copy(alpha = 0.2f),
                 contentColor = if (report.handoverConfirmed) ComplianceEmerald else HeritageGold
             )
