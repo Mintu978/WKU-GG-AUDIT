@@ -23,6 +23,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CourseInspectionReport
 import com.example.data.model.SystemSettings
+import com.example.data.model.resolvedCourseLocation
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.ComplianceEmerald
 import com.example.ui.theme.HeritageGold
@@ -64,43 +65,30 @@ fun OfficialCourseInspectionFormScreen(
         mutableStateOf(existingReport?.femaleStudentCount?.takeIf { it > 0L }?.toString() ?: "")
     }
     var courseTitle by remember(existingReport) { mutableStateOf(existingReport?.courseTitle ?: "") }
+    var courseLocation by remember(existingReport) {
+        mutableStateOf(existingReport?.resolvedCourseLocation().orEmpty())
+    }
     var teacherName by remember(existingReport) { mutableStateOf(existingReport?.teacherName ?: "") }
     var batchName by remember(existingReport) { mutableStateOf(existingReport?.batchName ?: "") }
 
-    // Section ፩
-    var auditObjective by remember(existingReport) {
-        mutableStateOf(
-            existingReport?.auditObjective?.ifBlank {
-                "የትምህርት መርሃግብሩ በቤተ ክርስቲያን ሥርዓት፣ ሕግጋትና አጽደቀችው ሥርዓተ ትምህርት መሠረት መመራቱን ማረጋገጥ።"
-            } ?: "የትምህርት መርሃግብሩ በቤተ ክርስቲያን ሥርዓት፣ ሕግጋትና አጽደቀችው ሥርዓተ ትምህርት መሠረት መመራቱን ማረጋገጥ።"
-        )
-    }
-    var auditScope by remember(existingReport) {
-        mutableStateOf(
-            existingReport?.auditScope?.ifBlank {
-                "የትምህርት ክፍለ ጊዜያት፣ የመምህራን ዝግጅት፣ የተማሪዎች መገኘትና የትምህርት መሳሪያዎች አቅርቦት።"
-            } ?: "የትምህርት ክፍለ ጊዜያት፣ የመምህራን ዝግጅት፣ የተማሪዎች መገኘትና የትምህርት መሳሪያዎች አቅርቦት።"
-        )
-    }
-
-    // Section ፪
+    // Section ፩ — ዋና ዋና ግኝቶች
     var findingSchedule by remember(existingReport) { mutableStateOf(existingReport?.findingScheduleCompliance ?: "") }
     var findingDogma by remember(existingReport) { mutableStateOf(existingReport?.findingDogmaAlignment ?: "") }
     var findingTeacher by remember(existingReport) { mutableStateOf(existingReport?.findingTeacherPreparedness ?: "") }
     var findingMaterials by remember(existingReport) { mutableStateOf(existingReport?.findingMaterialsQuality ?: "") }
     var findingBylaws by remember(existingReport) { mutableStateOf(existingReport?.findingBylawCompliance ?: "") }
 
-    // Section ፫
+    // Section ፪ — የመንስኤ ትንተና እና የስጋት ደረጃ ግምገማ
     var rootCauseOne by remember(existingReport) { mutableStateOf(existingReport?.rootCauseOne ?: "") }
     var rootCauseTwo by remember(existingReport) { mutableStateOf(existingReport?.rootCauseTwo ?: "") }
     var riskRating by remember(existingReport) { mutableStateOf(existingReport?.riskRating?.ifBlank { "low" } ?: "low") }
 
-    // Section ፬
+    // Section ፫ — የኦዲተሩ ግብረ-መልስ እና አስተያየት
     var feedbackStrengths by remember(existingReport) { mutableStateOf(existingReport?.feedbackStrengths ?: "") }
     var feedbackGaps by remember(existingReport) { mutableStateOf(existingReport?.feedbackGaps ?: "") }
     var feedbackRecommendations by remember(existingReport) { mutableStateOf(existingReport?.feedbackRecommendations ?: "") }
 
-    // Section ፭
+    // Section ፬ — ማረጋገጫ
     var auditorName by remember(existingReport) {
         mutableStateOf(existingReport?.auditorName?.ifBlank { defaultAuditorName } ?: defaultAuditorName)
     }
@@ -229,6 +217,16 @@ fun OfficialCourseInspectionFormScreen(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
+                    value = courseLocation,
+                    onValueChange = { courseLocation = it },
+                    label = { Text("የኮርሱ ቦታ") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("course_inspection_location_input")
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
                     value = sessionTimeRange,
                     onValueChange = { sessionTimeRange = it },
                     label = { Text("ተጀምሮ ያለቀበት ሰዓት") },
@@ -255,32 +253,25 @@ fun OfficialCourseInspectionFormScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                Spacer(modifier = Modifier.height(8.dp))
+                val totalStudentsCount = (maleCountStr.toLongOrNull() ?: 0L).coerceIn(0L, 10000L) +
+                    (femaleCountStr.toLongOrNull() ?: 0L).coerceIn(0L, 10000L)
+                OutlinedTextField(
+                    value = totalStudentsCount.toString(),
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("ጠቅላላ የተማሪዎች ብዛት") },
+                    supportingText = { Text("ከወንድ እና ሴት ተማሪዎች ብዛት በራስ-ሰር የተደመረ") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("course_inspection_total_students_input")
+                )
             }
 
             // Section ፩
             PortalCard {
-                Text("፩. መግቢያ", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = HeritageGold)
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = auditObjective,
-                    onValueChange = { auditObjective = it },
-                    label = { Text("የቁጥጥር ዓላማ") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = auditScope,
-                    onValueChange = { auditScope = it },
-                    label = { Text("የኦዲት ወሰን") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            // Section ፪
-            PortalCard {
-                Text("፪. ዋና ዋና ግኝቶች", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = HeritageGold)
+                Text("፩. ዋና ዋና ግኝቶች", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = HeritageGold)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text("ሀ) የትምህርትና ኮርስ መርሃግብር አከባበር ግምገማ", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.height(6.dp))
@@ -295,9 +286,11 @@ fun OfficialCourseInspectionFormScreen(
                 OutlinedTextField(
                     value = findingDogma,
                     onValueChange = { findingDogma = it },
-                    label = { Text("2. የትምህርቱ ይዘት ከቤተ ክርስቲያኗ ዶግማ፣ ቀኖና እና ሥርዓት ጋር ያለው ስምምነት") },
+                    label = { Text("2. በዕለቱ የነበሩ ትምህርት ርዕስ እና ንዑስ ርዕስ") },
                     minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("course_inspection_topic_input")
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text("ለ) የትምህርት መሣሪያዎችና የመምህራን ምዝገባ ማረጋገጫ", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
@@ -329,9 +322,9 @@ fun OfficialCourseInspectionFormScreen(
                 )
             }
 
-            // Section ፫
+            // Section ፪
             PortalCard {
-                Text("፫. የመንስኤ ትንተና እና የስጋት ደረጃ ግምገማ", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = HeritageGold)
+                Text("፪. የመንስኤ ትንተና እና የስጋት ደረጃ ግምገማ", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = HeritageGold)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text("ሀ) የመንስኤ ትንተና (ለታዩ ድክመቶች ወይም የሥርዓት ግድፈቶች ዋና ዋና ምክንያቶች)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.height(6.dp))
@@ -385,9 +378,9 @@ fun OfficialCourseInspectionFormScreen(
                 }
             }
 
-            // Section ፬
+            // Section ፫
             PortalCard {
-                Text("፬. የኦዲተሩ ግብረ-መልስ እና አስተያየት", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = HeritageGold)
+                Text("፫. የኦዲተሩ ግብረ-መልስ እና አስተያየት", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = HeritageGold)
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
                     value = feedbackStrengths,
@@ -414,9 +407,9 @@ fun OfficialCourseInspectionFormScreen(
                 )
             }
 
-            // Section ፭
+            // Section ፬
             PortalCard {
-                Text("፭. ማረጋገጫ", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = HeritageGold)
+                Text("፬. ማረጋገጫ", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = HeritageGold)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text("ኦዲት ያደረገው/የታዘበው ባለሙያ", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -444,8 +437,8 @@ fun OfficialCourseInspectionFormScreen(
                             courseTitle = courseTitle.trim().ifBlank { "የኮርስ መርሃግብር" },
                             teacherName = teacherName.trim(),
                             batchName = batchName.trim(),
-                            auditObjective = auditObjective.trim(),
-                            auditScope = auditScope.trim(),
+                            auditObjective = "",
+                            auditScope = courseLocation.trim(),
                             findingScheduleCompliance = findingSchedule.trim(),
                             findingDogmaAlignment = findingDogma.trim(),
                             findingTeacherPreparedness = findingTeacher.trim(),
@@ -495,31 +488,28 @@ private fun buildCourseInspectionSections(
             "ቀን፡ ${rep.reportDate.ifBlank { "—" }} • ተጀምሮ ያለቀበት ሰዓት፡ ${rep.sessionTimeRange.ifBlank { "—" }}",
             "አርዕስት፡ የኮርስ መርሃግብር ኢንስፔክሽን ሪፖርት",
             "የኮርሱ ርዕስ፡ ${rep.courseTitle.ifBlank { "—" }}",
+            "የኮርሱ ቦታ፡ ${rep.resolvedCourseLocation().ifBlank { "—" }}",
             "የመምህሩ ስም፡ ${rep.teacherName.ifBlank { "—" }} • ባች፡ ${rep.batchName.ifBlank { "—" }}",
-            "የተማሪ ብዛት፡ ወንድ ${rep.maleStudentCount} • ሴት ${rep.femaleStudentCount} • ድምር $totalStudents"
+            "ጠቅላላ የተማሪዎች ብዛት፡ $totalStudents (ወንድ ${rep.maleStudentCount} • ሴት ${rep.femaleStudentCount})"
         ),
-        "፩. መግቢያ" to listOf(
-            "የቁጥጥር ዓላማ፡ ${rep.auditObjective.ifBlank { "—" }}",
-            "የኦዲት ወሰን፡ ${rep.auditScope.ifBlank { "—" }}"
-        ),
-        "፪. ዋና ዋና ግኝቶች" to listOf(
+        "፩. ዋና ዋና ግኝቶች" to listOf(
             "ሀ/1. የኮርስ መርሃግብሩ በታቀደው የጊዜ ሰሌዳ መከናወኑና የክፍለ ጊዜያት አከባበር፡ ${rep.findingScheduleCompliance.ifBlank { "—" }}",
-            "ሀ/2. የትምህርቱ ይዘት ከቤተ ክርስቲያኗ ዶግማ፣ ቀኖና እና ሥርዓት ጋር ያለው ስምምነት፡ ${rep.findingDogmaAlignment.ifBlank { "—" }}",
+            "ሀ/2. በዕለቱ የነበሩ ትምህርት ርዕስ እና ንዑስ ርዕስ፡ ${rep.findingDogmaAlignment.ifBlank { "—" }}",
             "ለ/1. የመምህራን ብቃት፣ የትምህርት ዝግጅትና የሰዓት አክብሮት ሁኔታ፡ ${rep.findingTeacherPreparedness.ifBlank { "—" }}",
             "ለ/2. የመጻሕፍት፣ የመማሪያ ክፍሎችና የትምህርት መሳሪያዎች ማሟላትና ጥራት፡ ${rep.findingMaterialsQuality.ifBlank { "—" }}",
             "ሐ/1. የቤተ ክርስቲያን ሕግጋት፣ የመምሪያው መመሪያዎች እና የመተዳደሪያ ደንብ አከባበር፡ ${rep.findingBylawCompliance.ifBlank { "—" }}"
         ),
-        "፫. የመንስኤ ትንተና እና የስጋት ደረጃ ግምገማ" to listOf(
+        "፪. የመንስኤ ትንተና እና የስጋት ደረጃ ግምገማ" to listOf(
             "ሀ/1. ዋና መንስኤ ፩፡ ${rep.rootCauseOne.ifBlank { "—" }}",
             "ሀ/2. ዋና መንስኤ ፪፡ ${rep.rootCauseTwo.ifBlank { "—" }}",
             "ለ. የስጋት ደረጃ ግምገማ፡ $riskAm"
         ),
-        "፬. የኦዲተሩ ግብረ-መልስ እና አስተያየት" to listOf(
+        "፫. የኦዲተሩ ግብረ-መልስ እና አስተያየት" to listOf(
             "1. በኢንስፔክሽን ሂደቱ ወቅት የታዩ ዋና ዋና ጠንካራ ጎኖች፡ ${rep.feedbackStrengths.ifBlank { "—" }}",
             "2. ያጋጠሙ ተደራራቢ ወይም ዋና ዋና ችግሮች/ክፍተቶች፡ ${rep.feedbackGaps.ifBlank { "—" }}",
             "3. ለቀጣይ ማሻሻያ የሚሰጡ ተጨማሪ የሙያ አስተያየቶችና ምክረ-ሐሳቦች፡ ${rep.feedbackRecommendations.ifBlank { "—" }}"
         ),
-        "፭. ማረጋገጫ" to listOf(
+        "፬. ማረጋገጫ" to listOf(
             "ኦዲት ያደረገው/የታዘበው ባለሙያ፡ ${rep.auditorName.ifBlank { "—" }} • ቀን፡ ${rep.auditorDate.ifBlank { "—" }}",
             "ሪፖርቱን ያረጋገጠው የክፍሉ ኃላፊ፡ ${com.example.data.model.resolveOwnerHeadName(rep.approverName, ownerHeadName).ifBlank { "—" }} • ቀን፡ ${rep.approverDate.ifBlank { "—" }}"
         )

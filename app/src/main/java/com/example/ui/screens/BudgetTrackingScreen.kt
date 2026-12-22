@@ -589,8 +589,16 @@ fun BudgetTrackingScreen(
     }
 
     if (showEditGaDialog) {
-        var amountText by remember { mutableStateOf(settings.gaApprovedBudget.toString()) }
-        var minutesText by remember { mutableStateOf(settings.gaMinutesRef) }
+        var amountText by remember(settings.gaApprovedBudget) {
+            mutableStateOf(
+                if (settings.gaApprovedBudget > 0.0) {
+                    settings.gaApprovedBudget.toBigDecimal().stripTrailingZeros().toPlainString()
+                } else {
+                    ""
+                }
+            )
+        }
+        var minutesText by remember(settings.gaMinutesRef) { mutableStateOf(settings.gaMinutesRef) }
         AlertDialog(
             onDismissRequest = { showEditGaDialog = false },
             title = { Text("የጠቅላላ ጉባኤ በጀት ማስተካከያ") },
@@ -602,7 +610,8 @@ fun BudgetTrackingScreen(
             },
             confirmButton = {
                 Button(onClick = {
-                    onUpdateGaBudget(amountText.replace(",", "").trim().toDoubleOrNull() ?: 0.0, minutesText)
+                    val parsed = amountText.replace(",", "").trim().toDoubleOrNull() ?: settings.gaApprovedBudget
+                    onUpdateGaBudget(parsed, minutesText)
                     showEditGaDialog = false
                 }) { Text("አስቀምጥ") }
             },

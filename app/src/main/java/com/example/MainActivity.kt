@@ -530,7 +530,8 @@ private fun AuthenticatedPortalShell(
                     financeBreadRepo = FinanceBreadRepository(db),
                     currentUserId = currentUserId,
                     initialCachedProfile = cachedProfile,
-                    notificationRepo = NotificationRepository(context.applicationContext)
+                    notificationRepo = NotificationRepository(context.applicationContext),
+                    appContext = context.applicationContext
                 )
             }
         }
@@ -859,14 +860,15 @@ private fun ApprovedPortalWorkspace(
         NotificationPreferencesStore.setActiveScreen(currentRoute)
     }
 
+    val settingsLoaded by viewModel.settingsLoaded.collectAsStateWithLifecycle()
     LaunchedEffect(
+        settingsLoaded,
         profile.role,
         profile.displayName,
         settings.leaderNamePlaceholder,
-        settings.githubUpdateRepo,
-        settings.latestApkDownloadUrl,
-        settings.latestAppVersionCode
+        settings.githubUpdateRepo
     ) {
+        if (!settingsLoaded) return@LaunchedEffect
         val defaultRepo = com.example.utils.AppUpdateManager.normalizeGitHubRepo(BuildConfig.DEFAULT_UPDATE_REPO)
         val needsRepoDefault = profile.role == UserRoles.OWNER && defaultRepo.isNotBlank() && settings.githubUpdateRepo.isBlank()
         val ownerName = profile.displayName.trim()
@@ -874,11 +876,9 @@ private fun ApprovedPortalWorkspace(
             ownerName.isNotBlank() &&
             settings.leaderNamePlaceholder.trim() != ownerName
         if (needsRepoDefault || needsOwnerLeaderSync) {
-            viewModel.saveGlobalSettings(
-                settings.copy(
-                    githubUpdateRepo = if (needsRepoDefault) defaultRepo else settings.githubUpdateRepo,
-                    leaderNamePlaceholder = if (needsOwnerLeaderSync) ownerName else settings.leaderNamePlaceholder
-                )
+            viewModel.syncOwnerSettingsDefaults(
+                githubRepo = if (needsRepoDefault) defaultRepo else null,
+                leaderName = if (needsOwnerLeaderSync) ownerName else null
             )
         }
     }
@@ -1243,9 +1243,7 @@ private fun ApprovedPortalWorkspace(
                                 onDeleteDevelopmentAsset = viewModel::deleteDevelopmentAsset,
                                 openFinanceBudgetTrigger = financeBudgetOpenTrigger,
                                 onUpdateGaBudget = { amount, ref ->
-                                    viewModel.saveGlobalSettings(
-                                        settings.copy(gaApprovedBudget = amount, gaMinutesRef = ref)
-                                    )
+                                    viewModel.updateGaBudget(amount, ref)
                                 },
                                 onUpdateDepartmentBudgetFromFile = viewModel::updateDepartmentBudgetFromFile,
                                 onCreateBudgetRequest = viewModel::addBudgetRequest,

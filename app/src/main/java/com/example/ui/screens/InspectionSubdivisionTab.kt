@@ -58,9 +58,10 @@ private fun formatRemainingEditTime(remainingMs: Long): String {
  * Module 3.1: Inspection Sub-Division (ክዋኔ ኦዲት)
  * Role-based rules:
  * - Visitor: Shows ONLY Operational Audit duties & Finance Audit duties (read-only).
- * - Sira Asfetsami: Can fill & edit Monthly Action Plans (10 departments + ጽሕፈት ቤት) within the Owner-set
+ * - Sira Asfetsami: Can read Meeting Inspection, Course Inspection & Training Reports (read-only),
+ *   fill & edit Monthly Action Plans (10 departments + ጽሕፈት ቤት) within the Owner-set
  *   Ethiopian calendar day window, and export them as PDF or Word (.docx).
- * - Maekel: Views Monthly Action Plans, Strategic Tasks & Bylaws (read-only).
+ * - Maekel: Views Meeting Inspection, Course Inspection, Training Reports, Monthly Action Plans, Strategic Tasks & Bylaws (read-only).
  * - Auditor: Can fill & submit Meeting Inspection, Monthly Audit Summary, Course Inspection, and Training Reports;
  *   "አስተካክል" remains open on their OWN forms for up to 5 hours after submission.
  * - Owner / Admin: Can fill & edit all inspection/audit/training forms and Monthly Action Plans at ANY time (delete is Owner-only).
@@ -100,6 +101,7 @@ fun InspectionSubdivisionTab(
     val isAdminOrOwner = isOwner || profile.role == UserRoles.ADMIN
     val isAuditor = profile.role == UserRoles.AUDITOR
     val isSiraAsfetsami = profile.role == UserRoles.SIRA_ASFETSAMI
+    val isReadOnlyReportViewer = isSiraAsfetsami || profile.role == UserRoles.MAEKEL
 
     val monthlyPlanWindowStatus = remember(settings) {
         EthiopianCalendarUtils.monthlyPlanWindowStatus(settings)
@@ -110,6 +112,9 @@ fun InspectionSubdivisionTab(
         when (profile.role) {
             UserRoles.VISITOR -> listOf(InspectionSubTab.VISITOR_DUTIES)
             UserRoles.SIRA_ASFETSAMI, UserRoles.MAEKEL -> listOf(
+                InspectionSubTab.MEETINGS,
+                InspectionSubTab.COURSE_INSPECTION,
+                InspectionSubTab.TRAINING_REPORTS,
                 InspectionSubTab.MONTHLY_PLANS,
                 InspectionSubTab.BYLAW
             )
@@ -591,7 +596,7 @@ fun InspectionSubdivisionTab(
                                                 contentColor = AlertCrimson
                                             )
                                         }
-                                    } else if (isAuditor && !isMyReport) {
+                                    } else if ((isAuditor && !isMyReport) || isReadOnlyReportViewer) {
                                         StatusPill(
                                             text = "ንባብ ብቻ",
                                             containerColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -858,7 +863,7 @@ fun InspectionSubdivisionTab(
                     item(key = "ci_header") {
                         SectionHeader(
                             title = "የኮርስ መርሃግብር ኢንስፔክሽን ሪፖርት (${courseInspectionReports.size})",
-                            subtitle = "የኮርስ መርሃግብር ክትትል፣ የዶግማ/ቀኖና ስምምነት፣ የመምህራን ዝግጅትና የስጋት ደረጃ ቅጽ",
+                            subtitle = "የኮርስ መርሃግብር ክትትል፣ የዕለቱ ትምህርት ርዕስ፣ የመምህራን ዝግጅትና የስጋት ደረጃ ቅጽ",
                             actionLabel = if (isAdminOrOwner || isAuditor) "+ አዲስ የኮርስ ቅጽ" else null,
                             onAction = if (isAdminOrOwner || isAuditor) { { showCourseInspectionForm = true } } else null
                         )
@@ -923,11 +928,25 @@ fun InspectionSubdivisionTab(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                val courseLoc = rep.resolvedCourseLocation()
                                 Text(
-                                    text = "ተማሪዎች፡ ወንድ ${rep.maleStudentCount} • ሴት ${rep.femaleStudentCount} • ድምር ${rep.maleStudentCount + rep.femaleStudentCount}",
+                                    text = "የኮርሱ ቦታ፡ ${courseLoc.ifBlank { "—" }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "ጠቅላላ ተማሪዎች፡ ${rep.maleStudentCount + rep.femaleStudentCount} (ወንድ ${rep.maleStudentCount} • ሴት ${rep.femaleStudentCount})",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (rep.findingDogmaAlignment.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        "በዕለቱ የነበሩ ትምህርት ርዕስ እና ንዑስ ርዕስ፡ ${rep.findingDogmaAlignment}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 2
+                                    )
+                                }
                                 if (rep.feedbackStrengths.isNotBlank()) {
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text("ጠንካራ ጎን፡ ${rep.feedbackStrengths}", style = MaterialTheme.typography.bodySmall, maxLines = 2)
@@ -948,6 +967,13 @@ fun InspectionSubdivisionTab(
                                         text = if (auditorWithinWindow) "ማስተካከያ ክፍት: $remainingLabel ቀሪ" else "የ5 ሰዓት ማስተካከያ ጊዜ አልፏል",
                                         containerColor = if (auditorWithinWindow) HeritageGold.copy(alpha = 0.18f) else AlertCrimson.copy(alpha = 0.15f),
                                         contentColor = if (auditorWithinWindow) HeritageGold else AlertCrimson
+                                    )
+                                } else if (isReadOnlyReportViewer) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    StatusPill(
+                                        text = "ንባብ ብቻ",
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -1132,6 +1158,13 @@ fun InspectionSubdivisionTab(
                                         text = if (auditorWithinWindow) "ማስተካከያ ክፍት: $remainingLabel ቀሪ" else "የ5 ሰዓት ማስተካከያ ጊዜ አልፏል",
                                         containerColor = if (auditorWithinWindow) HeritageGold.copy(alpha = 0.18f) else AlertCrimson.copy(alpha = 0.15f),
                                         contentColor = if (auditorWithinWindow) HeritageGold else AlertCrimson
+                                    )
+                                } else if (isReadOnlyReportViewer) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    StatusPill(
+                                        text = "ንባብ ብቻ",
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))

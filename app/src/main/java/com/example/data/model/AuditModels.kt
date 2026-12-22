@@ -743,8 +743,8 @@ data class CourseInspectionReport(
     val courseTitle: String = "",
     val teacherName: String = "",
     val batchName: String = "",
-    val auditObjective: String = "የትምህርት መርሃግብሩ በቤተ ክርስቲያን ሥርዓት፣ ሕግጋትና አጽደቀችው ሥርዓተ ትምህርት መሠረት መመራቱን ማረጋገጥ።",
-    val auditScope: String = "የትምህርት ክፍለ ጊዜያት፣ የመምህራን ዝግጅት፣ የተማሪዎች መገኘትና የትምህርት መሳሪያዎች አቅርቦት።",
+    val auditObjective: String = "",
+    val auditScope: String = "",
     val findingScheduleCompliance: String = "",
     val findingDogmaAlignment: String = "",
     val findingTeacherPreparedness: String = "",
@@ -764,6 +764,12 @@ data class CourseInspectionReport(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+private const val LEGACY_COURSE_AUDIT_SCOPE =
+    "የትምህርት ክፍለ ጊዜያት፣ የመምህራን ዝግጅት፣ የተማሪዎች መገኘትና የትምህርት መሳሪያዎች አቅርቦት።"
+
+fun CourseInspectionReport.resolvedCourseLocation(): String =
+    auditScope.trim().takeIf { it.isNotEmpty() && it != LEGACY_COURSE_AUDIT_SCOPE }.orEmpty()
 
 @Keep
 @IgnoreExtraProperties

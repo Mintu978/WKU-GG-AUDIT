@@ -17,14 +17,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
@@ -43,7 +49,44 @@ data class AppUpdateInfo(
     val publishedAt: String = "",
     val sourceLabel: String = "",
     val commitSha: String = ""
-)
+) {
+    fun releaseKey(): String {
+        val safeSha = commitSha.trim().take(12).replace(Regex("[^a-zA-Z0-9_-]"), "")
+        return if (safeSha.isNotEmpty()) "${versionCode}_$safeSha" else "$versionCode"
+    }
+
+    fun toJson(): String = JSONObject().apply {
+        put("versionCode", versionCode)
+        put("versionName", versionName)
+        put("apkUrl", apkUrl)
+        put("sha1", sha1)
+        put("apkSizeBytes", apkSizeBytes)
+        put("releaseNotes", releaseNotes)
+        put("publishedAt", publishedAt)
+        put("sourceLabel", sourceLabel)
+        put("commitSha", commitSha)
+    }.toString()
+
+    companion object {
+        fun fromJson(raw: String): AppUpdateInfo? = runCatching {
+            val obj = JSONObject(raw)
+            val versionCode = obj.optInt("versionCode", 0)
+            val apkUrl = obj.optString("apkUrl", "").trim()
+            if (versionCode <= 0 || !apkUrl.startsWith("https://", ignoreCase = true)) return null
+            AppUpdateInfo(
+                versionCode = versionCode,
+                versionName = obj.optString("versionName", "1.0.$versionCode"),
+                apkUrl = apkUrl,
+                sha1 = obj.optString("sha1", ""),
+                apkSizeBytes = obj.optLong("apkSizeBytes", 0L).coerceAtLeast(0L),
+                releaseNotes = obj.optString("releaseNotes", ""),
+                publishedAt = obj.optString("publishedAt", ""),
+                sourceLabel = obj.optString("sourceLabel", ""),
+                commitSha = obj.optString("commitSha", "")
+            )
+        }.getOrNull()
+    }
+}
 
 sealed interface AppUpdateUiState {
     data object Idle : AppUpdateUiState
@@ -54,13 +97,20 @@ sealed interface AppUpdateUiState {
         val checkedAt: String
     ) : AppUpdateUiState
 
-    data class UpdateAvailable(val info: AppUpdateInfo) : AppUpdateUiState
+    data class UpdateAvailable(
+        val info: AppUpdateInfo,
+        val resumeBytes: Long = 0L
+    ) : AppUpdateUiState
+
     data class PermissionRequired(val info: AppUpdateInfo) : AppUpdateUiState
+
     data class Downloading(
         val info: AppUpdateInfo,
         val progressPercent: Int,
         val downloadedBytes: Long,
-        val totalBytes: Long
+        val totalBytes: Long,
+        val speedBytesPerSec: Long = 0L,
+        val isResuming: Boolean = false
     ) : AppUpdateUiState
 
     data class ReadyToInstall(
@@ -77,23 +127,41 @@ sealed interface AppUpdateUiState {
 
     data class Error(
         val message: String,
-        val fallbackDownloadUrl: String = ""
+        val fallbackDownloadUrl: String = "",
+        val pendingInfo: AppUpdateInfo? = null,
+        val downloadedBytes: Long = 0L,
+        val totalBytes: Long = 0L,
+        val progressPercent: Int = 0
     ) : AppUpdateUiState
 }
 
 /**
- * Handles automatic in-place Android APK updates directly from GitHub Releases:
- * - Resolves the GitHub repository automatically from BuildConfig.DEFAULT_UPDATE_REPO (with Firestore/local fallback).
- * - Checks versioned GitHub Releases (`/releases/latest/download/version.json`, `/releases/download/latest-apk/version.json`,
- *   and GitHub Releases API) in the background on every app launch and foreground resume.
- * - Compares installed versionCode & commit SHA against the published release and displays an automatic update prompt
- *   that downloads and launches Android PackageInstaller seamlessly without uninstalling.
+ * Handles fast, clean, resumable, and mandatory in-place Android APK updates from GitHub Releases:
+ * - Checks version.json manifests in parallel for fast startup detection.
+ * - Downloads with a 64KB buffer using HTTP Range requests so internet interruptions resume from
+ *   the exact byte already downloaded instead of restarting from zero.
+ * - Automatically retries transient drops in place with short backoff.
+ * - Cleans up stale APKs and partial files from older versions automatically.
+ * - Persists discovered mandatory updates so users cannot bypass an available update offline.
  */
 object AppUpdateManager {
     private const val PREFS_NAME = "wku_audit_app_update_prefs"
     private const val KEY_SAVED_REPO = "saved_github_repo"
     private const val KEY_LAST_AUTO_CHECK_MS = "last_auto_check_ms"
+    private const val KEY_PENDING_UPDATE_JSON = "pending_mandatory_update_json"
+    private const val KEY_PART_RELEASE_KEY = "part_release_key"
+    private const val KEY_PART_ETAG = "part_etag"
+    private const val KEY_PART_TOTAL_BYTES = "part_total_bytes"
+
     private const val AUTO_CHECK_INTERVAL_MS = 30_000L
+    private const val MANIFEST_CONNECT_TIMEOUT_MS = 6_000
+    private const val MANIFEST_READ_TIMEOUT_MS = 8_000
+    private const val DOWNLOAD_CONNECT_TIMEOUT_MS = 10_000
+    private const val DOWNLOAD_READ_TIMEOUT_MS = 20_000
+    private const val DOWNLOAD_BUFFER_SIZE = 64 * 1024
+    private const val PROGRESS_EMIT_BYTES = 128 * 1024L
+    private const val PROGRESS_EMIT_INTERVAL_MS = 120L
+    private val RETRY_BACKOFFS_MS = longArrayOf(1_200L, 2_500L, 4_500L, 7_000L)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val hasCheckedThisProcess = AtomicBoolean(false)
@@ -115,6 +183,18 @@ object AppUpdateManager {
     fun installedVersionName(): String = BuildConfig.VERSION_NAME
 
     fun installedCommitSha(): String = BuildConfig.BUILD_COMMIT_SHA
+
+    fun isMandatoryState(state: AppUpdateUiState): Boolean = when (state) {
+        is AppUpdateUiState.UpdateAvailable,
+        is AppUpdateUiState.PermissionRequired,
+        is AppUpdateUiState.Downloading,
+        is AppUpdateUiState.ReadyToInstall,
+        is AppUpdateUiState.SignatureMismatchWarning -> true
+        is AppUpdateUiState.Error -> state.pendingInfo != null
+        AppUpdateUiState.Idle,
+        AppUpdateUiState.Checking,
+        is AppUpdateUiState.UpToDate -> false
+    }
 
     fun normalizeGitHubRepo(raw: String): String {
         var cleaned = raw.trim()
@@ -162,6 +242,68 @@ object AppUpdateManager {
             return true
         }
         return false
+    }
+
+    private fun updatesDirectory(context: Context): File =
+        File(context.cacheDir, "apk_updates").apply { mkdirs() }
+
+    private fun partFileFor(context: Context, info: AppUpdateInfo): File =
+        File(updatesDirectory(context), "WKU-Audit-${info.releaseKey()}.apk.part")
+
+    private fun finalFileFor(context: Context, info: AppUpdateInfo): File =
+        File(updatesDirectory(context), "WKU-Audit-${info.releaseKey()}.apk")
+
+    private fun cleanStaleUpdateFiles(context: Context, keepPrefix: String?) {
+        runCatching {
+            val dir = File(context.cacheDir, "apk_updates")
+            if (!dir.exists()) return
+            dir.listFiles()?.forEach { file ->
+                val matchesKeep = keepPrefix != null && file.name.startsWith("WKU-Audit-$keepPrefix")
+                if (!matchesKeep) {
+                    file.delete()
+                }
+            }
+        }
+    }
+
+    private fun persistPendingUpdate(context: Context, info: AppUpdateInfo) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            putString(KEY_PENDING_UPDATE_JSON, info.toJson())
+        }
+    }
+
+    private fun clearPendingUpdate(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            remove(KEY_PENDING_UPDATE_JSON)
+            remove(KEY_PART_RELEASE_KEY)
+            remove(KEY_PART_ETAG)
+            remove(KEY_PART_TOTAL_BYTES)
+        }
+    }
+
+    private fun loadPendingUpdate(context: Context): AppUpdateInfo? {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_PENDING_UPDATE_JSON, null)
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        return AppUpdateInfo.fromJson(raw)
+    }
+
+    private fun getResumeBytesFor(context: Context, info: AppUpdateInfo): Long {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedKey = prefs.getString(KEY_PART_RELEASE_KEY, "").orEmpty()
+        if (savedKey != info.releaseKey()) return 0L
+        val partFile = partFileFor(context, info)
+        if (!partFile.exists()) return 0L
+        return partFile.length().coerceAtLeast(0L)
+    }
+
+    private fun savePartMeta(context: Context, info: AppUpdateInfo, etag: String, totalBytes: Long) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            putString(KEY_PART_RELEASE_KEY, info.releaseKey())
+            if (etag.isNotBlank()) putString(KEY_PART_ETAG, etag)
+            if (totalBytes > 0L) putLong(KEY_PART_TOTAL_BYTES, totalBytes)
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -227,34 +369,73 @@ object AppUpdateManager {
     }
 
     fun dismissBannerFor(versionCode: Int) {
+        if (isMandatoryState(_uiState.value)) return
         _bannerDismissedForCode.value = versionCode
         _dialogDismissedForCode.value = versionCode
     }
 
     fun dismissDialogFor(versionCode: Int) {
+        if (isMandatoryState(_uiState.value)) return
         _dialogDismissedForCode.value = versionCode
     }
 
     fun resetState() {
+        if (isMandatoryState(_uiState.value)) return
         activeJob?.cancel()
         _uiState.value = AppUpdateUiState.Idle
     }
 
     /**
-     * Runs an automatic background check when the app launches or returns to the foreground.
-     * Always checks once per app process launch (even if reopened immediately after a release publishes),
-     * then gently throttles repeated foreground checks within the same session.
+     * Restores any previously discovered mandatory update immediately (so going offline cannot bypass it)
+     * and cleans up leftover APK files once the app has updated.
      */
+    private fun reconcilePersistedUpdateState(appContext: Context) {
+        val pending = loadPendingUpdate(appContext) ?: run {
+            cleanStaleUpdateFiles(appContext, keepPrefix = null)
+            return
+        }
+        if (!isUpdateNewer(pending, installedVersionCode(), installedCommitSha())) {
+            clearPendingUpdate(appContext)
+            cleanStaleUpdateFiles(appContext, keepPrefix = null)
+            if (isMandatoryState(_uiState.value)) {
+                _uiState.value = AppUpdateUiState.Idle
+            }
+            return
+        }
+
+        // Keep mandatory update gate active across launches until installed
+        if (_uiState.value is AppUpdateUiState.Idle) {
+            val existingFinal = finalFileFor(appContext, pending)
+            if (isValidCompleteApk(appContext, existingFinal, pending)) {
+                _uiState.value = AppUpdateUiState.ReadyToInstall(pending, existingFinal.absolutePath)
+            } else {
+                _uiState.value = AppUpdateUiState.UpdateAvailable(
+                    info = pending,
+                    resumeBytes = getResumeBytesFor(appContext, pending)
+                )
+            }
+        }
+    }
+
+    private fun isValidCompleteApk(context: Context, file: File, info: AppUpdateInfo): Boolean {
+        if (!file.exists() || file.length() <= 0L) return false
+        if (info.apkSizeBytes > 0L && file.length() != info.apkSizeBytes) return false
+        val (pkg, _) = archiveSigningInfo(context, file)
+        return pkg == context.packageName
+    }
+
     fun checkForUpdatesIfDue(context: Context, settings: SystemSettings) {
         val appContext = context.applicationContext
         val currentState = _uiState.value
         if (currentState is AppUpdateUiState.Downloading ||
             currentState is AppUpdateUiState.ReadyToInstall ||
-            currentState is AppUpdateUiState.PermissionRequired
+            currentState is AppUpdateUiState.PermissionRequired ||
+            currentState is AppUpdateUiState.SignatureMismatchWarning
         ) {
             return
         }
         scope.launch {
+            reconcilePersistedUpdateState(appContext)
             val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val now = System.currentTimeMillis()
             val isFirstCheckThisLaunch = hasCheckedThisProcess.compareAndSet(false, true)
@@ -280,7 +461,8 @@ object AppUpdateManager {
         if (_uiState.value is AppUpdateUiState.Downloading) return
         activeJob?.cancel()
         activeJob = scope.launch {
-            if (manual) {
+            reconcilePersistedUpdateState(appContext)
+            if (manual && !isMandatoryState(_uiState.value)) {
                 _uiState.value = AppUpdateUiState.Checking
             }
             try {
@@ -302,20 +484,22 @@ object AppUpdateManager {
                     }
                 }
 
-                // 2. Automatic GitHub Releases check (latest release version.json -> latest-apk version.json -> GitHub API)
+                // 2. Fast parallel GitHub Releases check
                 if (repo.isNotBlank()) {
                     fetchGitHubUpdate(repo)?.let { candidates += it }
                 }
 
                 if (candidates.isEmpty()) {
-                    _uiState.value = if (manual) {
-                        AppUpdateUiState.UpToDate(
-                            versionName = installedVersionName(),
-                            versionCode = installedVersionCode(),
-                            checkedAt = currentTimeLabel()
-                        )
-                    } else {
-                        AppUpdateUiState.Idle
+                    if (!isMandatoryState(_uiState.value)) {
+                        _uiState.value = if (manual) {
+                            AppUpdateUiState.UpToDate(
+                                versionName = installedVersionName(),
+                                versionCode = installedVersionCode(),
+                                checkedAt = currentTimeLabel()
+                            )
+                        } else {
+                            AppUpdateUiState.Idle
+                        }
                     }
                     return@launch
                 }
@@ -323,41 +507,50 @@ object AppUpdateManager {
                 val latest = candidates.maxByOrNull { it.versionCode }!!
                 val currentCode = installedVersionCode()
                 if (isUpdateNewer(latest, currentCode, installedCommitSha())) {
-                    if (_bannerDismissedForCode.value != latest.versionCode) {
-                        _bannerDismissedForCode.value = 0
+                    persistPendingUpdate(appContext, latest)
+                    cleanStaleUpdateFiles(appContext, keepPrefix = latest.releaseKey())
+
+                    val existingFinal = finalFileFor(appContext, latest)
+                    if (isValidCompleteApk(appContext, existingFinal, latest)) {
+                        finalizeVerifiedApk(appContext, latest, existingFinal, launchInstaller = autoInstallIfPermitted)
+                        return@launch
                     }
-                    if (_dialogDismissedForCode.value != latest.versionCode) {
-                        _dialogDismissedForCode.value = 0
-                    }
-                    val triggerKey = "${latest.versionCode}:${latest.commitSha}"
+
+                    val resumeBytes = getResumeBytesFor(appContext, latest)
+                    val triggerKey = latest.releaseKey()
                     if (autoInstallIfPermitted &&
                         canRequestPackageInstalls(appContext) &&
                         autoTriggeredKey != triggerKey
                     ) {
                         autoTriggeredKey = triggerKey
-                        _uiState.value = AppUpdateUiState.UpdateAvailable(latest)
                         startDownloadAndInstall(appContext, latest)
                     } else {
-                        _uiState.value = AppUpdateUiState.UpdateAvailable(latest)
+                        _uiState.value = AppUpdateUiState.UpdateAvailable(latest, resumeBytes = resumeBytes)
                     }
-                } else if (manual) {
-                    _uiState.value = AppUpdateUiState.UpToDate(
-                        versionName = installedVersionName(),
-                        versionCode = currentCode,
-                        checkedAt = currentTimeLabel()
-                    )
                 } else {
-                    _uiState.value = AppUpdateUiState.Idle
+                    clearPendingUpdate(appContext)
+                    cleanStaleUpdateFiles(appContext, keepPrefix = null)
+                    _uiState.value = if (manual) {
+                        AppUpdateUiState.UpToDate(
+                            versionName = installedVersionName(),
+                            versionCode = currentCode,
+                            checkedAt = currentTimeLabel()
+                        )
+                    } else {
+                        AppUpdateUiState.Idle
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
-                if (manual) {
-                    _uiState.value = AppUpdateUiState.Error(
-                        message = "ማዘመኛ መፈተሽ አልተቻለም፡ የኢንተርኔት ግንኙነት ያረጋግጡ"
-                    )
-                } else {
-                    _uiState.value = AppUpdateUiState.Idle
+                if (!isMandatoryState(_uiState.value)) {
+                    _uiState.value = if (manual) {
+                        AppUpdateUiState.Error(
+                            message = "ማዘመኛ መፈተሽ አልተቻለም፡ የኢንተርኔት ግንኙነት ያረጋግጡ"
+                        )
+                    } else {
+                        AppUpdateUiState.Idle
+                    }
                 }
             }
         }
@@ -365,84 +558,188 @@ object AppUpdateManager {
 
     fun startDownloadAndInstall(context: Context, info: AppUpdateInfo) {
         val appContext = context.applicationContext
+        persistPendingUpdate(appContext, info)
         if (!canRequestPackageInstalls(appContext)) {
             _uiState.value = AppUpdateUiState.PermissionRequired(info)
             return
         }
+        if (_uiState.value is AppUpdateUiState.Downloading) return
+
         activeJob?.cancel()
         activeJob = scope.launch {
-            _uiState.value = AppUpdateUiState.Downloading(info, 0, 0L, info.apkSizeBytes)
-            try {
-                val updatesDir = File(appContext.cacheDir, "apk_updates").apply { mkdirs() }
-                val partFile = File(updatesDir, "WKU-Audit-update.apk.part")
-                val finalFile = File(updatesDir, "WKU-Audit-update.apk")
-                partFile.delete()
+            cleanStaleUpdateFiles(appContext, keepPrefix = info.releaseKey())
+            val finalFile = finalFileFor(appContext, info)
+            if (isValidCompleteApk(appContext, finalFile, info)) {
+                finalizeVerifiedApk(appContext, info, finalFile, launchInstaller = true)
+                return@launch
+            }
 
-                downloadFileWithRedirects(info.apkUrl, partFile) { downloaded, total ->
-                    val effectiveTotal = if (total > 0L) total else info.apkSizeBytes
-                    val percent = if (effectiveTotal > 0L) {
-                        ((downloaded * 100L) / effectiveTotal).toInt().coerceIn(0, 100)
-                    } else {
-                        0
+            val partFile = partFileFor(appContext, info)
+            val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val savedPartKey = prefs.getString(KEY_PART_RELEASE_KEY, "").orEmpty()
+            if (savedPartKey != info.releaseKey() && partFile.exists()) {
+                partFile.delete()
+            }
+            val savedTotal = prefs.getLong(KEY_PART_TOTAL_BYTES, 0L)
+            val expectedTotalInitial = if (info.apkSizeBytes > 0L) info.apkSizeBytes else savedTotal
+            val initialBytes = if (partFile.exists()) partFile.length().coerceAtLeast(0L) else 0L
+            val initialPercent = if (expectedTotalInitial > 0L) {
+                ((initialBytes * 100L) / expectedTotalInitial).toInt().coerceIn(0, 100)
+            } else 0
+
+            _uiState.value = AppUpdateUiState.Downloading(
+                info = info,
+                progressPercent = initialPercent,
+                downloadedBytes = initialBytes,
+                totalBytes = expectedTotalInitial,
+                isResuming = initialBytes > 0L
+            )
+
+            var lastError: Exception? = null
+            var completed = false
+
+            for (attempt in 0..RETRY_BACKOFFS_MS.size) {
+                try {
+                    val savedEtag = if (prefs.getString(KEY_PART_RELEASE_KEY, "") == info.releaseKey()) {
+                        prefs.getString(KEY_PART_ETAG, "").orEmpty()
+                    } else ""
+                    downloadFileResumable(
+                        urlString = info.apkUrl,
+                        target = partFile,
+                        expectedSizeHint = expectedTotalInitial,
+                        expectedEtag = savedEtag,
+                        onResponseMeta = { etag, totalBytes ->
+                            savePartMeta(appContext, info, etag, totalBytes)
+                        },
+                        onProgress = { downloaded, total, speedBytesPerSec, resuming ->
+                            val effectiveTotal = when {
+                                total > 0L -> total
+                                expectedTotalInitial > 0L -> expectedTotalInitial
+                                else -> info.apkSizeBytes
+                            }
+                            val percent = if (effectiveTotal > 0L) {
+                                ((downloaded * 100L) / effectiveTotal).toInt().coerceIn(0, 100)
+                            } else 0
+                            _uiState.value = AppUpdateUiState.Downloading(
+                                info = info,
+                                progressPercent = percent,
+                                downloadedBytes = downloaded,
+                                totalBytes = effectiveTotal,
+                                speedBytesPerSec = speedBytesPerSec,
+                                isResuming = resuming
+                            )
+                        }
+                    )
+                    completed = true
+                    break
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    lastError = e
+                    val isRetryable = e is IOException || e is SocketTimeoutException
+                    if (!isRetryable || attempt >= RETRY_BACKOFFS_MS.size) {
+                        break
                     }
+                    // Keep partFile intact and transparently resume after a short backoff
+                    val savedBytes = if (partFile.exists()) partFile.length().coerceAtLeast(0L) else 0L
+                    val effectiveTotal = if (expectedTotalInitial > 0L) expectedTotalInitial else info.apkSizeBytes
+                    val pct = if (effectiveTotal > 0L) {
+                        ((savedBytes * 100L) / effectiveTotal).toInt().coerceIn(0, 100)
+                    } else 0
                     _uiState.value = AppUpdateUiState.Downloading(
                         info = info,
-                        progressPercent = percent,
-                        downloadedBytes = downloaded,
-                        totalBytes = effectiveTotal
+                        progressPercent = pct,
+                        downloadedBytes = savedBytes,
+                        totalBytes = effectiveTotal,
+                        speedBytesPerSec = 0L,
+                        isResuming = savedBytes > 0L
                     )
+                    delay(RETRY_BACKOFFS_MS[attempt])
                 }
-
-                if (finalFile.exists()) finalFile.delete()
-                if (!partFile.renameTo(finalFile)) {
-                    partFile.copyTo(finalFile, overwrite = true)
-                    partFile.delete()
-                }
-
-                val downloadedSize = finalFile.length()
-                if (downloadedSize <= 0L || (info.apkSizeBytes > 0L && downloadedSize != info.apkSizeBytes)) {
-                    finalFile.delete()
-                    _uiState.value = AppUpdateUiState.Error(
-                        message = "የወረደው ፋይል የተሟላ አይደለም። እባክዎ እንደገና ይሞክሩ።",
-                        fallbackDownloadUrl = info.apkUrl
-                    )
-                    return@launch
-                }
-
-                val (archivePkg, archiveSha1) = archiveSigningInfo(appContext, finalFile)
-                if (archivePkg.isBlank() || archivePkg != appContext.packageName) {
-                    finalFile.delete()
-                    _uiState.value = AppUpdateUiState.Error(
-                        message = "የወረደው ፋይል ትክክለኛ የWKU Audit APK አይደለም።",
-                        fallbackDownloadUrl = info.apkUrl
-                    )
-                    return@launch
-                }
-
-                val currentSha1 = installedSigningSha1(appContext)
-                if (currentSha1.isNotBlank() &&
-                    archiveSha1.isNotBlank() &&
-                    !currentSha1.equals(archiveSha1, ignoreCase = true)
-                ) {
-                    _uiState.value = AppUpdateUiState.SignatureMismatchWarning(
-                        info = info,
-                        apkPath = finalFile.absolutePath,
-                        installedSha1 = currentSha1,
-                        downloadedSha1 = archiveSha1
-                    )
-                    return@launch
-                }
-
-                _uiState.value = AppUpdateUiState.ReadyToInstall(info, finalFile.absolutePath)
-                launchApkInstaller(appContext, finalFile)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                _uiState.value = AppUpdateUiState.Error(
-                    message = "APK ማውረድ አልተቻለም፡ ${e.localizedMessage ?: "እንደገና ይሞክሩ"}",
-                    fallbackDownloadUrl = info.apkUrl
-                )
             }
+
+            if (!completed) {
+                // CRITICAL: Preserve partFile so pressing Resume continues from the exact byte!
+                val savedBytes = if (partFile.exists()) partFile.length().coerceAtLeast(0L) else 0L
+                val totalKnown = maxOf(
+                    info.apkSizeBytes,
+                    prefs.getLong(KEY_PART_TOTAL_BYTES, 0L)
+                )
+                val pct = if (totalKnown > 0L) {
+                    ((savedBytes * 100L) / totalKnown).toInt().coerceIn(0, 100)
+                } else 0
+                val friendlyMsg = if (savedBytes > 0L) {
+                    "የኢንተርኔት ግንኙነቱ ተቋርጧል። የወረደው ($pct%) ተቀምጧል — «ቀጥል / Resume» ሲጫኑ ከቆመበት ይቀጥላል።"
+                } else {
+                    "ማዘመኛውን ማውረድ አልተቻለም። የኢንተርኔት ግንኙነትዎን አረጋግጠው እንደገና ይሞክሩ።"
+                }
+                _uiState.value = AppUpdateUiState.Error(
+                    message = friendlyMsg,
+                    fallbackDownloadUrl = info.apkUrl,
+                    pendingInfo = info,
+                    downloadedBytes = savedBytes,
+                    totalBytes = totalKnown,
+                    progressPercent = pct
+                )
+                return@launch
+            }
+
+            if (finalFile.exists()) finalFile.delete()
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            }
+
+            val downloadedSize = finalFile.length()
+            if (downloadedSize <= 0L || (info.apkSizeBytes > 0L && downloadedSize != info.apkSizeBytes)) {
+                finalFile.delete()
+                partFile.delete()
+                _uiState.value = AppUpdateUiState.Error(
+                    message = "የወረደው ፋይል የተሟላ አይደለም። እባክዎ እንደገና ይሞክሩ።",
+                    fallbackDownloadUrl = info.apkUrl,
+                    pendingInfo = info
+                )
+                return@launch
+            }
+
+            finalizeVerifiedApk(appContext, info, finalFile, launchInstaller = true)
+        }
+    }
+
+    private fun finalizeVerifiedApk(
+        appContext: Context,
+        info: AppUpdateInfo,
+        finalFile: File,
+        launchInstaller: Boolean
+    ) {
+        val (archivePkg, archiveSha1) = archiveSigningInfo(appContext, finalFile)
+        if (archivePkg.isBlank() || archivePkg != appContext.packageName) {
+            finalFile.delete()
+            _uiState.value = AppUpdateUiState.Error(
+                message = "የወረደው ፋይል ትክክለኛ የWKU Audit APK አይደለም።",
+                fallbackDownloadUrl = info.apkUrl,
+                pendingInfo = info
+            )
+            return
+        }
+
+        val currentSha1 = installedSigningSha1(appContext)
+        if (currentSha1.isNotBlank() &&
+            archiveSha1.isNotBlank() &&
+            !currentSha1.equals(archiveSha1, ignoreCase = true)
+        ) {
+            _uiState.value = AppUpdateUiState.SignatureMismatchWarning(
+                info = info,
+                apkPath = finalFile.absolutePath,
+                installedSha1 = currentSha1,
+                downloadedSha1 = archiveSha1
+            )
+            return
+        }
+
+        _uiState.value = AppUpdateUiState.ReadyToInstall(info, finalFile.absolutePath)
+        if (launchInstaller) {
+            launchApkInstaller(appContext, finalFile)
         }
     }
 
@@ -512,7 +809,6 @@ object AppUpdateManager {
 
     internal fun parseGitHubReleaseJson(releaseJson: String, repo: String): AppUpdateInfo? {
         val release = runCatching { JSONObject(releaseJson) }.getOrNull() ?: return null
-        // Ignore unpublished drafts and prereleases so partial/failed pushes are never offered to users
         if (release.optBoolean("draft", false) || release.optBoolean("prerelease", false)) {
             return null
         }
@@ -560,30 +856,47 @@ object AppUpdateManager {
         )
     }
 
-    private fun fetchGitHubUpdate(repo: String): AppUpdateInfo? {
+    private suspend fun fetchGitHubUpdate(repo: String): AppUpdateInfo? = coroutineScope {
         val cacheBuster = System.currentTimeMillis()
-        // 1. Direct zero-rate-limit manifest downloads (official Latest Release first, then rolling latest-apk)
+        // 1. Check both direct zero-rate-limit manifests in parallel for fast detection
         val manifestUrls = listOf(
             "https://github.com/$repo/releases/latest/download/version.json?t=$cacheBuster",
             "https://github.com/$repo/releases/download/latest-apk/version.json?t=$cacheBuster"
         )
-        for (manifestUrl in manifestUrls) {
-            val manifestJson = runCatching { fetchTextWithRedirects(manifestUrl) }.getOrNull()
-            if (!manifestJson.isNullOrBlank()) {
-                parseVersionManifestJson(manifestJson, repo)?.let { return it }
+        val manifestResults = manifestUrls.map { url ->
+            async(Dispatchers.IO) {
+                runCatching {
+                    fetchTextWithRedirects(
+                        urlString = url,
+                        acceptJson = false,
+                        connectTimeoutMs = MANIFEST_CONNECT_TIMEOUT_MS,
+                        readTimeoutMs = MANIFEST_READ_TIMEOUT_MS
+                    )
+                }.getOrNull()?.let { parseVersionManifestJson(it, repo) }
             }
-        }
+        }.mapNotNull { it.await() }
 
-        // 2. Fallback to GitHub Releases API (latest versioned release first, then latest-apk tag)
+        manifestResults.maxByOrNull { it.versionCode }?.let { return@coroutineScope it }
+
+        // 2. Fallback to GitHub Releases API in parallel
         val apiUrls = listOf(
             "https://api.github.com/repos/$repo/releases/latest",
             "https://api.github.com/repos/$repo/releases/tags/latest-apk"
         )
-        for (apiUrl in apiUrls) {
-            val apiJson = runCatching { fetchTextWithRedirects(apiUrl, acceptJson = true) }.getOrNull() ?: continue
-            parseGitHubReleaseJson(apiJson, repo)?.let { return it }
-        }
-        return null
+        val apiResults = apiUrls.map { url ->
+            async(Dispatchers.IO) {
+                runCatching {
+                    fetchTextWithRedirects(
+                        urlString = url,
+                        acceptJson = true,
+                        connectTimeoutMs = MANIFEST_CONNECT_TIMEOUT_MS,
+                        readTimeoutMs = MANIFEST_READ_TIMEOUT_MS
+                    )
+                }.getOrNull()?.let { parseGitHubReleaseJson(it, repo) }
+            }
+        }.mapNotNull { it.await() }
+
+        apiResults.maxByOrNull { it.versionCode }
     }
 
     private fun parseIsoTimestampToVersionCode(iso: String): Int {
@@ -596,8 +909,18 @@ object AppUpdateManager {
         }.getOrDefault(0)
     }
 
-    private fun fetchTextWithRedirects(urlString: String, acceptJson: Boolean = false): String {
-        val conn = openRedirectedConnection(urlString, acceptJson)
+    private fun fetchTextWithRedirects(
+        urlString: String,
+        acceptJson: Boolean = false,
+        connectTimeoutMs: Int = MANIFEST_CONNECT_TIMEOUT_MS,
+        readTimeoutMs: Int = MANIFEST_READ_TIMEOUT_MS
+    ): String {
+        val conn = openRedirectedConnection(
+            initialUrl = urlString,
+            acceptJson = acceptJson,
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs
+        )
         return try {
             val code = conn.responseCode
             if (code !in 200..299) {
@@ -609,52 +932,145 @@ object AppUpdateManager {
         }
     }
 
-    private fun downloadFileWithRedirects(
+    private fun parseTotalFromContentRange(contentRange: String?): Long {
+        if (contentRange.isNullOrBlank()) return -1L
+        val totalPart = contentRange.substringAfter('/', "").trim()
+        return totalPart.toLongOrNull()?.takeIf { it > 0L } ?: -1L
+    }
+
+    private fun downloadFileResumable(
         urlString: String,
         target: File,
-        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
+        expectedSizeHint: Long,
+        expectedEtag: String,
+        onResponseMeta: (etag: String, totalBytes: Long) -> Unit,
+        onProgress: (downloadedBytes: Long, totalBytes: Long, speedBytesPerSec: Long, isResuming: Boolean) -> Unit
     ) {
-        val conn = openRedirectedConnection(urlString, acceptJson = false)
+        val existingBytes = if (target.exists()) target.length().coerceAtLeast(0L) else 0L
+        if (expectedSizeHint > 0L && existingBytes == expectedSizeHint) {
+            onProgress(existingBytes, expectedSizeHint, 0L, false)
+            return
+        }
+
+        val requestRangeStart = if (existingBytes > 0L && (expectedSizeHint <= 0L || existingBytes < expectedSizeHint)) {
+            existingBytes
+        } else {
+            0L
+        }
+
+        val conn = openRedirectedConnection(
+            initialUrl = urlString,
+            acceptJson = false,
+            connectTimeoutMs = DOWNLOAD_CONNECT_TIMEOUT_MS,
+            readTimeoutMs = DOWNLOAD_READ_TIMEOUT_MS,
+            rangeStartBytes = requestRangeStart,
+            ifRangeEtag = if (requestRangeStart > 0L) expectedEtag else ""
+        )
+
         try {
             val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IllegalStateException("HTTP $code")
+            if (code == 416) {
+                val totalFrom416 = parseTotalFromContentRange(conn.getHeaderField("Content-Range"))
+                if (totalFrom416 > 0L && existingBytes == totalFrom416) {
+                    onProgress(existingBytes, totalFrom416, 0L, false)
+                    return
+                }
+                // Stored partial file is invalid/oversized; reset so the retry loop fetches cleanly from 0
+                target.delete()
+                throw IOException("Range not satisfiable; restarting download")
             }
-            val total = conn.contentLengthLong
-            var downloaded = 0L
-            var lastEmitBytes = 0L
-            val buf = ByteArray(16 * 1024)
-            conn.inputStream.use { input ->
-                FileOutputStream(target).use { output ->
+            if (code !in 200..299) {
+                throw IOException("HTTP $code")
+            }
+
+            val responseEtag = conn.getHeaderField("ETag").orEmpty().trim()
+            val contentRange = conn.getHeaderField("Content-Range")
+            val isPartial = code == HttpURLConnection.HTTP_PARTIAL &&
+                requestRangeStart > 0L &&
+                (contentRange.isNullOrBlank() || contentRange.trim().startsWith("bytes $requestRangeStart-"))
+
+            val totalBytes: Long = if (isPartial) {
+                val fromRange = parseTotalFromContentRange(contentRange)
+                when {
+                    fromRange > 0L -> fromRange
+                    conn.contentLengthLong > 0L -> requestRangeStart + conn.contentLengthLong
+                    else -> expectedSizeHint
+                }
+            } else {
+                when {
+                    conn.contentLengthLong > 0L -> conn.contentLengthLong
+                    else -> expectedSizeHint
+                }
+            }
+
+            onResponseMeta(responseEtag, totalBytes)
+
+            var downloaded = if (isPartial) requestRangeStart else 0L
+            val sessionStartBytes = downloaded
+            val sessionStartMs = System.currentTimeMillis()
+            var lastEmitBytes = downloaded
+            var lastEmitMs = sessionStartMs
+
+            onProgress(downloaded, totalBytes, 0L, isPartial)
+
+            val buf = ByteArray(DOWNLOAD_BUFFER_SIZE)
+            BufferedInputStream(conn.inputStream, DOWNLOAD_BUFFER_SIZE).use { input ->
+                FileOutputStream(target, /* append = */ isPartial).use { output ->
                     while (true) {
                         val read = input.read(buf)
                         if (read == -1) break
                         output.write(buf, 0, read)
                         downloaded += read
-                        if (downloaded - lastEmitBytes >= 64 * 1024 || (total > 0 && downloaded == total)) {
+
+                        val nowMs = System.currentTimeMillis()
+                        val bytesDelta = downloaded - lastEmitBytes
+                        val timeDelta = nowMs - lastEmitMs
+                        if (bytesDelta >= PROGRESS_EMIT_BYTES || timeDelta >= PROGRESS_EMIT_INTERVAL_MS || (totalBytes > 0L && downloaded >= totalBytes)) {
+                            val elapsedSec = ((nowMs - sessionStartMs).coerceAtLeast(1L)) / 1000.0
+                            val speed = ((downloaded - sessionStartBytes) / elapsedSec).toLong().coerceAtLeast(0L)
                             lastEmitBytes = downloaded
-                            onProgress(downloaded, total)
+                            lastEmitMs = nowMs
+                            onProgress(downloaded, totalBytes, speed, isPartial)
                         }
                     }
+                    output.flush()
                 }
             }
-            onProgress(downloaded, if (total > 0) total else downloaded)
+
+            if (totalBytes > 0L && downloaded < totalBytes) {
+                throw IOException("Incomplete download ($downloaded / $totalBytes)")
+            }
+            onProgress(downloaded, if (totalBytes > 0L) totalBytes else downloaded, 0L, isPartial)
         } finally {
             conn.disconnect()
         }
     }
 
-    private fun openRedirectedConnection(initialUrl: String, acceptJson: Boolean): HttpURLConnection {
+    private fun openRedirectedConnection(
+        initialUrl: String,
+        acceptJson: Boolean,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        rangeStartBytes: Long = 0L,
+        ifRangeEtag: String = ""
+    ): HttpURLConnection {
         var currentUrl = initialUrl
         repeat(6) {
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 useCaches = false
-                connectTimeout = 10_000
-                readTimeout = 18_000
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
                 setRequestProperty("User-Agent", "WKU-Audit-Android/${BuildConfig.VERSION_NAME}")
                 setRequestProperty("Cache-Control", "no-cache, no-store, max-age=0")
                 setRequestProperty("Pragma", "no-cache")
+                setRequestProperty("Accept-Encoding", "identity")
+                if (rangeStartBytes > 0L) {
+                    setRequestProperty("Range", "bytes=$rangeStartBytes-")
+                    if (ifRangeEtag.isNotBlank()) {
+                        setRequestProperty("If-Range", ifRangeEtag)
+                    }
+                }
                 if (acceptJson) {
                     setRequestProperty("Accept", "application/vnd.github+json")
                 }
@@ -664,14 +1080,14 @@ object AppUpdateManager {
                 val location = conn.getHeaderField("Location")
                 conn.disconnect()
                 if (location.isNullOrBlank()) {
-                    throw IllegalStateException("Empty redirect location")
+                    throw IOException("Empty redirect location")
                 }
                 currentUrl = URL(URL(currentUrl), location).toString()
             } else {
                 return conn
             }
         }
-        throw IllegalStateException("Too many redirects")
+        throw IOException("Too many redirects")
     }
 
     private fun currentTimeLabel(): String {

@@ -763,14 +763,16 @@ class AuditRepository(
 
     // --- SYSTEM SETTINGS & WORKSPACE SEEDING ---
 
-    fun observeSystemSettings(): Flow<SystemSettings> = flow {
+    fun observeSystemSettingsWithMeta(): Flow<Pair<SystemSettings, Boolean>> = flow {
         val uid = requireUid()
         emitAll(
             db.collection("system_settings").document("global")
                 .snapshots()
                 .map { snap ->
-                    snap.toObject(SystemSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    val exists = snap.exists()
+                    val obj = snap.toObject(SystemSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         ?: SystemSettings()
+                    obj to exists
                 }
                 .distinctUntilChanged()
                 .catch { error ->
@@ -786,6 +788,9 @@ class AuditRepository(
                 }
         )
     }.flowOn(Dispatchers.Default)
+
+    fun observeSystemSettings(): Flow<SystemSettings> =
+        observeSystemSettingsWithMeta().map { it.first }
 
     suspend fun saveSystemSettings(settings: SystemSettings): Result<Unit> {
         val path = "system_settings/global"
@@ -902,14 +907,153 @@ class AuditRepository(
     }
 
     /**
+     * Safely updates ONLY the supplied fields on `system_settings/global` so unrelated fields
+     * (vision, mission, objectives, plan, approved budget) are never accidentally overwritten.
+     */
+    suspend fun updateSystemSettingsFields(
+        fields: Map<String, Any>,
+        fallbackSettings: SystemSettings,
+        labelAmharic: String
+    ): Result<Unit> {
+        if (fields.isEmpty()) return Result.success(Unit)
+        val path = "system_settings/global"
+        return try {
+            val uid = requireUid()
+            val docRef = db.collection("system_settings").document("global")
+            val existingExists = if (OfflineFormSyncManager.isCurrentlyOnline()) {
+                runCatching { docRef.get().await().exists() }.getOrDefault(true)
+            } else {
+                true
+            }
+            if (existingExists) {
+                val updates = fields.toMutableMap().apply {
+                    put("updatedBy", uid)
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                OfflineFormSyncManager.updateDocument(
+                    db = db,
+                    collection = "system_settings",
+                    documentId = "global",
+                    updates = updates,
+                    labelAmharic = labelAmharic
+                )
+                Result.success(Unit)
+            } else {
+                saveSystemSettings(fallbackSettings)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateMissionVisionPlan(
+        vision: String,
+        mission: String,
+        objectives: String,
+        plan: String,
+        fallbackSettings: SystemSettings
+    ): Result<Unit> {
+        val cleanVision = vision.trim().take(2000)
+        val cleanMission = mission.trim().take(2000)
+        val cleanObjectives = objectives.trim().take(4000)
+        val cleanPlan = plan.trim().take(6000)
+        return updateSystemSettingsFields(
+            fields = mapOf(
+                "gibiGubaeVision" to cleanVision,
+                "gibiGubaeMission" to cleanMission,
+                "gibiGubaeObjectives" to cleanObjectives,
+                "gibiGubaePlan" to cleanPlan
+            ),
+            fallbackSettings = fallbackSettings.copy(
+                gibiGubaeVision = cleanVision,
+                gibiGubaeMission = cleanMission,
+                gibiGubaeObjectives = cleanObjectives,
+                gibiGubaePlan = cleanPlan
+            ),
+            labelAmharic = "የግቢ ጉባኤው ዓላማ፣ ራዕይ እና ተልዕኮ"
+        )
+    }
+
+    suspend fun updateGaBudget(
+        amount: Double,
+        minutesRef: String,
+        fallbackSettings: SystemSettings
+    ): Result<Unit> {
+        val safeAmount = amount.coerceAtLeast(0.0)
+        val cleanRef = minutesRef.trim().take(120)
+        return updateSystemSettingsFields(
+            fields = mapOf(
+                "gaApprovedBudget" to safeAmount,
+                "gaMinutesRef" to cleanRef
+            ),
+            fallbackSettings = fallbackSettings.copy(
+                gaApprovedBudget = safeAmount,
+                gaMinutesRef = cleanRef
+            ),
+            labelAmharic = "የጠቅላላ ጉባኤ በጀት"
+        )
+    }
+
+    suspend fun syncOwnerSettingsDefaults(
+        githubRepo: String?,
+        leaderName: String?,
+        fallbackSettings: SystemSettings
+    ): Result<Unit> {
+        val updates = mutableMapOf<String, Any>()
+        if (!githubRepo.isNullOrBlank()) {
+            updates["githubUpdateRepo"] = githubRepo.trim().take(200)
+        }
+        if (!leaderName.isNullOrBlank()) {
+            updates["leaderNamePlaceholder"] = leaderName.trim().take(120)
+        }
+        if (updates.isEmpty()) return Result.success(Unit)
+        return updateSystemSettingsFields(
+            fields = updates,
+            fallbackSettings = fallbackSettings.copy(
+                githubUpdateRepo = githubRepo?.trim()?.take(200)?.ifBlank { fallbackSettings.githubUpdateRepo }
+                    ?: fallbackSettings.githubUpdateRepo,
+                leaderNamePlaceholder = leaderName?.trim()?.take(120)?.ifBlank { fallbackSettings.leaderNamePlaceholder }
+                    ?: fallbackSettings.leaderNamePlaceholder
+            ),
+            labelAmharic = "የባለቤት ነባሪ ቅንብር"
+        )
+    }
+
+    suspend fun updateBreadPurposePhoto(
+        slot: String,
+        photoBase64: String,
+        fallbackSettings: SystemSettings
+    ): Result<Unit> {
+        val capped = com.example.utils.MediaAndExportUtils.capJoinedBase64Images(photoBase64, 345_000)
+        val fieldName = when (slot) {
+            "needy_support" -> "breadNeedySupportPhotoBase64"
+            "needy_feeding" -> "breadNeedyFeedingPhotoBase64"
+            else -> return Result.success(Unit)
+        }
+        return updateSystemSettingsFields(
+            fields = mapOf(fieldName to capped),
+            fallbackSettings = when (slot) {
+                "needy_support" -> fallbackSettings.copy(breadNeedySupportPhotoBase64 = capped)
+                else -> fallbackSettings.copy(breadNeedyFeedingPhotoBase64 = capped)
+            },
+            labelAmharic = "የጾም ዳቦ ዓላማ ፎቶ"
+        )
+    }
+
+    /**
      * Ensures `system_settings/global.ownerUid` is populated whenever the Owner opens the app,
      * so every member and visitor can deliver real-time form-submission notifications to the Owner.
+     * Never overwrites existing settings with default empty/zero values on offline cache miss.
      */
     suspend fun ensureOwnerUidInSettings(ownerUid: String, ownerEmail: String) {
         if (ownerUid.isBlank()) return
+        if (!OfflineFormSyncManager.isCurrentlyOnline()) return
         runCatching {
             val docRef = db.collection("system_settings").document("global")
-            val snap = docRef.get().await()
+            val snap = docRef.get(com.google.firebase.firestore.Source.SERVER).await()
             if (snap.exists()) {
                 val existingUid = snap.getString("ownerUid").orEmpty()
                 if (existingUid.isBlank()) {

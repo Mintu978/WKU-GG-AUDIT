@@ -860,14 +860,22 @@ private fun OwnerSettingsPanel(
     onPerformFreshStart: (options: FreshStartResetOptions, onCompleted: () -> Unit) -> Unit,
     onTransferOwnership: (targetUid: String, targetEmail: String, onTransferred: () -> Unit) -> Unit
 ) {
-    var fiscalYear by remember(settings) { mutableStateOf(settings.fiscalYear) }
-    var leaderTitle by remember(settings) { mutableStateOf(settings.leaderTitle) }
-    var leaderName by remember(settings) { mutableStateOf(settings.leaderNamePlaceholder) }
-    var gaBudget by remember(settings) { mutableStateOf(settings.gaApprovedBudget.toString()) }
-    var gaMinutes by remember(settings) { mutableStateOf(settings.gaMinutesRef) }
-    var pointsTarget by remember(settings) { mutableStateOf(settings.totalPlanPointsTarget.toString()) }
-    var breadTiers by remember(settings) { mutableStateOf(settings.breadPriceTiers) }
-    var customLogo by remember(settings) { mutableStateOf(settings.customLogoBase64) }
+    var fiscalYear by remember(settings.fiscalYear) { mutableStateOf(settings.fiscalYear) }
+    var leaderTitle by remember(settings.leaderTitle) { mutableStateOf(settings.leaderTitle) }
+    var leaderName by remember(settings.leaderNamePlaceholder) { mutableStateOf(settings.leaderNamePlaceholder) }
+    var gaBudget by remember(settings.gaApprovedBudget) {
+        mutableStateOf(
+            if (settings.gaApprovedBudget > 0.0) {
+                settings.gaApprovedBudget.toBigDecimal().stripTrailingZeros().toPlainString()
+            } else {
+                ""
+            }
+        )
+    }
+    var gaMinutes by remember(settings.gaMinutesRef) { mutableStateOf(settings.gaMinutesRef) }
+    var pointsTarget by remember(settings.totalPlanPointsTarget) { mutableStateOf(settings.totalPlanPointsTarget.toString()) }
+    var breadTiers by remember(settings.breadPriceTiers) { mutableStateOf(settings.breadPriceTiers) }
+    var customLogo by remember(settings.customLogoBase64) { mutableStateOf(settings.customLogoBase64) }
     var showOwnershipTransferDialog by remember { mutableStateOf(false) }
 
     val eligibleRecipients = remember(allUsers, profile.uid) {
@@ -910,10 +918,10 @@ private fun OwnerSettingsPanel(
                         fiscalYear = fiscalYear,
                         leaderTitle = leaderTitle,
                         leaderNamePlaceholder = leaderName,
-                        gaApprovedBudget = gaBudget.toDoubleOrNull() ?: 0.0,
+                        gaApprovedBudget = gaBudget.replace(",", "").trim().toDoubleOrNull() ?: settings.gaApprovedBudget,
                         gaMinutesRef = gaMinutes,
-                        totalPlanPointsTarget = pointsTarget.toDoubleOrNull() ?: 100.0,
-                        breadPriceTiers = breadTiers,
+                        totalPlanPointsTarget = pointsTarget.replace(",", "").trim().toDoubleOrNull() ?: settings.totalPlanPointsTarget,
+                        breadPriceTiers = breadTiers.ifBlank { settings.breadPriceTiers },
                         customLogoBase64 = customLogo,
                         monthlyPlanWindowEnabled = false
                     )

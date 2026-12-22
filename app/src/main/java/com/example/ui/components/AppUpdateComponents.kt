@@ -1,7 +1,10 @@
 package com.example.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -11,8 +14,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -28,25 +34,24 @@ import java.io.File
 import java.util.Locale
 
 /**
- * Lightweight post-startup & foreground update coordinator:
- * - Waits briefly after initial screen render so Frame 1 SurfaceSyncGroup stays smooth.
- * - Automatically checks GitHub Releases on launch and whenever the app returns to the foreground.
- * - Prompts the user with a clean Material 3 dialog offering 1-tap download & in-place install
- *   when a newer versionCode is published.
+ * Mandatory post-startup & foreground update gate:
+ * - Automatically checks GitHub Releases on launch and foreground resume.
+ * - Whenever a newer version exists (or is persisted as pending), blocks app usage with a clean,
+ *   non-dismissible full-screen update gate until the user downloads and installs the update.
+ * - Supports true resumable downloads (continues from exact byte after internet interruptions).
  */
 @Composable
 fun AutoAppUpdatePromptHost(settings: SystemSettings = SystemSettings()) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by AppUpdateManager.uiState.collectAsStateWithLifecycle()
-    val dismissedDialogCode by AppUpdateManager.dialogDismissedForCode.collectAsStateWithLifecycle()
 
     LaunchedEffect(
         settings.githubUpdateRepo,
         settings.latestApkDownloadUrl,
         settings.latestAppVersionCode
     ) {
-        kotlinx.coroutines.delay(1_600L)
+        kotlinx.coroutines.delay(900L)
         AppUpdateManager.checkForUpdatesIfDue(context, settings)
     }
 
@@ -72,124 +77,392 @@ fun AutoAppUpdatePromptHost(settings: SystemSettings = SystemSettings()) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    when (val state = uiState) {
-        is AppUpdateUiState.UpdateAvailable -> {
-            if (dismissedDialogCode != state.info.versionCode) {
-                AlertDialog(
-                    onDismissRequest = { AppUpdateManager.dismissDialogFor(state.info.versionCode) },
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Filled.Download,
-                            contentDescription = null,
-                            tint = AuditSapphire
-                        )
-                    },
-                    title = {
-                        Text(
-                            text = "አዲስ ማዘመኛ ዝግጁ ነው (v${state.info.versionName})",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "አሁን ያለው ስሪት፡ v${AppUpdateManager.installedVersionName()} (build ${AppUpdateManager.installedVersionCode()}) → አዲስ ስሪት፡ v${state.info.versionName} (build ${state.info.versionCode})",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            val sizeLabel = formatBytesLabel(state.info.apkSizeBytes)
-                            if (sizeLabel.isNotBlank()) {
-                                Text(
-                                    text = "የፋይል መጠን፡ $sizeLabel",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = AuditSapphire
+    if (AppUpdateManager.isMandatoryState(uiState)) {
+        MandatoryUpdateGate(
+            state = uiState,
+            onStartOrResume = { info -> AppUpdateManager.startDownloadAndInstall(context, info) },
+            onOpenPermission = { AppUpdateManager.openUnknownSourcesSettings(context) },
+            onInstallApk = { apkPath -> AppUpdateManager.launchApkInstaller(context, File(apkPath)) },
+            onOpenBrowser = { url -> AppUpdateManager.openDownloadUrlInBrowser(context, url) }
+        )
+    }
+}
+
+@Composable
+private fun MandatoryUpdateGate(
+    state: AppUpdateUiState,
+    onStartOrResume: (com.example.utils.AppUpdateInfo) -> Unit,
+    onOpenPermission: () -> Unit,
+    onInstallApk: (String) -> Unit,
+    onOpenBrowser: (String) -> Unit
+) {
+    // Block back-button dismissal so mandatory updates cannot be skipped
+    BackHandler(enabled = true) {}
+
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false
+        )
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("mandatory_update_gate")
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 4.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 460.dp)
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        val accentColor = when (state) {
+                            is AppUpdateUiState.ReadyToInstall -> ComplianceEmerald
+                            is AppUpdateUiState.PermissionRequired -> HeritageGold
+                            is AppUpdateUiState.SignatureMismatchWarning,
+                            is AppUpdateUiState.Error -> AlertCrimson
+                            else -> AuditSapphire
+                        }
+                        val icon = when (state) {
+                            is AppUpdateUiState.ReadyToInstall -> Icons.Filled.CheckCircle
+                            is AppUpdateUiState.PermissionRequired -> Icons.Filled.Shield
+                            is AppUpdateUiState.SignatureMismatchWarning,
+                            is AppUpdateUiState.Error -> Icons.Filled.Warning
+                            else -> Icons.Filled.Download
+                        }
+
+                        Surface(
+                            shape = CircleShape,
+                            color = accentColor.copy(alpha = 0.14f),
+                            modifier = Modifier.size(68.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = "አስገዳጅ የመተግበሪያ ማዘመኛ",
+                                    tint = accentColor,
+                                    modifier = Modifier.size(34.dp)
                                 )
                             }
-                            if (state.info.releaseNotes.isNotBlank()) {
+                        }
+
+                        StatusPill(
+                            text = "አስገዳጅ ማዘመኛ",
+                            containerColor = accentColor.copy(alpha = 0.14f),
+                            contentColor = accentColor
+                        )
+
+                        when (state) {
+                            is AppUpdateUiState.UpdateAvailable -> {
+                                val hasResume = state.resumeBytes > 0L
+                                val resumePct = if (state.info.apkSizeBytes > 0L) {
+                                    ((state.resumeBytes * 100L) / state.info.apkSizeBytes).toInt().coerceIn(0, 99)
+                                } else 0
                                 Text(
-                                    text = state.info.releaseNotes,
+                                    text = "አዲስ ስሪት v${state.info.versionName} ዝግጁ ነው",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = "መተግበሪያውን ለመጠቀም ይህንን ማዘመኛ መጫን ግዴታ ነው። የቀደሙ መረጃዎችዎ፣ በጀትዎ እና ቅጾችዎ ሳይጠፉ በቦታው ይዘምናል።",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                                UpdateMetaSummary(
+                                    currentVersion = "v${AppUpdateManager.installedVersionName()}",
+                                    newVersion = "v${state.info.versionName}",
+                                    sizeBytes = state.info.apkSizeBytes,
+                                    releaseNotes = state.info.releaseNotes
+                                )
+                                if (hasResume) {
+                                    Text(
+                                        text = "ቀድሞ የወረደው (${formatBytesLabel(state.resumeBytes)} • $resumePct%) ተቀምጧል — ከቆመበት ይቀጥላል።",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = ComplianceEmerald,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                                Button(
+                                    onClick = { onStartOrResume(state.info) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 52.dp)
+                                        .testTag("auto_update_dialog_install_button")
+                                ) {
+                                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(20.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(if (hasResume) "ቀጥል / Resume ($resumePct%)" else "አዘምን / Update")
+                                }
+                            }
+
+                            is AppUpdateUiState.Downloading -> {
+                                Text(
+                                    text = if (state.isResuming) {
+                                        "ከቆመበት በመቀጠል ላይ... (v${state.info.versionName})"
+                                    } else {
+                                        "v${state.info.versionName} በመውረድ ላይ..."
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
+                                if (state.totalBytes > 0L) {
+                                    LinearProgressIndicator(
+                                        progress = { (state.progressPercent / 100f).coerceIn(0f, 1f) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(10.dp)
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "${formatBytesLabel(state.downloadedBytes)} / ${formatBytesLabel(state.totalBytes)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "${state.progressPercent}%",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AuditSapphire
+                                        )
+                                    }
+                                } else {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(10.dp)
+                                    )
+                                    Text(
+                                        text = formatBytesLabel(state.downloadedBytes),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = AuditSapphire
+                                    )
+                                }
+                                val speedLabel = formatSpeedLabel(state.speedBytesPerSec)
+                                Text(
+                                    text = if (speedLabel.isNotBlank()) {
+                                        "ፍጥነት፡ $speedLabel • ኢንተርኔት ቢቋረጥ ከቆመበት ይቀጥላል"
+                                    } else {
+                                        "ኢንተርኔት ቢቋረጥ የወረደው ሳይጠፋ ከቆመበት ይቀጥላል"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
                                 )
                             }
-                        }
-                    },
-                    confirmButton = {
-                        Button(
-                            onClick = { AppUpdateManager.startDownloadAndInstall(context, state.info) },
-                            modifier = Modifier.testTag("auto_update_dialog_install_button")
-                        ) {
-                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("አዘምን / Update")
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(
-                            onClick = { AppUpdateManager.dismissDialogFor(state.info.versionCode) },
-                            modifier = Modifier.testTag("auto_update_dialog_later_button")
-                        ) {
-                            Text("በኋላ / Later")
+
+                            is AppUpdateUiState.PermissionRequired -> {
+                                Text(
+                                    text = "ማዘመኛ ለመጫን ፍቃድ ያስፈልጋል",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = "\"Allow from this source\" ፍቃድ አንድ ጊዜ ከከፈቱ በኋላ ሲመለሱ ማዘመኛው በራስ-ሰር ይወርዳል እና ይጫናል።",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                                Button(
+                                    onClick = onOpenPermission,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 52.dp)
+                                ) {
+                                    Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(20.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("ፍቃድ ክፈት / Allow Install")
+                                }
+                            }
+
+                            is AppUpdateUiState.ReadyToInstall -> {
+                                Text(
+                                    text = "v${state.info.versionName} ለመጫን ዝግጁ ነው",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ComplianceEmerald,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = "መተግበሪያው እና መረጃዎችዎ ሳይሰረዙ አዲሱን ስሪት ለመጫን ከታች «ጫን / Install» የሚለውን ይጫኑ።",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                                Button(
+                                    onClick = { onInstallApk(state.apkPath) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ComplianceEmerald),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 52.dp)
+                                        .testTag("mandatory_update_install_apk_button")
+                                ) {
+                                    Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(20.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("ጫን / Install")
+                                }
+                            }
+
+                            is AppUpdateUiState.SignatureMismatchWarning -> {
+                                Text(
+                                    text = "የደህንነት ቁልፍ ልዩነት ተገኝቷል",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AlertCrimson,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = "የተጫነው መተግበሪያ በሌላ ቁልፍ ስለተፈረመ (${state.installedSha1.take(11)} ≠ ${state.downloadedSha1.take(11)}) አዲሱን ለመጫን አሁን ያለውን አንድ ጊዜ ማጥፋት ሊያስፈልግ ይችላል።",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    textAlign = TextAlign.Center
+                                )
+                                Button(
+                                    onClick = { onInstallApk(state.apkPath) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 52.dp)
+                                ) {
+                                    Text("ጫን / ሞክር")
+                                }
+                            }
+
+                            is AppUpdateUiState.Error -> {
+                                val pending = state.pendingInfo
+                                Text(
+                                    text = if (state.downloadedBytes > 0L) {
+                                        "ማውረድ ተቋርጧል (${state.progressPercent}%)"
+                                    } else {
+                                        "ማውረድ አልተሳካም"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AlertCrimson,
+                                    textAlign = TextAlign.Center
+                                )
+                                if (state.totalBytes > 0L && state.downloadedBytes > 0L) {
+                                    LinearProgressIndicator(
+                                        progress = { (state.progressPercent / 100f).coerceIn(0f, 1f) },
+                                        color = HeritageGold,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(10.dp)
+                                    )
+                                    Text(
+                                        text = "${formatBytesLabel(state.downloadedBytes)} / ${formatBytesLabel(state.totalBytes)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = state.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                                if (pending != null) {
+                                    Button(
+                                        onClick = { onStartOrResume(pending) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 52.dp)
+                                            .testTag("mandatory_update_resume_button")
+                                    ) {
+                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(20.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            if (state.downloadedBytes > 0L) {
+                                                "ቀጥል / Resume (${state.progressPercent}%)"
+                                            } else {
+                                                "እንደገና ሞክር / Retry"
+                                            }
+                                        )
+                                    }
+                                }
+                                if (state.fallbackDownloadUrl.isNotBlank()) {
+                                    TextButton(
+                                        onClick = { onOpenBrowser(state.fallbackDownloadUrl) }
+                                    ) {
+                                        Text("በብራውዘር አውርድ")
+                                    }
+                                }
+                            }
+
+                            else -> Unit
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateMetaSummary(
+    currentVersion: String,
+    newVersion: String,
+    sizeBytes: Long,
+    releaseNotes: String
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(14.dp)
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("ስሪት", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("$currentVersion → $newVersion", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            }
+            val sizeLabel = formatBytesLabel(sizeBytes)
+            if (sizeLabel.isNotBlank()) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("የፋይል መጠን", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(sizeLabel, style = MaterialTheme.typography.labelLarge, color = AuditSapphire, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (releaseNotes.isNotBlank()) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                Text(
+                    text = releaseNotes,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
-
-        is AppUpdateUiState.PermissionRequired -> {
-            AlertDialog(
-                onDismissRequest = { AppUpdateManager.resetState() },
-                icon = { Icon(Icons.Filled.Shield, contentDescription = null, tint = HeritageGold) },
-                title = { Text("ማዘመኛ ለመጫን ፍቃድ ያስፈልጋል") },
-                text = {
-                    Text(
-                        text = "\"Allow from this source\" ፍቃድ አንድ ጊዜ ከከፈቱ በኋላ ሲመለሱ ማዘመኛው በራስ-ሰር ይወርዳል እና ይጫናል።",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                },
-                confirmButton = {
-                    Button(onClick = { AppUpdateManager.openUnknownSourcesSettings(context) }) {
-                        Text("ፍቃድ ክፈት")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { AppUpdateManager.resetState() }) {
-                        Text("ዝጋ")
-                    }
-                }
-            )
-        }
-
-        is AppUpdateUiState.ReadyToInstall -> {
-            AlertDialog(
-                onDismissRequest = { AppUpdateManager.resetState() },
-                icon = { Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = ComplianceEmerald) },
-                title = { Text("v${state.info.versionName} ለመጫን ዝግጁ ነው") },
-                text = {
-                    Text(
-                        text = "አዲሱን የመተግበሪያ ስሪት ሳይሰረዝ ለማዘመን ከታች \"ጫን / Install\" የሚለውን ይጫኑ።",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = { AppUpdateManager.launchApkInstaller(context, File(state.apkPath)) },
-                        colors = ButtonDefaults.buttonColors(containerColor = ComplianceEmerald)
-                    ) {
-                        Text("ጫን / Install")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { AppUpdateManager.resetState() }) {
-                        Text("ዝጋ")
-                    }
-                }
-            )
-        }
-
-        else -> Unit
     }
 }
 
@@ -197,11 +470,9 @@ fun AutoAppUpdatePromptHost(settings: SystemSettings = SystemSettings()) {
 fun AppUpdateStatusBanner(settings: SystemSettings) {
     val context = LocalContext.current
     val uiState by AppUpdateManager.uiState.collectAsStateWithLifecycle()
-    val dismissedCode by AppUpdateManager.bannerDismissedForCode.collectAsStateWithLifecycle()
 
     when (val state = uiState) {
         is AppUpdateUiState.UpdateAvailable -> {
-            if (dismissedCode == state.info.versionCode) return
             Surface(
                 color = AuditSapphire.copy(alpha = 0.12f),
                 border = BorderStroke(1.dp, AuditSapphire.copy(alpha = 0.4f)),
@@ -210,99 +481,31 @@ fun AppUpdateStatusBanner(settings: SystemSettings) {
                     .padding(horizontal = 12.dp, vertical = 6.dp)
                     .testTag("app_update_banner")
             ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.padding(12.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Download,
-                            contentDescription = null,
-                            tint = AuditSapphire
+                    Icon(Icons.Filled.Download, contentDescription = null, tint = AuditSapphire)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "አስገዳጅ ማዘመኛ (v${state.info.versionName})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = AuditSapphire
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "አዲስ የመተግበሪያ ማዘመኛ ዝግጁ ነው (v${state.info.versionName})",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = AuditSapphire
-                            )
-                            val sizeLabel = formatBytesLabel(state.info.apkSizeBytes)
-                            val subtitle = listOfNotNull(
-                                state.info.releaseNotes.takeIf { it.isNotBlank() },
-                                sizeLabel.takeIf { it.isNotBlank() }?.let { "መጠን፡ $it" }
-                            ).joinToString(" • ")
-                            if (subtitle.isNotBlank()) {
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                        val sizeLabel = formatBytesLabel(state.info.apkSizeBytes)
+                        if (sizeLabel.isNotBlank()) {
+                            Text("መጠን፡ $sizeLabel", style = MaterialTheme.typography.labelSmall)
                         }
                     }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
+                    Button(
+                        onClick = { AppUpdateManager.startDownloadAndInstall(context, state.info) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("app_update_now_button")
                     ) {
-                        Button(
-                            onClick = { AppUpdateManager.startDownloadAndInstall(context, state.info) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 44.dp)
-                                .testTag("app_update_now_button")
-                        ) {
-                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("አዘምን (ሳይሰረዝ)")
-                        }
-                        OutlinedButton(
-                            onClick = { AppUpdateManager.dismissBannerFor(state.info.versionCode) },
-                            modifier = Modifier.heightIn(min = 44.dp)
-                        ) {
-                            Text("በኋላ")
-                        }
-                    }
-                }
-            }
-        }
-
-        is AppUpdateUiState.PermissionRequired -> {
-            Surface(
-                color = HeritageGold.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.5f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(12.dp)
-                ) {
-                    Text(
-                        text = "ማዘመኛ ለመጫን ፍቃድ ያስፈልጋል",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = HeritageGold
-                    )
-                    Text(
-                        text = "\"Allow from this source\" ፍቃድ አንድ ጊዜ ከከፈቱ መተግበሪያው በቀጥታ ይዘምናል።",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { AppUpdateManager.openUnknownSourcesSettings(context) },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("ፍቃድ ክፈት")
-                        }
-                        OutlinedButton(onClick = { AppUpdateManager.resetState() }) {
-                            Text("ዝጋ")
-                        }
+                        Text(if (state.resumeBytes > 0L) "ቀጥል" else "አዘምን")
                     }
                 }
             }
@@ -326,7 +529,7 @@ fun AppUpdateStatusBanner(settings: SystemSettings) {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "WKU Audit v${state.info.versionName} በመውረድ ላይ...",
+                            text = if (state.isResuming) "ከቆመበት በመቀጠል ላይ..." else "WKU Audit v${state.info.versionName} በመውረድ ላይ...",
                             style = MaterialTheme.typography.labelLarge,
                             color = AuditSapphire
                         )
@@ -362,15 +565,15 @@ fun AppUpdateStatusBanner(settings: SystemSettings) {
                     modifier = Modifier.padding(12.dp)
                 ) {
                     Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = ComplianceEmerald)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "v${state.info.versionName} ወርዷል — ለማዘመን ዝግጁ ነው",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = ComplianceEmerald
-                        )
-                    }
+                    Text(
+                        text = "v${state.info.versionName} ወርዷል — ለማዘመን ዝግጁ ነው",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ComplianceEmerald,
+                        modifier = Modifier.weight(1f)
+                    )
                     Button(
-                        onClick = { AppUpdateManager.launchApkInstaller(context, File(state.apkPath)) }
+                        onClick = { AppUpdateManager.launchApkInstaller(context, File(state.apkPath)) },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text("ጫን")
                     }
@@ -378,48 +581,7 @@ fun AppUpdateStatusBanner(settings: SystemSettings) {
             }
         }
 
-        is AppUpdateUiState.SignatureMismatchWarning -> {
-            Surface(
-                color = AlertCrimson.copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.45f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(12.dp)
-                ) {
-                    Text(
-                        text = "የመተግበሪያው የደህንነት ቁልፍ ልዩነት ተገኝቷል",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = AlertCrimson
-                    )
-                    Text(
-                        text = "የተጫነው መተግበሪያ በሌላ ቁልፍ ስለተፈረመ (${state.installedSha1.take(11)} ≠ ${state.downloadedSha1.take(11)}) አዲሱን ቁልፍ ለመቀበል አሁን ያለውን አንድ ጊዜ ማጥፋት ሊያስፈልግ ይችላል። ከዚያ በኋላ ሁሉም ማዘመኛ በቀጥታ ይጫናል።",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { AppUpdateManager.launchApkInstaller(context, File(state.apkPath)) },
-                            colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("ጫን / ሞክር")
-                        }
-                        OutlinedButton(onClick = { AppUpdateManager.resetState() }) {
-                            Text("ዝጋ")
-                        }
-                    }
-                }
-            }
-        }
-
-        AppUpdateUiState.Idle,
-        AppUpdateUiState.Checking,
-        is AppUpdateUiState.UpToDate,
-        is AppUpdateUiState.Error -> Unit
+        else -> Unit
     }
 }
 
@@ -517,7 +679,7 @@ fun AppVersionAndUpdateCard(settings: SystemSettings) {
                 ) {
                     Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("v${state.info.versionName} አዘምን (ሳይሰረዝ)")
+                    Text(if (state.resumeBytes > 0L) "v${state.info.versionName} ቀጥል / Resume" else "v${state.info.versionName} አዘምን (ሳይሰረዝ)")
                 }
                 Spacer(modifier = Modifier.height(8.dp))
             }
@@ -563,6 +725,17 @@ fun AppVersionAndUpdateCard(settings: SystemSettings) {
                     style = MaterialTheme.typography.bodySmall,
                     color = AlertCrimson
                 )
+                state.pendingInfo?.let { pending ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Button(
+                        onClick = { AppUpdateManager.startDownloadAndInstall(context, pending) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text(if (state.downloadedBytes > 0L) "ቀጥል / Resume (${state.progressPercent}%)" else "እንደገና ሞክር")
+                    }
+                }
                 if (state.fallbackDownloadUrl.isNotBlank()) {
                     TextButton(
                         onClick = { AppUpdateManager.openDownloadUrlInBrowser(context, state.fallbackDownloadUrl) }
@@ -610,5 +783,15 @@ private fun formatBytesLabel(bytes: Long): String {
         String.format(Locale.US, "%.1f MB", mb)
     } else {
         "${bytes / 1024L} KB"
+    }
+}
+
+private fun formatSpeedLabel(bytesPerSec: Long): String {
+    if (bytesPerSec <= 0L) return ""
+    val mb = bytesPerSec / (1024.0 * 1024.0)
+    return if (mb >= 1.0) {
+        String.format(Locale.US, "%.1f MB/s", mb)
+    } else {
+        "${(bytesPerSec / 1024L).coerceAtLeast(1L)} KB/s"
     }
 }

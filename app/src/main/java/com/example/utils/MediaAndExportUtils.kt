@@ -441,7 +441,7 @@ object MediaAndExportUtils {
         val sizeBytes: Long
     )
 
-    fun decodeScaledBitmapForAi(context: Context, uri: Uri, maxDim: Int = 1440): Bitmap? {
+    fun decodeScaledBitmapForAi(context: Context, uri: Uri, maxDim: Int = 1024): Bitmap? {
         return try {
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use { stream ->

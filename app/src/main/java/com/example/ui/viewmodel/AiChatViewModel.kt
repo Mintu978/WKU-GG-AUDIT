@@ -27,15 +27,27 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.Locale
 import java.util.UUID
+import javax.net.ssl.SSLException
 
 private const val TAG = "AiChatViewModel"
-private const val FIRST_ATTEMPT_TIMEOUT_MS = 18_000L
-private const val SECOND_ATTEMPT_TIMEOUT_MS = 17_000L
-private const val FINAL_ATTEMPT_TIMEOUT_MS = 22_000L
+private const val FIRST_CHUNK_FAST_TIMEOUT_MS = 22_000L
+private const val FIRST_CHUNK_SMART_TIMEOUT_MS = 18_000L
+private const val STREAM_IDLE_TIMEOUT_MS = 18_000L
+private const val MAX_TOTAL_STREAM_MS = 55_000L
+private const val APP_CHECK_REFRESH_TIMEOUT_MS = 15_000L
+private const val STREAM_UI_THROTTLE_MS = 55L
+private const val MAX_HISTORY_MESSAGES = 10
+private const val MAX_HISTORY_CHARS = 2_500
+private const val MAX_MODEL_CACHE_SIZE = 8
 private const val MAX_PENDING_ATTACHMENTS = 4
-private const val MAX_TOTAL_ATTACHMENT_BYTES = 15L * 1024L * 1024L
+private const val MAX_TOTAL_ATTACHMENT_BYTES = 12L * 1024L * 1024L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -209,7 +221,7 @@ private val RESTRICTED_EOTC_WEB_SEARCH_PROMPT = """
 data class AiChatUiState(
     val messages: List<ChatMessage> = emptyList(),
     val selectedRole: AiAssistantRole = AiAssistantRole.EOTC_THEOLOGY,
-    val selectedModel: AiModelOption = AiModelOption.SMART,
+    val selectedModel: AiModelOption = AiModelOption.FAST,
     val useWebSearch: Boolean = false,
     val isRestrictedChurchWebSearchOnly: Boolean = false,
     val pendingAttachments: List<AiAttachment> = emptyList(),
@@ -221,7 +233,7 @@ class AiChatViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(AiChatUiState())
     val uiState: StateFlow<AiChatUiState> = _uiState.asStateFlow()
 
-    private val modelCache = mutableMapOf<String, GenerativeModel>()
+    private val modelCache = LinkedHashMap<String, GenerativeModel>(MAX_MODEL_CACHE_SIZE, 0.75f, true)
     private var activeJob: Job? = null
 
     fun configureAccessMode(hasFullAccess: Boolean) {
@@ -249,39 +261,79 @@ class AiChatViewModel : ViewModel() {
     ): GenerativeModel {
         val safeContext = if (restrictedChurchWebSearchOnly) "" else portalContextSummary
         val cacheKey = "$modelId|$thinkingLevel|${role.name}|web=$useWebSearch|restricted=$restrictedChurchWebSearchOnly|${safeContext.hashCode()}"
-        return modelCache.getOrPut(cacheKey) {
-            val combinedInstruction = if (restrictedChurchWebSearchOnly) {
-                RESTRICTED_EOTC_WEB_SEARCH_PROMPT
-            } else {
-                buildString {
-                    append(role.systemPrompt)
-                    if (safeContext.isNotBlank()) {
-                        append("\n\nLive WKU Audit Portal Snapshot (non-sensitive operational totals only):\n")
-                        append(safeContext)
-                    }
+        modelCache[cacheKey]?.let { return it }
+        val combinedInstruction = if (restrictedChurchWebSearchOnly) {
+            RESTRICTED_EOTC_WEB_SEARCH_PROMPT
+        } else {
+            buildString {
+                append(role.systemPrompt)
+                if (safeContext.isNotBlank()) {
+                    append("\n\nLive WKU Audit Portal Snapshot (non-sensitive operational totals only):\n")
+                    append(safeContext.take(3_500))
                 }
             }
-            Firebase.ai.generativeModel(
-                modelName = modelId,
-                generationConfig = generationConfig {
-                    thinkingConfig = thinkingConfig {
-                        this.thinkingLevel = thinkingLevel
-                    }
-                },
-                tools = if (useWebSearch) listOf(Tool.googleSearch()) else null,
-                systemInstruction = content { text(combinedInstruction) }
-            )
         }
+        val created = Firebase.ai.generativeModel(
+            modelName = modelId,
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    this.thinkingLevel = thinkingLevel
+                }
+            },
+            tools = if (useWebSearch) listOf(Tool.googleSearch()) else null,
+            systemInstruction = content { text(combinedInstruction) }
+        )
+        if (modelCache.size >= MAX_MODEL_CACHE_SIZE) {
+            val eldestKey = modelCache.entries.firstOrNull()?.key
+            if (eldestKey != null) modelCache.remove(eldestKey)
+        }
+        modelCache[cacheKey] = created
+        return created
+    }
+
+    private fun isNetworkOfflineError(e: Throwable): Boolean {
+        val chain = generateSequence(e) { it.cause }.take(6).toList()
+        if (chain.any {
+                it is UnknownHostException ||
+                    it is ConnectException ||
+                    it is NoRouteToHostException
+            }
+        ) {
+            return true
+        }
+        val msg = chain.joinToString(" ") { it.message.orEmpty() }.lowercase(Locale.US)
+        return "unable to resolve host" in msg ||
+            "no address associated" in msg ||
+            "network is unreachable" in msg ||
+            "failed to connect" in msg ||
+            "connection refused" in msg ||
+            "internet" in msg && "no " in msg
+    }
+
+    private fun isTransientNetworkDrop(e: Throwable): Boolean {
+        val chain = generateSequence(e) { it.cause }.take(6).toList()
+        if (chain.any { it is SocketTimeoutException || it is SSLException || it is IOException }) {
+            return !isNetworkOfflineError(e)
+        }
+        val msg = chain.joinToString(" ") { it.message.orEmpty() }.lowercase(Locale.US)
+        return "connection reset" in msg ||
+            "broken pipe" in msg ||
+            "software caused connection abort" in msg ||
+            "unexpected end of stream" in msg ||
+            "eof" in msg ||
+            "socket timeout" in msg
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (isNetworkOfflineError(e)) return false
         val message = e.message.orEmpty().lowercase(Locale.US)
         if ("app check" in message || "appcheck" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
             return false
         }
         return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-            TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+            TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message } ||
+            isTransientNetworkDrop(e)
     }
 
     private fun isLikelyGroundingToolError(e: Exception): Boolean {
@@ -290,13 +342,41 @@ class AiChatViewModel : ViewModel() {
             "googlesearch" in msg ||
             "grounding" in msg ||
             "search tool" in msg ||
-            "quota" in msg ||
             "billing" in msg
     }
 
     private fun isAppCheckTokenError(e: Exception): Boolean {
         val msg = e.message.orEmpty().lowercase(Locale.US)
         return "app check" in msg || "appcheck" in msg || "token is invalid" in msg
+    }
+
+    private fun buildCompactAlternatingHistory(priorMessages: List<ChatMessage>): List<Content> {
+        val trimmed = priorMessages
+            .filter { !it.isError && it.text.isNotBlank() }
+            .takeLast(MAX_HISTORY_MESSAGES)
+        if (trimmed.isEmpty()) return emptyList()
+        // Drop leading model messages because Gemini requires history to start with a user turn.
+        val fromFirstUser = trimmed.dropWhile { !it.isUser }
+        if (fromFirstUser.isEmpty()) return emptyList()
+        val merged = mutableListOf<Pair<Boolean, String>>()
+        for (msg in fromFirstUser) {
+            val safeText = msg.text.trim().take(MAX_HISTORY_CHARS)
+            if (merged.isNotEmpty() && merged.last().first == msg.isUser) {
+                val prev = merged.removeAt(merged.lastIndex)
+                merged.add(msg.isUser to (prev.second + "\n" + safeText).takeLast(MAX_HISTORY_CHARS))
+            } else {
+                merged.add(msg.isUser to safeText)
+            }
+        }
+        // History must end with a model turn before sending the next user turn.
+        while (merged.isNotEmpty() && merged.last().first) {
+            merged.removeAt(merged.lastIndex)
+        }
+        return merged.map { (isUser, body) ->
+            content(role = if (isUser) "user" else "model") {
+                text(body)
+            }
+        }
     }
 
     fun selectRole(role: AiAssistantRole) {
@@ -328,7 +408,7 @@ class AiChatViewModel : ViewModel() {
         }
         val projectedBytes = current.sumOf { it.sizeBytes } + attachment.sizeBytes
         if (projectedBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
-            return "ጠቅላላ የፋይሎች መጠን ከ15 ሜ.ባ በላይ መሆን የለበትም።"
+            return "ጠቅላላ የፋይሎች መጠን ከ12 ሜ.ባ በላይ መሆን የለበትም።"
         }
         _uiState.update { it.copy(pendingAttachments = it.pendingAttachments + attachment) }
         return null
@@ -397,12 +477,7 @@ class AiChatViewModel : ViewModel() {
 
         activeJob = viewModelScope.launch {
             try {
-                val history = priorMessages.map { msg ->
-                    content(role = if (msg.isUser) "user" else "model") {
-                        text(msg.text)
-                    }
-                }
-
+                val history = buildCompactAlternatingHistory(priorMessages)
                 val userContent = buildMultimodalUserContent(effectivePrompt, attachmentsToSend)
 
                 data class StreamResult(
@@ -421,7 +496,7 @@ class AiChatViewModel : ViewModel() {
                         modelId = spec.modelId,
                         thinkingLevel = spec.thinkingLevel,
                         role = if (restrictedOnly) AiAssistantRole.EOTC_THEOLOGY else currentSnapshot.selectedRole,
-                        useWebSearch = if (restrictedOnly) true else enableWebSearch,
+                        useWebSearch = enableWebSearch,
                         restrictedChurchWebSearchOnly = restrictedOnly,
                         portalContextSummary = if (restrictedOnly) "" else portalContextSummary
                     )
@@ -429,45 +504,82 @@ class AiChatViewModel : ViewModel() {
                     val buffer = StringBuilder()
                     val collectedSources = LinkedHashMap<String, GroundedSource>()
                     var searchTriggered = false
+                    var lastChunkEpochMs = System.currentTimeMillis()
+                    var lastUiEmitEpochMs = 0L
+                    val startedEpochMs = lastChunkEpochMs
 
-                    withTimeout(spec.timeoutMs) {
-                        chat.sendMessageStream(userContent).collect { chunk ->
-                            val chunkText = chunk.text.orEmpty()
-                            if (chunkText.isNotEmpty()) {
-                                buffer.append(chunkText)
-                                _uiState.update { state ->
-                                    state.copy(
-                                        streamState = ChatStreamState.Streaming(buffer.toString())
-                                    )
-                                }
-                            }
-                            val grounding = chunk.candidates.firstOrNull()?.groundingMetadata
-                            if (grounding != null) {
-                                if (grounding.webSearchQueries.isNotEmpty()) {
-                                    searchTriggered = true
-                                }
-                                grounding.groundingChunks.forEach { gc ->
-                                    val web = gc.web
-                                    val uri = web?.uri.orEmpty()
-                                    if (uri.startsWith("http://") || uri.startsWith("https://")) {
-                                        searchTriggered = true
-                                        collectedSources.putIfAbsent(
-                                            uri,
-                                            GroundedSource(
-                                                title = web?.title?.takeIf { it.isNotBlank() }
-                                                    ?: web?.domain?.takeIf { it.isNotBlank() }
-                                                    ?: "የድረ-ገጽ ምንጭ",
-                                                uri = uri,
-                                                domain = web?.domain.orEmpty()
+                    try {
+                        withTimeout(MAX_TOTAL_STREAM_MS) {
+                            chat.sendMessageStream(userContent).collect { chunk ->
+                                val nowMs = System.currentTimeMillis()
+                                val chunkText = chunk.text.orEmpty()
+                                if (chunkText.isNotEmpty()) {
+                                    buffer.append(chunkText)
+                                    lastChunkEpochMs = nowMs
+                                    if (nowMs - lastUiEmitEpochMs >= STREAM_UI_THROTTLE_MS) {
+                                        lastUiEmitEpochMs = nowMs
+                                        _uiState.update { state ->
+                                            state.copy(
+                                                streamState = ChatStreamState.Streaming(buffer.toString())
                                             )
-                                        )
+                                        }
+                                    }
+                                } else if (buffer.isEmpty() && nowMs - startedEpochMs > spec.timeoutMs) {
+                                    throw SocketTimeoutException("Timed out waiting for first AI response byte")
+                                } else if (buffer.isNotEmpty() && nowMs - lastChunkEpochMs > STREAM_IDLE_TIMEOUT_MS) {
+                                    throw SocketTimeoutException("AI stream stalled")
+                                }
+                                val grounding = chunk.candidates.firstOrNull()?.groundingMetadata
+                                if (grounding != null) {
+                                    if (grounding.webSearchQueries.isNotEmpty()) {
+                                        searchTriggered = true
+                                    }
+                                    grounding.groundingChunks.forEach { gc ->
+                                        val web = gc.web
+                                        val uri = web?.uri.orEmpty()
+                                        if (uri.startsWith("http://") || uri.startsWith("https://")) {
+                                            searchTriggered = true
+                                            collectedSources.putIfAbsent(
+                                                uri,
+                                                GroundedSource(
+                                                    title = web?.title?.takeIf { it.isNotBlank() }
+                                                        ?: web?.domain?.takeIf { it.isNotBlank() }
+                                                        ?: "የድረ-ገጽ ምንጭ",
+                                                    uri = uri,
+                                                    domain = web?.domain.orEmpty()
+                                                )
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
+                    } catch (e: TimeoutCancellationException) {
+                        currentCoroutineContext().ensureActive()
+                        // Preserve partial answer if a substantial stream already arrived on a slow link
+                        if (buffer.length >= 40) {
+                            Log.w(TAG, "Stream timed out after ${buffer.length} chars; returning partial response")
+                        } else {
+                            throw e
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (buffer.length >= 40 && (isTransientNetworkDrop(e) || e is RequestTimeoutException)) {
+                            Log.w(TAG, "Stream interrupted after ${buffer.length} chars; returning partial response", e)
+                        } else {
+                            throw e
+                        }
+                    }
+
+                    val finalText = buffer.toString().trim()
+                    if (finalText.isNotEmpty()) {
+                        _uiState.update { state ->
+                            state.copy(streamState = ChatStreamState.Streaming(finalText))
+                        }
                     }
                     return StreamResult(
-                        replyText = buffer.toString().trim(),
+                        replyText = finalText,
                         sources = collectedSources.values.toList(),
                         usedSearch = searchTriggered
                     )
@@ -484,6 +596,7 @@ class AiChatViewModel : ViewModel() {
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
+                            if (isNetworkOfflineError(e)) throw e
                             if (isLikelyGroundingToolError(e) || isTransientAiFailure(e)) {
                                 Log.w(TAG, "Web search failed on ${spec.modelId}; retrying without search tool", e)
                                 streamAttempt(spec, enableWebSearch = false)
@@ -496,17 +609,15 @@ class AiChatViewModel : ViewModel() {
                     }
                 }
 
-                // Multi-model automatic failover across supported no-billing Gemini models
+                // Lean 2-model failover tuned for speed & low connections (never exceeds ~60s total budget)
                 val attemptChain: List<ModelAttemptSpec> = when (currentSnapshot.selectedModel) {
-                    AiModelOption.SMART -> listOf(
-                        ModelAttemptSpec("gemini-4-hydrogen", ThinkingLevel.LOW, FIRST_ATTEMPT_TIMEOUT_MS),
-                        ModelAttemptSpec("gemini-3.8-flash", ThinkingLevel.LOW, SECOND_ATTEMPT_TIMEOUT_MS),
-                        ModelAttemptSpec("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, FINAL_ATTEMPT_TIMEOUT_MS)
-                    )
                     AiModelOption.FAST -> listOf(
-                        ModelAttemptSpec("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, FIRST_ATTEMPT_TIMEOUT_MS),
-                        ModelAttemptSpec("gemini-3.8-flash", ThinkingLevel.LOW, SECOND_ATTEMPT_TIMEOUT_MS),
-                        ModelAttemptSpec("gemini-4-hydrogen", ThinkingLevel.LOW, FINAL_ATTEMPT_TIMEOUT_MS)
+                        ModelAttemptSpec("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, FIRST_CHUNK_FAST_TIMEOUT_MS),
+                        ModelAttemptSpec("gemini-4-hydrogen", ThinkingLevel.LOW, FIRST_CHUNK_SMART_TIMEOUT_MS)
+                    )
+                    AiModelOption.SMART -> listOf(
+                        ModelAttemptSpec("gemini-4-hydrogen", ThinkingLevel.LOW, FIRST_CHUNK_SMART_TIMEOUT_MS),
+                        ModelAttemptSpec("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, FIRST_CHUNK_FAST_TIMEOUT_MS)
                     )
                 }
 
@@ -515,9 +626,7 @@ class AiChatViewModel : ViewModel() {
                     for ((index, spec) in attemptChain.withIndex()) {
                         val isLast = index == attemptChain.lastIndex
                         try {
-                            // Restricted roles always use Google Web Search for EOTC teachings across failover attempts;
-                            // Full-access roles use web search on the primary attempt when toggled ON.
-                            val allowSearchHere = currentSnapshot.isRestrictedChurchWebSearchOnly ||
+                            val allowSearchHere = (currentSnapshot.isRestrictedChurchWebSearchOnly && index == 0) ||
                                 (currentSnapshot.useWebSearch && index == 0)
                             return attemptModel(spec, allowWebSearch = allowSearchHere)
                         } catch (e: TimeoutCancellationException) {
@@ -529,7 +638,7 @@ class AiChatViewModel : ViewModel() {
                             throw e
                         } catch (e: Exception) {
                             lastError = e
-                            if (isLast || !isTransientAiFailure(e)) throw e
+                            if (isLast || isNetworkOfflineError(e) || !isTransientAiFailure(e)) throw e
                             Log.w(TAG, "Model ${spec.modelId} hit transient/quota error; failing over to next model", e)
                         }
                     }
@@ -541,10 +650,10 @@ class AiChatViewModel : ViewModel() {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (isAppCheckTokenError(e)) {
+                    if (!isNetworkOfflineError(e) && isAppCheckTokenError(e)) {
                         Log.w(TAG, "App Check token rejected; forcing token refresh and retrying once", e)
                         runCatching {
-                            withTimeout(10_000L) { forceRefreshAppCheckToken() }
+                            withTimeout(APP_CHECK_REFRESH_TIMEOUT_MS) { forceRefreshAppCheckToken() }
                         }
                         modelCache.clear()
                         executeWithModelFailover()
@@ -581,7 +690,7 @@ class AiChatViewModel : ViewModel() {
                 _uiState.update { state ->
                     state.copy(
                         streamState = ChatStreamState.Error(
-                            message = "ምላሽ ለመስጠት ጊዜው አልፏል። የኢንተርኔት ግንኙነትዎን አረጋግጠው እንደገና ይሞክሩ።",
+                            message = "ምላሽ ለመስጠት ጊዜው አልፏል። የኢንተርኔት ግንኙነትዎ ዝቅተኛ ስለሆነ «እንደገና ሞክር» ይጫኑ።",
                             failedPrompt = effectivePrompt,
                             failedAttachments = attachmentsToSend
                         )
@@ -593,10 +702,16 @@ class AiChatViewModel : ViewModel() {
                 Log.e(TAG, "Firebase AI Logic chat failed", e)
                 val lowerMsg = e.message.orEmpty().lowercase(Locale.US)
                 val friendlyMessage = when {
+                    isNetworkOfflineError(e) ->
+                        "የኢንተርኔት ግንኙነት አልተገኘም። ዋይፋይ ወይም ሞባይል ዳታዎን ከፍተው «እንደገና ሞክር» ይጫኑ።"
                     isAppCheckTokenError(e) ->
                         "የደህንነት ማረጋገጫ ጊዜው አልፎበታል። የስልክዎን ኢንተርኔት እና ቀንና ሰዓት አረጋግጠው «እንደገና ሞክር» ይጫኑ።"
                     "quota" in lowerMsg || "429" in lowerMsg || "rate limit" in lowerMsg || "resource_exhausted" in lowerMsg ->
-                        "የአገልግሎቱ የጊዜያዊ አጠቃቀም ገደብ ተሞልቷል። እባክዎ ጥቂት ሰከንዶች ቆይተው «እንደገና ሞክር» ይጫኑ ወይም «ፈጣን ሞዴል» ይምረጡ።"
+                        "የአገልግሎቱ የጊዜያዊ አጠቃቀም ገደብ ተሞልቷል። እባክዎ ጥቂት ሰከንዶች ቆይተው «እንደገና ሞክር» ይጫኑ።"
+                    "413" in lowerMsg || "too large" in lowerMsg ->
+                        "የተያያዘው ፋይል መጠን በጣም ትልቅ ነው። እባክዎ አነስ ያለ ፎቶ ወይም ፋይል ይምረጡ።"
+                    isTransientNetworkDrop(e) || e is RequestTimeoutException ->
+                        "የኢንተርኔት ግንኙነቱ ተቋርጧል። እባክዎ ግንኙነትዎን አረጋግጠው «እንደገና ሞክር» ይጫኑ።"
                     else ->
                         "ከረዳቱ አገልግሎት ጋር መገናኘት አልተቻለም። እባክዎ ኢንተርኔትዎን አረጋግጠው እንደገና ይሞክሩ።"
                 }

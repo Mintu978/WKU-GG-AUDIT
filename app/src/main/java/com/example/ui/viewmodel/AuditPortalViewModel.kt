@@ -62,7 +62,8 @@ class AuditPortalViewModel(
     private val financeBreadRepo: FinanceBreadRepository,
     private val currentUserId: String,
     initialCachedProfile: UserProfile? = null,
-    private val notificationRepo: NotificationRepository? = null
+    private val notificationRepo: NotificationRepository? = null,
+    private val appContext: android.content.Context? = null
 ) : ViewModel() {
 
     private val _snackbarMessage = MutableSharedFlow<String>(extraBufferCapacity = 10)
@@ -72,6 +73,8 @@ class AuditPortalViewModel(
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
     private val _departmentsLoaded = MutableStateFlow(false)
+    private val _settingsLoaded = MutableStateFlow(false)
+    val settingsLoaded: StateFlow<Boolean> = _settingsLoaded.asStateFlow()
     val isInitialSyncing: StateFlow<Boolean> = _departmentsLoaded
         .map { loaded -> !loaded }
         .stateIn(viewModelScope, SharingStarted.Lazily, true)
@@ -257,8 +260,17 @@ class AuditPortalViewModel(
         .map { session -> session?.takeIf { isStaffRole(it.role) } }
         .distinctUntilChanged()
 
-    val settings: StateFlow<SystemSettings> = auditRepo.observeSystemSettings()
-        .safeStateIn(SystemSettings(), "settings")
+    private val initialCachedSettings: SystemSettings =
+        appContext?.let { com.example.data.offline.SystemSettingsCache.load(it) } ?: SystemSettings()
+
+    val settings: StateFlow<SystemSettings> = auditRepo.observeSystemSettingsWithMeta()
+        .map { (remote, exists) ->
+            _settingsLoaded.value = true
+            appContext?.let {
+                com.example.data.offline.SystemSettingsCache.mergeWithRemote(it, remote, exists)
+            } ?: remote
+        }
+        .safeStateIn(initialCachedSettings, "settings")
 
     // Visible to ALL approved roles including Visitor
     val departments: StateFlow<List<GibiGubaeDepartment>> = approvedSessionFlow
@@ -522,18 +534,20 @@ class AuditPortalViewModel(
                 }
             }
         }
-        // Persist Owner UID to system_settings/global so all members & visitors can notify Owner on form submissions
+        // Persist Owner UID to system_settings/global only after real settings have loaded
         viewModelScope.launch(Dispatchers.IO) {
-            combine(profileGate, settings) { gate, currentSettings -> gate to currentSettings }
-                .collect { (gate, currentSettings) ->
-                    val approved = (gate as? ProfileGateState.Approved)?.profile
-                    if (approved != null &&
-                        approved.role == UserRoles.OWNER &&
-                        currentSettings.ownerUid.isBlank()
-                    ) {
-                        auditRepo.ensureOwnerUidInSettings(approved.uid, approved.email)
-                    }
+            combine(profileGate, _settingsLoaded, settings) { gate, loaded, currentSettings ->
+                Triple(gate, loaded, currentSettings)
+            }.collect { (gate, loaded, currentSettings) ->
+                val approved = (gate as? ProfileGateState.Approved)?.profile
+                if (loaded &&
+                    approved != null &&
+                    approved.role == UserRoles.OWNER &&
+                    currentSettings.ownerUid.isBlank()
+                ) {
+                    auditRepo.ensureOwnerUidInSettings(approved.uid, approved.email)
                 }
+            }
         }
     }
 
@@ -905,8 +919,15 @@ class AuditPortalViewModel(
     }
 
     fun saveGlobalSettings(newSettings: SystemSettings) {
+        val safeMerged = newSettings.copy(
+            gibiGubaeVision = newSettings.gibiGubaeVision.ifBlank { settings.value.gibiGubaeVision },
+            gibiGubaeMission = newSettings.gibiGubaeMission.ifBlank { settings.value.gibiGubaeMission },
+            gibiGubaeObjectives = newSettings.gibiGubaeObjectives.ifBlank { settings.value.gibiGubaeObjectives },
+            gibiGubaePlan = newSettings.gibiGubaePlan.ifBlank { settings.value.gibiGubaePlan }
+        )
+        appContext?.let { com.example.data.offline.SystemSettingsCache.saveFull(it, safeMerged) }
         runMutation("አጠቃላይ ቅንብር ተቀምጧል") {
-            auditRepo.saveSystemSettings(newSettings)
+            auditRepo.saveSystemSettings(safeMerged)
         }
     }
 
@@ -916,14 +937,55 @@ class AuditPortalViewModel(
         objectives: String,
         plan: String
     ) {
-        val updated = settings.value.copy(
-            gibiGubaeVision = vision.trim().take(2000),
-            gibiGubaeMission = mission.trim().take(2000),
-            gibiGubaeObjectives = objectives.trim().take(4000),
-            gibiGubaePlan = plan.trim().take(6000)
-        )
+        val cleanVision = vision.trim().take(2000)
+        val cleanMission = mission.trim().take(2000)
+        val cleanObjectives = objectives.trim().take(4000)
+        val cleanPlan = plan.trim().take(6000)
+        appContext?.let {
+            com.example.data.offline.SystemSettingsCache.saveMissionVisionPlan(
+                it,
+                cleanVision,
+                cleanMission,
+                cleanObjectives,
+                cleanPlan
+            )
+        }
         runMutation("የግቢ ጉባኤው ዓላማ፣ ራዕይ እና ዕቅድ ተዘምኗል") {
-            auditRepo.saveSystemSettings(updated)
+            auditRepo.updateMissionVisionPlan(
+                vision = cleanVision,
+                mission = cleanMission,
+                objectives = cleanObjectives,
+                plan = cleanPlan,
+                fallbackSettings = settings.value
+            )
+        }
+    }
+
+    fun updateGaBudget(amount: Double, minutesRef: String) {
+        val safeAmount = amount.coerceAtLeast(0.0)
+        val cleanRef = minutesRef.trim().take(120)
+        appContext?.let {
+            com.example.data.offline.SystemSettingsCache.saveGaBudget(it, safeAmount, cleanRef)
+        }
+        runMutation("የጠቅላላ ጉባኤ በጀት ተቀምጧል") {
+            auditRepo.updateGaBudget(
+                amount = safeAmount,
+                minutesRef = cleanRef,
+                fallbackSettings = settings.value
+            )
+        }
+    }
+
+    fun syncOwnerSettingsDefaults(githubRepo: String?, leaderName: String?) {
+        appContext?.let {
+            com.example.data.offline.SystemSettingsCache.saveOwnerDefaults(it, githubRepo, leaderName)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            auditRepo.syncOwnerSettingsDefaults(
+                githubRepo = githubRepo,
+                leaderName = leaderName,
+                fallbackSettings = settings.value
+            )
         }
     }
 
@@ -1531,14 +1593,8 @@ class AuditPortalViewModel(
     }
 
     fun updateBreadPurposePhoto(slot: String, photoBase64: String) {
-        val current = settings.value
-        val updated = when (slot) {
-            "needy_support" -> current.copy(breadNeedySupportPhotoBase64 = photoBase64)
-            "needy_feeding" -> current.copy(breadNeedyFeedingPhotoBase64 = photoBase64)
-            else -> current
-        }
         runMutation("የጾም ዳቦ ዓላማ ፎቶ ተቀምጧል") {
-            auditRepo.saveSystemSettings(updated)
+            auditRepo.updateBreadPurposePhoto(slot, photoBase64, settings.value)
         }
     }
 
