@@ -35,7 +35,7 @@ class GeminiRestProtocolTest {
             thinkingLevelName = "MEDIUM"
         )
 
-        val sysText = payload.getJSONObject("system_instruction")
+        val sysText = payload.getJSONObject("systemInstruction")
             .getJSONArray("parts")
             .getJSONObject(0)
             .getString("text")
@@ -73,7 +73,7 @@ class GeminiRestProtocolTest {
             thinkingLevelName = null
         )
 
-        assertNull(payload.optJSONObject("system_instruction"))
+        assertNull(payload.optJSONObject("systemInstruction"))
         assertNull(payload.optJSONArray("tools"))
         assertNull(payload.optJSONObject("generationConfig"))
         assertEquals(1, payload.getJSONArray("contents").length())
@@ -147,5 +147,25 @@ class GeminiRestProtocolTest {
         assertEquals("", AiApiKeyStore.sanitizeConfiguredKey("YOUR_GEMINI_KEY"))
         assertEquals("", AiApiKeyStore.sanitizeConfiguredKey("placeholder"))
         assertEquals("AIzaTest123456789", AiApiKeyStore.sanitizeConfiguredKey("  AIzaTest123456789  "))
+        assertEquals("AQ.Ab8RN6TestKey123", AiApiKeyStore.sanitizeConfiguredKey("  AQ.Ab8RN6TestKey123  "))
+    }
+
+    @Test
+    fun endpointSelectionAndAqVertexFallbackWorkCorrectly() {
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse",
+            GeminiRestProtocol.buildEndpointUrl("gemini-3.5-flash-lite", useVertexExpress = false)
+        )
+        assertEquals(
+            "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse",
+            GeminiRestProtocol.buildEndpointUrl("gemini-3.5-flash-lite", useVertexExpress = true)
+        )
+        assertTrue(GeminiRestProtocol.isAqFormatKey("AQ.Ab8RN6SampleKey"))
+        assertFalse(GeminiRestProtocol.isAqFormatKey("AIzaSySampleKey"))
+        assertTrue(GeminiRestProtocol.shouldTryVertexExpressFallback("AQ.Ab8RN6SampleKey", 401))
+        assertTrue(GeminiRestProtocol.shouldTryVertexExpressFallback("AQ.Ab8RN6SampleKey", 403))
+        assertTrue(GeminiRestProtocol.shouldTryVertexExpressFallback("AQ.Ab8RN6SampleKey", 404))
+        assertFalse(GeminiRestProtocol.shouldTryVertexExpressFallback("AQ.Ab8RN6SampleKey", 429))
+        assertFalse(GeminiRestProtocol.shouldTryVertexExpressFallback("AIzaSySampleKey", 401))
     }
 }

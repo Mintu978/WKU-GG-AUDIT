@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.speech.RecognizerIntent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,7 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.ui.components.AiChatBubble
-import com.example.ui.components.AiChatHistorySheet
+import com.example.ui.components.AiChatHistorySidebar
 import com.example.ui.components.AiErrorBanner
 import com.example.ui.components.AssistantLoadingBubble
 import com.example.ui.components.PendingAttachmentsStrip
@@ -82,8 +83,12 @@ fun AiChatScreen(
 
     var inputText by remember { mutableStateOf("") }
     var isReadingAttachment by remember { mutableStateOf(false) }
-    var showHistorySheet by remember { mutableStateOf(false) }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val listState = rememberLazyListState()
+
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
 
     val isGenerating = uiState.streamState is ChatStreamState.Loading ||
         uiState.streamState is ChatStreamState.Streaming
@@ -274,39 +279,63 @@ fun AiChatScreen(
     val glowPrimary = MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f)
     val glowAccent = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
 
-    Box(
-        contentAlignment = Alignment.TopCenter,
-        modifier = Modifier
-            .fillMaxSize()
-            .drawBehind {
-                // Soft ambient glow behind the empty state and bottom composer matching Gemini style
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(glowPrimary, glowAccent, Color.Transparent),
-                        center = Offset(size.width * 0.5f, size.height * 0.88f),
-                        radius = size.maxDimension * 0.68f
-                    )
-                )
-            }
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            AiChatHistorySidebar(
+                conversations = uiState.conversations,
+                activeConversationId = uiState.activeConversationId,
+                onClose = { scope.launch { drawerState.close() } },
+                onNewChat = {
+                    chatViewModel.startNewConversation()
+                    scope.launch { drawerState.close() }
+                },
+                onSelectConversation = { id ->
+                    chatViewModel.loadConversation(id)
+                    scope.launch { drawerState.close() }
+                },
+                onDeleteConversation = { id ->
+                    chatViewModel.deleteConversation(id)
+                },
+                onClearAll = {
+                    chatViewModel.clearAllHistory()
+                    scope.launch { drawerState.close() }
+                }
+            )
+        }
     ) {
-        Column(
+        Box(
+            contentAlignment = Alignment.TopCenter,
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 800.dp)
-                .imePadding()
+                .drawBehind {
+                    // Soft ambient glow behind the empty state and bottom composer matching Gemini style
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(glowPrimary, glowAccent, Color.Transparent),
+                            center = Offset(size.width * 0.5f, size.height * 0.88f),
+                            radius = size.maxDimension * 0.68f
+                        )
+                    )
+                }
+                .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
-            // Minimal Gemini-style top header: Menu circle | Title + Model dropdown | New chat + Avatar
-            GeminiTopHeader(
-                selectedModel = uiState.selectedModel,
-                selectedRole = uiState.selectedRole,
-                historyCount = uiState.conversations.size,
-                avatarInitial = firstName.firstOrNull()?.uppercaseChar()?.toString().orEmpty(),
-                onOpenHistory = { showHistorySheet = true },
-                onSelectModel = { chatViewModel.selectModel(it) },
-                onSelectRole = { chatViewModel.selectRole(it) },
-                onNewChat = { chatViewModel.startNewConversation() }
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 800.dp)
+                    .imePadding()
+            ) {
+                // Minimal Gemini-style top header: Menu circle | Title + Model dropdown | New chat + Avatar
+                GeminiTopHeader(
+                    selectedModel = uiState.selectedModel,
+                    selectedRole = uiState.selectedRole,
+                    avatarInitial = firstName.firstOrNull()?.uppercaseChar()?.toString().orEmpty(),
+                    onOpenHistory = { scope.launch { drawerState.open() } },
+                    onSelectModel = { chatViewModel.selectModel(it) },
+                    onSelectRole = { chatViewModel.selectRole(it) },
+                    onNewChat = { chatViewModel.startNewConversation() }
+                )
 
             if (isEmptyConversation) {
                 Column(
@@ -449,30 +478,8 @@ fun AiChatScreen(
                 onVoiceClick = launchVoiceDictation,
                 onSend = submitCurrentInput
             )
-        }
-    }
-
-    if (showHistorySheet) {
-        AiChatHistorySheet(
-            conversations = uiState.conversations,
-            activeConversationId = uiState.activeConversationId,
-            onDismiss = { showHistorySheet = false },
-            onNewChat = {
-                chatViewModel.startNewConversation()
-                showHistorySheet = false
-            },
-            onSelectConversation = { id ->
-                chatViewModel.loadConversation(id)
-                showHistorySheet = false
-            },
-            onDeleteConversation = { id ->
-                chatViewModel.deleteConversation(id)
-            },
-            onClearAll = {
-                chatViewModel.clearAllHistory()
-                showHistorySheet = false
             }
-        )
+        }
     }
 }
 
@@ -480,7 +487,6 @@ fun AiChatScreen(
 private fun GeminiTopHeader(
     selectedModel: AiModelOption,
     selectedRole: AiAssistantRole,
-    historyCount: Int,
     avatarInitial: String,
     onOpenHistory: () -> Unit,
     onSelectModel: (AiModelOption) -> Unit,
@@ -506,27 +512,19 @@ private fun GeminiTopHeader(
                 onClick = onOpenHistory,
                 modifier = Modifier.testTag("ai_history_button")
             ) {
-                BadgedBox(
-                    badge = {
-                        if (historyCount > 0) {
-                            Badge { Text("$historyCount") }
-                        }
-                    }
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.size(38.dp)
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Filled.Menu,
-                                contentDescription = "የውይይት ታሪክ እና ቅንብር",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Menu,
+                            contentDescription = "የውይይት ታሪክ",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }

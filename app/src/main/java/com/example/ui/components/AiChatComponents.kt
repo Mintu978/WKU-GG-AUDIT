@@ -32,24 +32,29 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AiChatHistorySheet(
+fun AiChatHistorySidebar(
     conversations: List<AiConversationSummary>,
     activeConversationId: String?,
-    onDismiss: () -> Unit,
+    onClose: () -> Unit,
     onNewChat: () -> Unit,
     onSelectConversation: (String) -> Unit,
     onDeleteConversation: (String) -> Unit,
     onClearAll: () -> Unit
 ) {
     val dateFmt = remember { SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault()) }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalDrawerSheet(
+        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        drawerContentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier
+            .widthIn(max = 310.dp)
+            .fillMaxWidth(0.84f)
+            .testTag("ai_history_sidebar")
+    ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -58,28 +63,43 @@ fun AiChatHistorySheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "የውይይት ታሪክ (${conversations.size})",
+                    text = "የውይይት ታሪክ",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (conversations.isNotEmpty()) {
-                        TextButton(onClick = onClearAll) {
-                            Text("ሁሉንም አጥፋ", color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                    FilledTonalButton(onClick = onNewChat) {
-                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("አዲስ")
-                    }
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.testTag("ai_history_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "የጎን ማውጫ ዝጋ",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
+
+            FilledTonalButton(
+                onClick = onNewChat,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("ai_history_new_chat_button")
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("አዲስ ውይይት", fontWeight = FontWeight.SemiBold)
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
             if (conversations.isEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -89,12 +109,13 @@ fun AiChatHistorySheet(
                         modifier = Modifier.padding(16.dp)
                     )
                 }
+                Spacer(modifier = Modifier.weight(1f))
             } else {
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 400.dp)
+                        .weight(1f)
                 ) {
                     items(conversations, key = { it.id }) { item ->
                         val isActive = item.id == activeConversationId
@@ -104,26 +125,27 @@ fun AiChatHistorySheet(
                             color = if (isActive) {
                                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                             } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f)
                             },
                             border = BorderStroke(
                                 1.dp,
-                                if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .testTag("ai_history_item_${item.id}")
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                modifier = Modifier.padding(start = 12.dp, end = 2.dp, top = 8.dp, bottom = 8.dp)
                             ) {
                                 Icon(
                                     imageVector = if (item.usedWebSearch) Icons.Filled.Search else Icons.Filled.Storage,
                                     contentDescription = null,
                                     tint = if (item.usedWebSearch) AuditSapphire else ComplianceEmerald,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -143,7 +165,7 @@ fun AiChatHistorySheet(
                                         )
                                     }
                                     Text(
-                                        text = "${item.messageCount} መልዕክቶች • ${dateFmt.format(Date(item.updatedAtMs))}",
+                                        text = dateFmt.format(Date(item.updatedAtMs)),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -158,6 +180,25 @@ fun AiChatHistorySheet(
                             }
                         }
                     }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                TextButton(
+                    onClick = onClearAll,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("ai_history_clear_all_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DeleteOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("ሁሉንም አጥፋ", color = MaterialTheme.colorScheme.error)
                 }
             }
         }

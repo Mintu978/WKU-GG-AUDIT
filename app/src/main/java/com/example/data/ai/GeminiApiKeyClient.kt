@@ -19,7 +19,6 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 import java.util.Locale
 import kotlin.coroutines.coroutineContext
 
@@ -63,6 +62,21 @@ data class GeminiRestStreamResult(
  * Pure Kotlin helpers for Gemini REST SSE payload construction and parsing (unit-testable).
  */
 object GeminiRestProtocol {
+    private const val AI_STUDIO_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+    private const val VERTEX_EXPRESS_BASE_URL = "https://aiplatform.googleapis.com/v1/publishers/google/models"
+
+    fun buildEndpointUrl(modelId: String, useVertexExpress: Boolean = false): String {
+        val base = if (useVertexExpress) VERTEX_EXPRESS_BASE_URL else AI_STUDIO_BASE_URL
+        return "$base/$modelId:streamGenerateContent?alt=sse"
+    }
+
+    fun isAqFormatKey(apiKey: String): Boolean = apiKey.trim().startsWith("AQ.")
+
+    fun shouldTryVertexExpressFallback(
+        apiKey: String,
+        statusCode: Int
+    ): Boolean = isAqFormatKey(apiKey) && (statusCode == 401 || statusCode == 403 || statusCode == 404)
+
     fun buildRequestJson(
         systemInstruction: String,
         priorMessages: List<ChatMessage>,
@@ -74,7 +88,7 @@ object GeminiRestProtocol {
         val root = JSONObject()
         if (systemInstruction.isNotBlank()) {
             root.put(
-                "system_instruction",
+                "systemInstruction",
                 JSONObject().put(
                     "parts",
                     JSONArray().put(JSONObject().put("text", systemInstruction))
@@ -99,7 +113,7 @@ object GeminiRestProtocol {
         root.put("contents", contents)
 
         if (enableWebSearch) {
-            root.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+            root.put("tools", JSONArray().put(JSONObject().put("googleSearch", JSONObject())))
         }
 
         if (!thinkingLevelName.isNullOrBlank()) {
@@ -177,12 +191,11 @@ object GeminiRestProtocol {
 }
 
 /**
- * Zero-dependency streaming Gemini REST API client used only when the user supplies their own
- * API key on-device as a fallback when Firebase App Check rejects or throttles requests.
+ * Zero-dependency streaming Gemini REST API client authenticating via the x-goog-api-key header.
+ * Supports both Google AI Studio keys and AQ.-prefixed Vertex Express keys cleanly.
  */
 object GeminiApiKeyClient {
     private const val TAG = "GeminiApiKeyClient"
-    private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 35_000
 
@@ -198,42 +211,51 @@ object GeminiApiKeyClient {
         onPartialText: (String) -> Unit
     ): GeminiRestStreamResult = withContext(Dispatchers.IO) {
         val attachmentParts = buildAttachmentParts(attachments)
+        suspend fun runAttempt(
+            useVertexExpress: Boolean,
+            useWebSearch: Boolean,
+            thinkingLevel: String?
+        ): GeminiRestStreamResult = executeStreamRequest(
+            apiKey = apiKey,
+            modelId = modelId,
+            useVertexExpress = useVertexExpress,
+            payload = GeminiRestProtocol.buildRequestJson(
+                systemInstruction = systemInstruction,
+                priorMessages = priorMessages,
+                prompt = prompt,
+                attachmentParts = attachmentParts,
+                enableWebSearch = useWebSearch,
+                thinkingLevelName = thinkingLevel
+            ),
+            onPartialText = onPartialText
+        )
+
+        suspend fun runWithToolFallback(useVertexExpress: Boolean): GeminiRestStreamResult {
+            return try {
+                runAttempt(useVertexExpress, enableWebSearch, thinkingLevelName)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GeminiRestHttpException) {
+                val lower = e.message.lowercase(Locale.US)
+                if (e.statusCode == 400 && !GeminiRestProtocol.isBadApiKeyFailure(e.statusCode, e.message) &&
+                    ("thinking" in lower || "search" in lower || "grounding" in lower || "tool" in lower)
+                ) {
+                    Log.w(TAG, "Retrying REST request without thinkingConfig/search tool on $modelId: ${e.message}")
+                    runAttempt(useVertexExpress, useWebSearch = false, thinkingLevel = null)
+                } else {
+                    throw e
+                }
+            }
+        }
+
         try {
-            executeStreamRequest(
-                apiKey = apiKey,
-                modelId = modelId,
-                payload = GeminiRestProtocol.buildRequestJson(
-                    systemInstruction = systemInstruction,
-                    priorMessages = priorMessages,
-                    prompt = prompt,
-                    attachmentParts = attachmentParts,
-                    enableWebSearch = enableWebSearch,
-                    thinkingLevelName = thinkingLevelName
-                ),
-                onPartialText = onPartialText
-            )
+            runWithToolFallback(useVertexExpress = false)
         } catch (e: CancellationException) {
             throw e
         } catch (e: GeminiRestHttpException) {
-            // If thinkingConfig or google_search tool isn't supported by a specific key/model, retry cleanly once.
-            val lower = e.message.lowercase(Locale.US)
-            if (e.statusCode == 400 && !GeminiRestProtocol.isBadApiKeyFailure(e.statusCode, e.message) &&
-                ("thinking" in lower || "search" in lower || "grounding" in lower || "tool" in lower)
-            ) {
-                Log.w(TAG, "Retrying REST request without thinkingConfig/search tool on $modelId: ${e.message}")
-                executeStreamRequest(
-                    apiKey = apiKey,
-                    modelId = modelId,
-                    payload = GeminiRestProtocol.buildRequestJson(
-                        systemInstruction = systemInstruction,
-                        priorMessages = priorMessages,
-                        prompt = prompt,
-                        attachmentParts = attachmentParts,
-                        enableWebSearch = false,
-                        thinkingLevelName = null
-                    ),
-                    onPartialText = onPartialText
-                )
+            if (GeminiRestProtocol.shouldTryVertexExpressFallback(apiKey, e.statusCode)) {
+                Log.w(TAG, "AI Studio endpoint returned HTTP ${e.statusCode} for AQ key on $modelId; trying Vertex Express endpoint")
+                runWithToolFallback(useVertexExpress = true)
             } else {
                 throw e
             }
@@ -243,13 +265,13 @@ object GeminiApiKeyClient {
     private suspend fun executeStreamRequest(
         apiKey: String,
         modelId: String,
+        useVertexExpress: Boolean,
         payload: JSONObject,
         onPartialText: (String) -> Unit
     ): GeminiRestStreamResult {
         var conn: HttpURLConnection? = null
         try {
-            val encodedKey = URLEncoder.encode(apiKey.trim(), "UTF-8")
-            val endpoint = "$BASE_URL/$modelId:streamGenerateContent?alt=sse&key=$encodedKey"
+            val endpoint = GeminiRestProtocol.buildEndpointUrl(modelId, useVertexExpress)
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
@@ -257,6 +279,7 @@ object GeminiApiKeyClient {
                 readTimeout = READ_TIMEOUT_MS
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 setRequestProperty("Accept", "text/event-stream")
+                setRequestProperty("x-goog-api-key", apiKey.trim())
             }
 
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -325,9 +348,9 @@ object GeminiApiKeyClient {
                     val encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
                     parts.add(
                         JSONObject().put(
-                            "inline_data",
+                            "inlineData",
                             JSONObject()
-                                .put("mime_type", "image/jpeg")
+                                .put("mimeType", "image/jpeg")
                                 .put("data", encoded)
                         )
                     )
@@ -340,9 +363,9 @@ object GeminiApiKeyClient {
                     val encoded = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
                     parts.add(
                         JSONObject().put(
-                            "inline_data",
+                            "inlineData",
                             JSONObject()
-                                .put("mime_type", attachment.mimeType.ifBlank { "application/octet-stream" })
+                                .put("mimeType", attachment.mimeType.ifBlank { "application/octet-stream" })
                                 .put("data", encoded)
                         )
                     )
