@@ -233,7 +233,8 @@ fun TeamBroadcastScreen(
                     userRole = profile.role,
                     portalContextSummary = portalContextSummary,
                     onShowSnackbar = onShowSnackbar,
-                    userId = profile.uid
+                    userId = profile.uid,
+                    userDisplayName = profile.displayName
                 )
             }
         }
