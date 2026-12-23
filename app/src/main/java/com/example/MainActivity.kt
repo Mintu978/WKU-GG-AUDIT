@@ -83,8 +83,6 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
-private const val APPCHECK_DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
-
 private sealed interface FirebaseBootstrapState {
     data object Loading : FirebaseBootstrapState
     data object MissingConfig : FirebaseBootstrapState
@@ -94,22 +92,10 @@ private sealed interface FirebaseBootstrapState {
 class MainActivity : ComponentActivity() {
     private val pendingNotificationRoute = mutableStateOf<String?>(null)
 
-    private fun scheduleAppCheckConfiguration(sourceIntent: Intent?) {
-        val hasHarnessDebugToken = BuildConfig.DEBUG &&
-            !sourceIntent?.getStringExtra(APPCHECK_DEBUG_TOKEN_EXTRA).isNullOrEmpty()
-        if (hasHarnessDebugToken) {
-            // Harness-injected debug token must be persisted synchronously before provider factory init.
-            runCatching { configureAppCheck(this, sourceIntent) }
-        } else {
-            val appCtx = applicationContext
-            lifecycleScope.launch(Dispatchers.IO) {
-                runCatching { configureAppCheck(appCtx, sourceIntent) }
-            }
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Configure App Check synchronously before any UI, ViewModel, or Firebase operations.
+        runCatching { configureAppCheck(this, intent) }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             // Clear pre-API-31 splash layer-list background so DecorView renders a fast solid surface
             window.setBackgroundDrawableResource(R.color.launch_background)
@@ -124,7 +110,6 @@ class MainActivity : ComponentActivity() {
                 android.graphics.Color.TRANSPARENT
             )
         )
-        scheduleAppCheckConfiguration(intent)
         pendingNotificationRoute.value = intent?.getStringExtra("open_route")
 
         // Pre-warm Firestore (unlimited persistent SQLite cache) immediately after Frame 1
@@ -185,7 +170,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        scheduleAppCheckConfiguration(intent)
+        runCatching { configureAppCheck(this, intent) }
         intent.getStringExtra(PortalNotificationEngine.EXTRA_OPEN_ROUTE)?.let { route ->
             pendingNotificationRoute.value = route
         }

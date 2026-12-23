@@ -43,26 +43,59 @@ private fun installRecaptchaProvider(appContext: Context): Boolean {
         Log.e(TAG, "recaptcha_site_key string resource is missing or blank.")
         return false
     }
-    val appCheck = FirebaseAppCheck.getInstance()
-    appCheck.setTokenAutoRefreshEnabled(true)
-    appCheck.installAppCheckProviderFactory(
-        RecaptchaAppCheckProviderFactory.getInstance(siteKey),
-        true
-    )
-    // Pre-warm reCAPTCHA Enterprise attestation in the background so first AI call has a ready token
-    appCheck.getAppCheckToken(false)
-        .addOnSuccessListener { token ->
-            if (BuildConfig.DEBUG) {
-                Log.d(TAG, "Recaptcha App Check token pre-warmed (exp=${token.expireTimeMillis}).")
+    return try {
+        val appCheck = FirebaseAppCheck.getInstance()
+        appCheck.installAppCheckProviderFactory(
+            RecaptchaAppCheckProviderFactory.getInstance(siteKey),
+            true
+        )
+        appCheck.setTokenAutoRefreshEnabled(true)
+        // Pre-warm reCAPTCHA Enterprise attestation in the background so first AI call has a ready token
+        appCheck.getAppCheckToken(false)
+            .addOnSuccessListener { token ->
+                if (BuildConfig.DEBUG) {
+                    Log.d(TAG, "Recaptcha App Check token pre-warmed (exp=${token.expireTimeMillis}).")
+                }
             }
+            .addOnFailureListener { err ->
+                Log.w(TAG, "Recaptcha App Check pre-warm deferred: ${err.message}")
+            }
+        if (BuildConfig.DEBUG) {
+            Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
         }
-        .addOnFailureListener { err ->
-            Log.w(TAG, "Recaptcha App Check pre-warm deferred: ${err.message}")
-        }
-    if (BuildConfig.DEBUG) {
-        Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
+        true
+    } catch (e: Exception) {
+        Log.e(TAG, "Failed to install RecaptchaAppCheckProviderFactory", e)
+        false
     }
-    return true
+}
+
+/**
+ * Ensures an App Check token is available (returning cached token immediately if valid,
+ * or fetching one asynchronously on cold start) before calling Firebase AI Logic.
+ */
+suspend fun ensureAppCheckTokenReady(): Result<String> = suspendCancellableCoroutine { cont ->
+    try {
+        val appCheck = FirebaseAppCheck.getInstance()
+        appCheck.setTokenAutoRefreshEnabled(true)
+        appCheck.getAppCheckToken(false)
+            .addOnSuccessListener { result ->
+                if (cont.isActive) {
+                    cont.resume(Result.success(result.token))
+                }
+            }
+            .addOnFailureListener { err ->
+                Log.w(TAG, "App Check token readiness fetch failed: ${err.message}", err)
+                if (cont.isActive) {
+                    cont.resume(Result.failure(err))
+                }
+            }
+    } catch (e: Exception) {
+        Log.e(TAG, "Exception while checking App Check token readiness", e)
+        if (cont.isActive) {
+            cont.resume(Result.failure(e))
+        }
+    }
 }
 
 /**
@@ -129,10 +162,10 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     }
                 }
                 Log.d(TAG, "App Check debug secret configured successfully.")
-                appCheckInstalled.set(true)
                 appCheck.installAppCheckProviderFactory(
                     DebugAppCheckProviderFactory.getInstance()
                 )
+                appCheckInstalled.set(true)
                 Log.d(TAG, "DebugAppCheckProviderFactory installed.")
                 val flagPrefs = appContext.getSharedPreferences(HARNESS_DEBUG_FLAG_PREFS, Context.MODE_PRIVATE)
                 if (!flagPrefs.getBoolean(HARNESS_DEBUG_TOKEN_SET_KEY, false)) {
@@ -147,22 +180,26 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     !debugStorePrefs.getString(DEBUG_SECRET_KEY, null).isNullOrBlank()
                 ) {
                     // Warm relaunch inside emulator/harness where a registered debug token was previously saved
-                    if (appCheckInstalled.compareAndSet(false, true)) {
+                    if (!appCheckInstalled.get()) {
                         appCheck.installAppCheckProviderFactory(
                             DebugAppCheckProviderFactory.getInstance()
                         )
+                        appCheckInstalled.set(true)
                         Log.d(TAG, "DebugAppCheckProviderFactory installed from persisted harness token.")
                     }
                 } else {
                     // Standalone debug APK on a real phone (no harness debug token):
                     // Use provisioned reCAPTCHA Enterprise attestation so Firebase AI Logic accepts the token
                     // instead of DebugAppCheckProviderFactory generating an unregistered random UUID.
-                    if (appCheckInstalled.compareAndSet(false, true)) {
-                        if (!installRecaptchaProvider(appContext)) {
+                    if (!appCheckInstalled.get()) {
+                        if (installRecaptchaProvider(appContext)) {
+                            appCheckInstalled.set(true)
+                        } else if (resolveRecaptchaSiteKey(appContext).isBlank()) {
                             appCheck.installAppCheckProviderFactory(
                                 DebugAppCheckProviderFactory.getInstance(),
                                 true
                             )
+                            appCheckInstalled.set(true)
                             Log.w(TAG, "Fell back to DebugAppCheckProviderFactory (missing recaptcha_site_key).")
                         }
                     }
@@ -170,8 +207,8 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             }
         } else {
             // 3. Release: Look up recaptcha_site_key safely without throwing Resources.NotFoundException
-            if (appCheckInstalled.compareAndSet(false, true)) {
-                installRecaptchaProvider(appContext)
+            if (!appCheckInstalled.get() && installRecaptchaProvider(appContext)) {
+                appCheckInstalled.set(true)
             }
         }
     } catch (e: Exception) {

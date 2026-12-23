@@ -16,11 +16,13 @@ import com.example.data.model.BreadMerchantSheet
 import com.example.data.model.SystemSettings
 import com.example.data.model.UserRoles
 import com.example.ui.components.BreadDailyPriceSheetTab
+import com.example.ui.components.BreadSavedDailyReportsTab
 import com.example.ui.components.BreadWeeklySummaryFormTab
 import com.example.ui.components.VisitorBreadPurposeTab
 
 private enum class BreadSubTab(val label: String) {
     DAILY("ዕለታዊ የዳቦ ሪፖርት"),
+    SAVED_DAILY("የተመዘገቡ ዕለታዊ ቅጾች"),
     WEEKLY("ወርሃዊ / ሳምንታዊ ሪፖርት"),
     PURPOSE("የጾም ዳቦ ዓላማዎች")
 }
@@ -30,8 +32,8 @@ private enum class BreadSubTab(val label: String) {
  * Role-scoped views:
  * - Visitor: Purpose showcase & slogan ("ቁርሳችን ለቤተክርስቲያናችን") ONLY.
  * - ስራ አስፈጻሚ: Monthly/Weekly Report (ወርሃዊ / ሳምንታዊ ሪፖርት) ONLY (read-only).
- * - ማዕከል: All 3 tabs (read-only) + Purposes view.
- * - Owner / Admin: All 3 tabs (editable; price tiers & deletes Owner-only) + Purposes (Owner uploads photos).
+ * - ማዕከል: All 4 tabs (read-only) + Purposes view.
+ * - Owner / Admin: All 4 tabs (editable; price tiers & deletes Owner-only) + Purposes (Owner uploads photos).
  */
 @Composable
 fun FastingBreadScreen(
@@ -87,9 +89,10 @@ fun FastingBreadScreen(
     val effectiveCanHandover = canConfirmHandover && (userRole == UserRoles.OWNER || userRole == UserRoles.ADMIN)
 
     val visibleTabs = remember(userRole) {
-        listOf(BreadSubTab.DAILY, BreadSubTab.WEEKLY, BreadSubTab.PURPOSE)
+        listOf(BreadSubTab.DAILY, BreadSubTab.SAVED_DAILY, BreadSubTab.WEEKLY, BreadSubTab.PURPOSE)
     }
     var activeFormTab by remember(userRole) { mutableIntStateOf(0) }
+    var reportToEdit by remember { mutableStateOf<BreadDailyReport?>(null) }
     val safeIndex = activeFormTab.coerceIn(0, visibleTabs.lastIndex)
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -99,10 +102,15 @@ fun FastingBreadScreen(
             containerColor = MaterialTheme.colorScheme.surface
         ) {
             visibleTabs.forEachIndexed { idx, tab ->
+                val tabLabel = if (tab == BreadSubTab.SAVED_DAILY) {
+                    "${tab.label} (${dailyReports.size})"
+                } else {
+                    tab.label
+                }
                 Tab(
                     selected = safeIndex == idx,
                     onClick = { activeFormTab = idx },
-                    text = { Text(tab.label, style = MaterialTheme.typography.labelLarge) },
+                    text = { Text(tabLabel, style = MaterialTheme.typography.labelLarge) },
                     modifier = Modifier.testTag("bread_level_$idx")
                 )
             }
@@ -120,14 +128,30 @@ fun FastingBreadScreen(
                 merchantSheets = merchantSheets,
                 onAddDailyReport = onAddDailyReport,
                 onUpdateDailyReport = onUpdateDailyReport,
-                onDeleteDailyReport = onDeleteDailyReport,
-                onConfirmHandover = onConfirmHandover,
+                reportToEdit = reportToEdit,
+                onConsumeReportToEdit = { reportToEdit = null },
                 onAddMerchantLog = onAddMerchantLog,
                 onUpdateMerchantLog = onUpdateMerchantLog,
                 onDeleteMerchantLog = onDeleteMerchantLog,
                 onSettleMerchantDube = onSettleMerchantDube,
                 onSaveMerchantSheet = onSaveMerchantSheet,
                 onDeleteMerchantSheet = onDeleteMerchantSheet
+            )
+            BreadSubTab.SAVED_DAILY -> BreadSavedDailyReportsTab(
+                settings = settings,
+                canFillAndEdit = effectiveCanEdit,
+                canConfirmHandover = effectiveCanHandover,
+                isOwner = isOwner,
+                dailyReports = dailyReports,
+                onEditDailyReport = { report ->
+                    reportToEdit = report
+                    activeFormTab = visibleTabs.indexOf(BreadSubTab.DAILY)
+                },
+                onDeleteDailyReport = { id ->
+                    if (reportToEdit?.id == id) reportToEdit = null
+                    onDeleteDailyReport(id)
+                },
+                onConfirmHandover = onConfirmHandover
             )
             BreadSubTab.WEEKLY -> BreadWeeklySummaryFormTab(
                 settings = settings,

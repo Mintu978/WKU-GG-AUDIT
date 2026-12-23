@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiChatHistoryStore
 import com.example.data.ai.AiConversationRecord
 import com.example.data.ai.AiConversationSummary
+import com.example.data.ai.ensureAppCheckTokenReady
 import com.example.data.ai.forceRefreshAppCheckToken
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -25,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,11 +45,12 @@ import java.util.UUID
 import javax.net.ssl.SSLException
 
 private const val TAG = "AiChatViewModel"
-private const val FIRST_CHUNK_FAST_TIMEOUT_MS = 22_000L
-private const val FIRST_CHUNK_SMART_TIMEOUT_MS = 18_000L
-private const val STREAM_IDLE_TIMEOUT_MS = 18_000L
-private const val MAX_TOTAL_STREAM_MS = 55_000L
-private const val APP_CHECK_REFRESH_TIMEOUT_MS = 15_000L
+private const val FIRST_CHUNK_FAST_TIMEOUT_MS = 26_000L
+private const val FIRST_CHUNK_SMART_TIMEOUT_MS = 24_000L
+private const val STREAM_IDLE_TIMEOUT_MS = 20_000L
+private const val MAX_TOTAL_STREAM_MS = 60_000L
+private const val APP_CHECK_PREWARM_TIMEOUT_MS = 10_000L
+private const val APP_CHECK_REFRESH_TIMEOUT_MS = 25_000L
 private const val STREAM_UI_THROTTLE_MS = 55L
 private const val MAX_HISTORY_MESSAGES = 10
 private const val MAX_HISTORY_CHARS = 2_500
@@ -82,6 +85,12 @@ private data class ModelAttemptSpec(
     val thinkingLevel: ThinkingLevel,
     val timeoutMs: Long
 )
+
+private class AppCheckRefreshException(
+    val isNetworkIssue: Boolean,
+    val isRateLimited: Boolean,
+    cause: Throwable
+) : Exception(cause.message, cause)
 
 private val APP_DATA_KEYWORDS = listOf(
     // Amharic app/Gibi Gubae terms
@@ -502,7 +511,7 @@ class AiChatViewModel : ViewModel() {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
         if (isNetworkOfflineError(e)) return false
         val message = e.message.orEmpty().lowercase(Locale.US)
-        if ("app check" in message || "appcheck" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+        if (isAppCheckTokenError(e) || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
             return false
         }
         return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
@@ -519,9 +528,31 @@ class AiChatViewModel : ViewModel() {
             "billing" in msg
     }
 
-    private fun isAppCheckTokenError(e: Exception): Boolean {
-        val msg = e.message.orEmpty().lowercase(Locale.US)
-        return "app check" in msg || "appcheck" in msg || "token is invalid" in msg
+    private fun isAppCheckTokenError(e: Throwable): Boolean {
+        val chain = generateSequence(e) { it.cause }.take(6).toList()
+        if (chain.any { it.javaClass.name.contains("AppCheck", ignoreCase = true) }) {
+            return true
+        }
+        val msg = chain.joinToString(" ") { it.message.orEmpty() }.lowercase(Locale.US)
+        return "app check" in msg ||
+            "appcheck" in msg ||
+            "attestation" in msg ||
+            "recaptcha" in msg ||
+            "token is invalid" in msg ||
+            "placeholder" in msg ||
+            "too many attempts" in msg
+    }
+
+    private fun isAppCheckRateLimited(e: Throwable): Boolean {
+        val msg = generateSequence(e) { it.cause }.take(6)
+            .joinToString(" ") { it.message.orEmpty() }
+            .lowercase(Locale.US)
+        return "too many attempts" in msg ||
+            "throttl" in msg ||
+            "rate limit" in msg ||
+            "rate-limit" in msg ||
+            "resource_exhausted" in msg ||
+            "429" in msg
     }
 
     private fun buildCompactAlternatingHistory(priorMessages: List<ChatMessage>): List<Content> {
@@ -805,18 +836,65 @@ class AiChatViewModel : ViewModel() {
                     throw lastError ?: IllegalStateException("ምላሽ ማግኘት አልተቻለም።")
                 }
 
+                // Pre-flight App Check token readiness check so cold-start slow networks (H+)
+                // don't race against an uninitialized token on the first Gemini request.
+                val prewarmResult = try {
+                    withTimeout(APP_CHECK_PREWARM_TIMEOUT_MS) { ensureAppCheckTokenReady() }
+                } catch (e: TimeoutCancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    Log.w(TAG, "App Check pre-flight timed out on slow connection; proceeding to request", e)
+                    null
+                }
+                val prewarmError = prewarmResult?.exceptionOrNull()
+                if (prewarmError != null && isNetworkOfflineError(prewarmError)) {
+                    throw prewarmError
+                }
+
+                suspend fun refreshAppCheckTokenOnce(): Result<String> {
+                    return try {
+                        withTimeout(APP_CHECK_REFRESH_TIMEOUT_MS) { forceRefreshAppCheckToken() }
+                    } catch (t: TimeoutCancellationException) {
+                        currentCoroutineContext().ensureActive()
+                        Result.failure(t)
+                    }
+                }
+
                 val result = try {
                     executeWithModelFailover()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     if (!isNetworkOfflineError(e) && isAppCheckTokenError(e)) {
-                        Log.w(TAG, "App Check token rejected; forcing token refresh and retrying once", e)
-                        runCatching {
-                            withTimeout(APP_CHECK_REFRESH_TIMEOUT_MS) { forceRefreshAppCheckToken() }
+                        if (isAppCheckRateLimited(e)) {
+                            Log.w(TAG, "App Check attestation is rate-limited; skipping forced refresh", e)
+                            throw AppCheckRefreshException(isNetworkIssue = false, isRateLimited = true, cause = e)
                         }
-                        modelCache.clear()
-                        executeWithModelFailover()
+                        Log.w(TAG, "App Check token rejected; forcing token refresh and retrying once", e)
+                        var refreshResult = refreshAppCheckTokenOnce()
+                        val firstRefreshErr = refreshResult.exceptionOrNull()
+                        if (firstRefreshErr != null &&
+                            !isNetworkOfflineError(firstRefreshErr) &&
+                            !isAppCheckRateLimited(firstRefreshErr) &&
+                            (firstRefreshErr is TimeoutCancellationException || isTransientNetworkDrop(firstRefreshErr))
+                        ) {
+                            Log.w(TAG, "App Check refresh hit transient network issue; retrying refresh once", firstRefreshErr)
+                            delay(1_200L)
+                            refreshResult = refreshAppCheckTokenOnce()
+                        }
+                        if (refreshResult.isSuccess) {
+                            modelCache.clear()
+                            executeWithModelFailover()
+                        } else {
+                            val refreshErr = refreshResult.exceptionOrNull() ?: e
+                            when {
+                                isNetworkOfflineError(refreshErr) -> throw refreshErr
+                                isAppCheckRateLimited(refreshErr) ->
+                                    throw AppCheckRefreshException(isNetworkIssue = false, isRateLimited = true, cause = refreshErr)
+                                refreshErr is TimeoutCancellationException || isTransientNetworkDrop(refreshErr) ->
+                                    throw AppCheckRefreshException(isNetworkIssue = true, isRateLimited = false, cause = refreshErr)
+                                else -> throw e
+                            }
+                        }
                     } else {
                         throw e
                     }
@@ -863,10 +941,16 @@ class AiChatViewModel : ViewModel() {
                 Log.e(TAG, "Firebase AI Logic chat failed", e)
                 val lowerMsg = e.message.orEmpty().lowercase(Locale.US)
                 val friendlyMessage = when {
+                    e is AppCheckRefreshException && e.isRateLimited ->
+                        "የደህንነት ማረጋገጫ ጥያቄ በብዛት ተልኳል። እባክዎ 1 ደቂቃ ቆይተው «እንደገና ሞክር» ይጫኑ።"
+                    e is AppCheckRefreshException && e.isNetworkIssue ->
+                        "የኢንተርኔት ግንኙነትዎ ዝቅተኛ ስለሆነ የደህንነት ማረጋገጫ ማደስ አልተቻለም። ግንኙነትዎ ሲሻሻል «እንደገና ሞክር» ይጫኑ።"
                     isNetworkOfflineError(e) ->
                         "የኢንተርኔት ግንኙነት አልተገኘም። ዋይፋይ ወይም ሞባይል ዳታዎን ከፍተው «እንደገና ሞክር» ይጫኑ።"
+                    isAppCheckTokenError(e) && isAppCheckRateLimited(e) ->
+                        "የደህንነት ማረጋገጫ ጥያቄ በብዛት ተልኳል። እባክዎ 1 ደቂቃ ቆይተው «እንደገና ሞክር» ይጫኑ።"
                     isAppCheckTokenError(e) ->
-                        "የደህንነት ማረጋገጫ ጊዜው አልፎበታል። የስልክዎን ኢንተርኔት እና ቀንና ሰዓት አረጋግጠው «እንደገና ሞክር» ይጫኑ።"
+                        "የደህንነት ማረጋገጫ ጊዜው አልፎበታል። የስልክዎን ቀንና ሰዓት «አውቶማቲክ» መሆኑን እና የመተግበሪያውን የቅርብ ጊዜ እትም አረጋግጠው «እንደገና ሞክር» ይጫኑ።"
                     "quota" in lowerMsg || "429" in lowerMsg || "rate limit" in lowerMsg || "resource_exhausted" in lowerMsg ->
                         "የአገልግሎቱ የጊዜያዊ አጠቃቀም ገደብ ተሞልቷል። እባክዎ ጥቂት ሰከንዶች ቆይተው «እንደገና ሞክር» ይጫኑ።"
                     "413" in lowerMsg || "too large" in lowerMsg ->
