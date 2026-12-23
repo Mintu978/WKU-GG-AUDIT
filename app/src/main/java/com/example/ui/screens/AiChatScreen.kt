@@ -45,7 +45,6 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
-import com.example.ui.components.AiApiKeyDialog
 import com.example.ui.components.AiChatBubble
 import com.example.ui.components.AiChatHistorySheet
 import com.example.ui.components.AiErrorBanner
@@ -84,7 +83,6 @@ fun AiChatScreen(
     var inputText by remember { mutableStateOf("") }
     var isReadingAttachment by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
-    var showApiKeyDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     val isGenerating = uiState.streamState is ChatStreamState.Loading ||
@@ -303,12 +301,10 @@ fun AiChatScreen(
                 selectedModel = uiState.selectedModel,
                 selectedRole = uiState.selectedRole,
                 historyCount = uiState.conversations.size,
-                hasUserApiKey = uiState.hasUserApiKey,
                 avatarInitial = firstName.firstOrNull()?.uppercaseChar()?.toString().orEmpty(),
                 onOpenHistory = { showHistorySheet = true },
                 onSelectModel = { chatViewModel.selectModel(it) },
                 onSelectRole = { chatViewModel.selectRole(it) },
-                onOpenApiKeyDialog = { showApiKeyDialog = true },
                 onNewChat = { chatViewModel.startNewConversation() }
             )
 
@@ -411,8 +407,6 @@ fun AiChatScreen(
                             item(key = "stream_error") {
                                 AiErrorBanner(
                                     message = state.message,
-                                    showApiKeyAction = state.showApiKeyAction,
-                                    onOpenApiKeyDialog = { showApiKeyDialog = true },
                                     onRetry = { chatViewModel.retryLastFailed(portalContextSummary) },
                                     onDismiss = { chatViewModel.dismissError() }
                                 )
@@ -446,14 +440,12 @@ fun AiChatScreen(
                 inputText = inputText,
                 onInputChange = { inputText = it },
                 selectedRole = uiState.selectedRole,
-                hasUserApiKey = uiState.hasUserApiKey,
                 isGenerating = isGenerating,
                 isReadingAttachment = isReadingAttachment,
                 canSend = canSend,
                 onPickPhoto = launchPhotoPicker,
                 onPickFile = launchFilePicker,
                 onSelectRole = { chatViewModel.selectRole(it) },
-                onOpenApiKeyDialog = { showApiKeyDialog = true },
                 onVoiceClick = launchVoiceDictation,
                 onSend = submitCurrentInput
             )
@@ -464,17 +456,10 @@ fun AiChatScreen(
         AiChatHistorySheet(
             conversations = uiState.conversations,
             activeConversationId = uiState.activeConversationId,
-            hasUserApiKey = uiState.hasUserApiKey,
-            preferUserApiKey = uiState.preferUserApiKey,
-            maskedUserApiKey = uiState.maskedUserApiKey,
             onDismiss = { showHistorySheet = false },
             onNewChat = {
                 chatViewModel.startNewConversation()
                 showHistorySheet = false
-            },
-            onOpenApiKeyDialog = {
-                showHistorySheet = false
-                showApiKeyDialog = true
             },
             onSelectConversation = { id ->
                 chatViewModel.loadConversation(id)
@@ -489,26 +474,6 @@ fun AiChatScreen(
             }
         )
     }
-
-    if (showApiKeyDialog) {
-        AiApiKeyDialog(
-            initialKey = chatViewModel.getCurrentUserApiKey(),
-            initialPreferApiKey = uiState.preferUserApiKey,
-            hasSavedKey = uiState.hasUserApiKey,
-            onDismiss = { showApiKeyDialog = false },
-            onVerifyKey = { key, onResult -> chatViewModel.verifyUserApiKey(key, onResult) },
-            onSave = { key, preferDirect ->
-                chatViewModel.saveUserApiKey(context, key, preferDirect)
-                showApiKeyDialog = false
-                onShowSnackbar("የ Gemini API ቁልፍዎ ተቀምጧል።")
-            },
-            onClear = {
-                chatViewModel.clearUserApiKey(context)
-                showApiKeyDialog = false
-                onShowSnackbar("የተቀመጠው API ቁልፍ ተወግዷል።")
-            }
-        )
-    }
 }
 
 @Composable
@@ -516,12 +481,10 @@ private fun GeminiTopHeader(
     selectedModel: AiModelOption,
     selectedRole: AiAssistantRole,
     historyCount: Int,
-    hasUserApiKey: Boolean,
     avatarInitial: String,
     onOpenHistory: () -> Unit,
     onSelectModel: (AiModelOption) -> Unit,
     onSelectRole: (AiAssistantRole) -> Unit,
-    onOpenApiKeyDialog: () -> Unit,
     onNewChat: () -> Unit
 ) {
     var modelMenuExpanded by remember { mutableStateOf(false) }
@@ -679,34 +642,15 @@ private fun GeminiTopHeader(
                             modifier = Modifier.testTag("ai_role_${role.name.lowercase()}")
                         )
                     }
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (hasUserApiKey) "API ቁልፍ አስተካክል" else "የራስ API ቁልፍ አስገባ",
-                                fontWeight = FontWeight.Medium
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.Lock,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        onClick = {
-                            modelMenuExpanded = false
-                            onOpenApiKeyDialog()
-                        },
-                        modifier = Modifier.testTag("ai_menu_api_key_button")
-                    )
                 }
             }
         }
 
         // Right controls: new chat button + circular initial avatar
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
             IconButton(
                 onClick = onNewChat,
                 modifier = Modifier.testTag("ai_new_chat_button")
@@ -719,35 +663,32 @@ private fun GeminiTopHeader(
                 )
             }
 
-            IconButton(
-                onClick = onOpenApiKeyDialog,
-                modifier = Modifier.testTag("ai_api_key_header_button")
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                border = BorderStroke(
+                    width = 1.6.dp,
+                    color = MaterialTheme.colorScheme.primary
+                ),
+                modifier = Modifier
+                    .padding(end = 6.dp)
+                    .size(34.dp)
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                    border = BorderStroke(
-                        width = 1.6.dp,
-                        color = if (hasUserApiKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
-                    ),
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (avatarInitial.isNotBlank()) {
-                            Text(
-                                text = avatarInitial,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.Person,
-                                contentDescription = "የ API ቁልፍ ቅንብር",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                Box(contentAlignment = Alignment.Center) {
+                    if (avatarInitial.isNotBlank()) {
+                        Text(
+                            text = avatarInitial,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Person,
+                            contentDescription = "ተጠቃሚ",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }
@@ -800,14 +741,12 @@ private fun GeminiPillComposerBar(
     inputText: String,
     onInputChange: (String) -> Unit,
     selectedRole: AiAssistantRole,
-    hasUserApiKey: Boolean,
     isGenerating: Boolean,
     isReadingAttachment: Boolean,
     canSend: Boolean,
     onPickPhoto: () -> Unit,
     onPickFile: () -> Unit,
     onSelectRole: (AiAssistantRole) -> Unit,
-    onOpenApiKeyDialog: () -> Unit,
     onVoiceClick: () -> Unit,
     onSend: () -> Unit
 ) {
@@ -867,16 +806,6 @@ private fun GeminiPillComposerBar(
                             onPickFile()
                         },
                         modifier = Modifier.testTag("ai_attach_file_button")
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (hasUserApiKey) "API ቁልፍ አስተካክል" else "የራስ API ቁልፍ አስገባ") },
-                        leadingIcon = {
-                            Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        },
-                        onClick = {
-                            plusMenuExpanded = false
-                            onOpenApiKeyDialog()
-                        }
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     AiAssistantRole.entries.forEach { role ->

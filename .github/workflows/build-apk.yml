@@ -53,6 +53,7 @@ jobs:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           RELEASE_REPO: ${{ secrets.RELEASE_REPO }}
         run: |
           TARGET_REPO="${RELEASE_REPO:-${{ github.repository }}}"
@@ -95,6 +96,21 @@ jobs:
             else
               touch .env
             fi
+          fi
+          if [ -n "$GEMINI_API_KEY" ]; then
+            python3 - <<'PY'
+          import os, re
+          key = os.environ["GEMINI_API_KEY"].strip()
+          with open(".env", "r", encoding="utf-8") as f:
+              content = f.read()
+          if re.search(r"^GEMINI_API_KEY=.*$", content, flags=re.MULTILINE):
+              content = re.sub(r"^GEMINI_API_KEY=.*$", lambda _: f"GEMINI_API_KEY={key}", content, flags=re.MULTILINE)
+          else:
+              content = content.rstrip("\n") + f"\nGEMINI_API_KEY={key}\n"
+          with open(".env", "w", encoding="utf-8") as f:
+              f.write(content)
+          print("Configured GEMINI_API_KEY from GitHub Actions secret.")
+          PY
           fi
           if [ -n "$GOOGLE_SERVICES_JSON" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json

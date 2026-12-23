@@ -15,7 +15,6 @@ import com.example.data.ai.GeminiRestHttpException
 import com.example.data.ai.GeminiRestProtocol
 import com.example.data.ai.appCheckRateLimitRemainingSeconds
 import com.example.data.ai.canAttemptAppCheckForceRefresh
-import com.example.data.ai.clearAppCheckRateLimit
 import com.example.data.ai.forceRefreshAppCheckToken
 import com.example.data.ai.recordAppCheckRateLimit
 import com.google.firebase.Firebase
@@ -254,8 +253,7 @@ sealed interface ChatStreamState {
     data class Error(
         val message: String,
         val failedPrompt: String,
-        val failedAttachments: List<AiAttachment> = emptyList(),
-        val showApiKeyAction: Boolean = false
+        val failedAttachments: List<AiAttachment> = emptyList()
     ) : ChatStreamState
 }
 
@@ -267,10 +265,7 @@ data class AiChatUiState(
     val selectedModel: AiModelOption = AiModelOption.FAST,
     val workspaceMode: ChatWorkspaceMode = ChatWorkspaceMode.CHAT,
     val pendingAttachments: List<AiAttachment> = emptyList(),
-    val streamState: ChatStreamState = ChatStreamState.Idle,
-    val hasUserApiKey: Boolean = false,
-    val preferUserApiKey: Boolean = false,
-    val maskedUserApiKey: String = ""
+    val streamState: ChatStreamState = ChatStreamState.Idle
 )
 
 class AiChatViewModel : ViewModel() {
@@ -288,15 +283,6 @@ class AiChatViewModel : ViewModel() {
     fun attachHistoryStore(context: Context, userId: String) {
         val ctx = context.applicationContext
         val safeUid = userId.ifBlank { "default" }
-        val savedKey = AiApiKeyStore.getApiKey(ctx)
-        val preferKey = AiApiKeyStore.isPreferApiKey(ctx)
-        _uiState.update { state ->
-            state.copy(
-                hasUserApiKey = savedKey.isNotBlank(),
-                preferUserApiKey = preferKey && savedKey.isNotBlank(),
-                maskedUserApiKey = AiApiKeyStore.maskApiKey(savedKey)
-            )
-        }
         if (appContext != null && activeUserId == safeUid) return
         appContext = ctx
         activeUserId = safeUid
@@ -310,47 +296,6 @@ class AiChatViewModel : ViewModel() {
                     conversations = loaded.map { AiChatHistoryStore.toSummary(it) }
                 )
             }
-        }
-    }
-
-    fun getCurrentUserApiKey(): String {
-        val ctx = appContext ?: return ""
-        return AiApiKeyStore.getApiKey(ctx)
-    }
-
-    fun saveUserApiKey(context: Context, apiKey: String, preferApiKey: Boolean) {
-        val ctx = context.applicationContext
-        appContext = ctx
-        val trimmed = apiKey.trim()
-        AiApiKeyStore.saveSettings(ctx, trimmed, preferApiKey)
-        if (trimmed.isNotBlank()) {
-            clearAppCheckRateLimit()
-        }
-        _uiState.update { state ->
-            state.copy(
-                hasUserApiKey = trimmed.isNotBlank(),
-                preferUserApiKey = preferApiKey && trimmed.isNotBlank(),
-                maskedUserApiKey = AiApiKeyStore.maskApiKey(trimmed)
-            )
-        }
-    }
-
-    fun clearUserApiKey(context: Context) {
-        val ctx = context.applicationContext
-        appContext = ctx
-        AiApiKeyStore.clearApiKey(ctx)
-        _uiState.update { state ->
-            state.copy(
-                hasUserApiKey = false,
-                preferUserApiKey = false,
-                maskedUserApiKey = ""
-            )
-        }
-    }
-
-    fun verifyUserApiKey(apiKey: String, onResult: (Result<Int>) -> Unit) {
-        viewModelScope.launch {
-            onResult(GeminiApiKeyClient.verifyApiKey(apiKey))
         }
     }
 
@@ -910,10 +855,9 @@ class AiChatViewModel : ViewModel() {
                     throw lastError ?: IllegalStateException("ምላሽ ማግኘት አልተቻለም።")
                 }
 
-                val userApiKey = appContext?.let { AiApiKeyStore.getApiKey(it) }.orEmpty()
-                val preferUserKey = appContext?.let { AiApiKeyStore.isPreferApiKey(it) } == true && userApiKey.isNotBlank()
+                val builtInApiKey = AiApiKeyStore.builtInApiKey()
 
-                suspend fun executeViaUserApiKey(): StreamResult {
+                suspend fun executeViaDefaultApiKey(): StreamResult {
                     val restModels: List<Pair<String, String>> = when (currentSnapshot.selectedModel) {
                         AiModelOption.FAST -> listOf(
                             "gemini-3.5-flash-lite" to "MINIMAL",
@@ -936,7 +880,7 @@ class AiChatViewModel : ViewModel() {
                         try {
                             _uiState.update { it.copy(streamState = ChatStreamState.Loading) }
                             val restResult = GeminiApiKeyClient.streamGenerateContent(
-                                apiKey = userApiKey,
+                                apiKey = builtInApiKey,
                                 modelId = modelId,
                                 systemInstruction = systemInstruction,
                                 priorMessages = priorMessages.takeLast(MAX_HISTORY_MESSAGES),
@@ -965,99 +909,84 @@ class AiChatViewModel : ViewModel() {
                             ) {
                                 throw e
                             }
-                            Log.w(TAG, "User API key call failed on $modelId (${e.statusCode}); trying next model")
+                            Log.w(TAG, "Default assistant call failed on $modelId (${e.statusCode}); trying next model")
                         } catch (e: Exception) {
                             lastErr = e
                             if (isLast || isNetworkOfflineError(e)) throw e
-                            Log.w(TAG, "User API key call failed on $modelId; trying next model", e)
+                            Log.w(TAG, "Default assistant call failed on $modelId; trying next model", e)
                         }
                     }
                     throw lastErr ?: IllegalStateException("ምላሽ ማግኘት አልተቻለም።")
                 }
 
-                val result = if (preferUserKey) {
-                    executeViaUserApiKey()
+                val result = if (builtInApiKey.isNotBlank()) {
+                    executeViaDefaultApiKey()
                 } else {
-                    try {
-                        // Respect active App Check backoff cooldown before hitting Firebase again so
-                        // repeated user taps never extend Firebase's "Too many attempts." lockout.
-                        val activeCooldownSec = appCheckRateLimitRemainingSeconds()
-                        if (activeCooldownSec > 0) {
-                            throw AppCheckRefreshException(
-                                isNetworkIssue = false,
-                                isRateLimited = true,
-                                remainingSeconds = activeCooldownSec,
-                                cause = IllegalStateException("App Check cooldown active (${activeCooldownSec}s)")
-                            )
-                        }
+                    // Respect active App Check backoff cooldown before hitting Firebase again so
+                    // repeated user taps never extend Firebase's "Too many attempts." lockout.
+                    val activeCooldownSec = appCheckRateLimitRemainingSeconds()
+                    if (activeCooldownSec > 0) {
+                        throw AppCheckRefreshException(
+                            isNetworkIssue = false,
+                            isRateLimited = true,
+                            remainingSeconds = activeCooldownSec,
+                            cause = IllegalStateException("App Check cooldown active (${activeCooldownSec}s)")
+                        )
+                    }
 
-                        // Let Firebase AI Logic fetch/reuse the cached App Check token natively instead of
-                        // making a duplicate manual pre-flight call that amplifies attestation throttling.
-                        try {
-                            executeWithModelFailover()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            if (!isNetworkOfflineError(e) && isAppCheckTokenError(e)) {
-                                if (isAppCheckRateLimited(e)) {
-                                    recordAppCheckRateLimit()
-                                    val waitSec = appCheckRateLimitRemainingSeconds()
-                                    Log.w(TAG, "App Check attestation is rate-limited (${waitSec}s cooldown); skipping forced refresh", e)
-                                    throw AppCheckRefreshException(
-                                        isNetworkIssue = false,
-                                        isRateLimited = true,
-                                        remainingSeconds = waitSec,
-                                        cause = e
-                                    )
-                                }
-                                if (!canAttemptAppCheckForceRefresh()) {
-                                    Log.w(TAG, "App Check token rejected; skipping forced refresh due to active cooldown", e)
-                                    throw e
-                                }
-                                Log.w(TAG, "App Check token rejected (code=${AppCheckDiagnostics.diagnosticCode(e)}); forcing single token refresh", e)
-                                val refreshResult = try {
-                                    withTimeout(APP_CHECK_REFRESH_TIMEOUT_MS) { forceRefreshAppCheckToken() }
-                                } catch (t: TimeoutCancellationException) {
-                                    currentCoroutineContext().ensureActive()
-                                    Result.failure(t)
-                                }
-                                if (refreshResult.isSuccess) {
-                                    modelCache.clear()
-                                    executeWithModelFailover()
-                                } else {
-                                    val refreshErr = refreshResult.exceptionOrNull() ?: e
-                                    when {
-                                        isNetworkOfflineError(refreshErr) -> throw refreshErr
-                                        isAppCheckRateLimited(refreshErr) -> {
-                                            recordAppCheckRateLimit()
-                                            throw AppCheckRefreshException(
-                                                isNetworkIssue = false,
-                                                isRateLimited = true,
-                                                remainingSeconds = appCheckRateLimitRemainingSeconds(),
-                                                cause = refreshErr
-                                            )
-                                        }
-                                        refreshErr is TimeoutCancellationException || isTransientNetworkDrop(refreshErr) ->
-                                            throw AppCheckRefreshException(
-                                                isNetworkIssue = true,
-                                                isRateLimited = false,
-                                                cause = refreshErr
-                                            )
-                                        else -> throw e
-                                    }
-                                }
-                            } else {
-                                throw e
-                            }
-                        }
+                    try {
+                        executeWithModelFailover()
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        val isAppCheckFailure = (e is AppCheckRefreshException && !e.isNetworkIssue) ||
-                            (!isNetworkOfflineError(e) && isAppCheckTokenError(e))
-                        if (isAppCheckFailure && userApiKey.isNotBlank()) {
-                            Log.w(TAG, "App Check failed; automatically falling back to user-configured Gemini API key")
-                            executeViaUserApiKey()
+                        if (!isNetworkOfflineError(e) && isAppCheckTokenError(e)) {
+                            if (isAppCheckRateLimited(e)) {
+                                recordAppCheckRateLimit()
+                                val waitSec = appCheckRateLimitRemainingSeconds()
+                                Log.w(TAG, "App Check attestation is rate-limited (${waitSec}s cooldown); skipping forced refresh", e)
+                                throw AppCheckRefreshException(
+                                    isNetworkIssue = false,
+                                    isRateLimited = true,
+                                    remainingSeconds = waitSec,
+                                    cause = e
+                                )
+                            }
+                            if (!canAttemptAppCheckForceRefresh()) {
+                                Log.w(TAG, "App Check token rejected; skipping forced refresh due to active cooldown", e)
+                                throw e
+                            }
+                            Log.w(TAG, "App Check token rejected (code=${AppCheckDiagnostics.diagnosticCode(e)}); forcing single token refresh", e)
+                            val refreshResult = try {
+                                withTimeout(APP_CHECK_REFRESH_TIMEOUT_MS) { forceRefreshAppCheckToken() }
+                            } catch (t: TimeoutCancellationException) {
+                                currentCoroutineContext().ensureActive()
+                                Result.failure(t)
+                            }
+                            if (refreshResult.isSuccess) {
+                                modelCache.clear()
+                                executeWithModelFailover()
+                            } else {
+                                val refreshErr = refreshResult.exceptionOrNull() ?: e
+                                when {
+                                    isNetworkOfflineError(refreshErr) -> throw refreshErr
+                                    isAppCheckRateLimited(refreshErr) -> {
+                                        recordAppCheckRateLimit()
+                                        throw AppCheckRefreshException(
+                                            isNetworkIssue = false,
+                                            isRateLimited = true,
+                                            remainingSeconds = appCheckRateLimitRemainingSeconds(),
+                                            cause = refreshErr
+                                        )
+                                    }
+                                    refreshErr is TimeoutCancellationException || isTransientNetworkDrop(refreshErr) ->
+                                        throw AppCheckRefreshException(
+                                            isNetworkIssue = true,
+                                            isRateLimited = false,
+                                            cause = refreshErr
+                                        )
+                                    else -> throw e
+                                }
+                            }
                         } else {
                             throw e
                         }
@@ -1105,19 +1034,17 @@ class AiChatViewModel : ViewModel() {
                 val diagnosticCode = AppCheckDiagnostics.diagnosticCode(e)
                 Log.e(TAG, "AI chat request failed (code=$diagnosticCode)", e)
                 val lowerMsg = AppCheckDiagnostics.causeMessagesLower(e)
-                val isBadUserKey = e is GeminiRestHttpException &&
-                    GeminiRestProtocol.isBadApiKeyFailure(e.statusCode, e.message)
-                val offerApiKeyAction = isBadUserKey ||
-                    (e is AppCheckRefreshException && e.isRateLimited) ||
-                    (!isNetworkOfflineError(e) && isAppCheckTokenError(e))
+                val restHttpError = e as? GeminiRestHttpException
+                val isAuthError = restHttpError != null &&
+                    GeminiRestProtocol.isBadApiKeyFailure(restHttpError.statusCode, restHttpError.message)
                 val friendlyMessage = when {
-                    isBadUserKey ->
-                        "ያስገቡት የ Gemini API ቁልፍ ትክክል አይደለም ወይም ፈቃድ የለውም። እባክዎ ቁልፉን ያረጋግጡ። [KEY-${(e as GeminiRestHttpException).statusCode}]"
-                    e is GeminiRestHttpException && e.statusCode == 429 ->
-                        "የ API ቁልፍዎ የጊዜያዊ አጠቃቀም ገደብ ተሞልቷል። እባክዎ ጥቂት ሰከንዶች ቆይተው «እንደገና ሞክር» ይጫኑ። [KEY-429]"
+                    isAuthError ->
+                        "የረዳት አገልግሎቱን አሁን ማግኘት አልተቻለም። እባክዎ ቆይተው እንደገና ይሞክሩ።"
+                    restHttpError != null && restHttpError.statusCode == 429 ->
+                        "የአገልግሎቱ የጊዜያዊ አጠቃቀም ገደብ ተሞልቷል። እባክዎ ጥቂት ሰከንዶች ቆይተው «እንደገና ሞክር» ይጫኑ።"
                     e is AppCheckRefreshException && e.isRateLimited -> {
                         val waitText = if (e.remainingSeconds > 0) "${e.remainingSeconds} ሰከንዶች" else "1 ደቂቃ"
-                        "የደህንነት ማረጋገጫ ጥያቄ በብዛት ተልኳል። እባክዎ $waitText ቆይተው ይሞክሩ ወይም የራስዎን API ቁልፍ ያስገቡ። [AC-429]"
+                        "የደህንነት ማረጋገጫ ጥያቄ በብዛት ተልኳል። እባክዎ $waitText ቆይተው «እንደገና ሞክር» ይጫኑ። [$diagnosticCode]"
                     }
                     e is AppCheckRefreshException && e.isNetworkIssue ->
                         "የኢንተርኔት ግንኙነትዎ ዝቅተኛ ስለሆነ የደህንነት ማረጋገጫ ማደስ አልተቻለም። ግንኙነትዎ ሲሻሻል «እንደገና ሞክር» ይጫኑ። [AC-NET]"
@@ -1126,12 +1053,12 @@ class AiChatViewModel : ViewModel() {
                     isAppCheckTokenError(e) && isAppCheckRateLimited(e) -> {
                         val waitSec = appCheckRateLimitRemainingSeconds()
                         val waitText = if (waitSec > 0) "$waitSec ሰከንዶች" else "1 ደቂቃ"
-                        "የደህንነት ማረጋገጫ ጥያቄ በብዛት ተልኳል። እባክዎ $waitText ቆይተው ይሞክሩ ወይም የራስዎን API ቁልፍ ያስገቡ። [AC-429]"
+                        "የደህንነት ማረጋገጫ ጥያቄ በብዛት ተልኳል። እባክዎ $waitText ቆይተው «እንደገና ሞክር» ይጫኑ። [$diagnosticCode]"
                     }
                     isAppCheckTokenError(e) && AppCheckDiagnostics.isSiteKeyProblem(e) ->
-                        "የመተግበሪያው የደህንነት ማረጋገጫ ቁልፍ ትክክል አይደለም። የራስዎን API ቁልፍ በማስገባት መቀጠል ይችላሉ። [$diagnosticCode]"
+                        "የረዳት አገልግሎቱ የደህንነት ማረጋገጫ ላይ ችግር ተከስቷል። እባክዎ ቆይተው እንደገና ይሞክሩ። [$diagnosticCode]"
                     isAppCheckTokenError(e) ->
-                        "የደህንነት ማረጋገጫ ጊዜው አልፎበታል። የስልክዎን ቀንና ሰዓት አረጋግጠው ይሞክሩ ወይም የራስዎን API ቁልፍ ያስገቡ። [$diagnosticCode]"
+                        "የደህንነት ማረጋገጫ ጊዜው አልፎበታል። የስልክዎን ቀንና ሰዓት አረጋግጠው «እንደገና ሞክር» ይጫኑ። [$diagnosticCode]"
                     "quota" in lowerMsg || "429" in lowerMsg || "rate limit" in lowerMsg || "resource_exhausted" in lowerMsg ->
                         "የአገልግሎቱ የጊዜያዊ አጠቃቀም ገደብ ተሞልቷል። እባክዎ ጥቂት ሰከንዶች ቆይተው «እንደገና ሞክር» ይጫኑ። [AI-429]"
                     "413" in lowerMsg || "too large" in lowerMsg ->
@@ -1146,8 +1073,7 @@ class AiChatViewModel : ViewModel() {
                         streamState = ChatStreamState.Error(
                             message = friendlyMessage,
                             failedPrompt = effectivePrompt,
-                            failedAttachments = attachmentsToSend,
-                            showApiKeyAction = offerApiKeyAction
+                            failedAttachments = attachmentsToSend
                         )
                     )
                 }

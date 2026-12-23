@@ -140,9 +140,12 @@ class GeminiRestProtocolTest {
     }
 
     @Test
-    fun maskApiKeyHidesMiddleCharactersSafely() {
-        assertEquals("", AiApiKeyStore.maskApiKey(""))
-        assertEquals("••••", AiApiKeyStore.maskApiKey("short"))
-        assertEquals("AIza••••6789", AiApiKeyStore.maskApiKey("  AIzaSyDemoKey123456789  "))
+    fun sanitizeConfiguredKeyRejectsPlaceholdersAndTrimsRealKeys() {
+        assertEquals("", AiApiKeyStore.sanitizeConfiguredKey("  "))
+        assertEquals("", AiApiKeyStore.sanitizeConfiguredKey("GEMINI_API_KEY_DEFAULT_VALUE"))
+        assertEquals("", AiApiKeyStore.sanitizeConfiguredKey("YOUR_API_KEY_HERE"))
+        assertEquals("", AiApiKeyStore.sanitizeConfiguredKey("YOUR_GEMINI_KEY"))
+        assertEquals("", AiApiKeyStore.sanitizeConfiguredKey("placeholder"))
+        assertEquals("AIzaTest123456789", AiApiKeyStore.sanitizeConfiguredKey("  AIzaTest123456789  "))
     }
 }

@@ -1,10 +1,9 @@
 package com.example.data.ai
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.util.Base64
 import android.util.Log
-import androidx.core.content.edit
+import com.example.BuildConfig
 import com.example.ui.viewmodel.AiAttachment
 import com.example.ui.viewmodel.ChatMessage
 import com.example.ui.viewmodel.GroundedSource
@@ -25,57 +24,28 @@ import java.util.Locale
 import kotlin.coroutines.coroutineContext
 
 /**
- * Private on-device storage for an optional user-supplied Gemini API key.
- * Never uploaded to Firestore, never written to logs, and never bundled in the APK.
+ * Internal reader for BuildConfig.GEMINI_API_KEY injected via the AI Studio Secrets panel.
+ * Never exposed to UI, never uploaded to Firestore, and never written to logs.
  */
 object AiApiKeyStore {
-    private const val PREFS_NAME = "wku_ai_user_key_prefs"
-    private const val KEY_API_KEY = "user_gemini_api_key"
-    private const val KEY_PREFER_API_KEY = "prefer_user_api_key"
-
-    fun getApiKey(context: Context): String =
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_API_KEY, "")
-            .orEmpty()
-            .trim()
-
-    fun hasApiKey(context: Context): Boolean = getApiKey(context).isNotBlank()
-
-    fun isPreferApiKey(context: Context): Boolean =
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_PREFER_API_KEY, false)
-
-    fun saveSettings(context: Context, apiKey: String, preferApiKey: Boolean) {
-        val cleaned = apiKey.trim()
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit(commit = true) {
-                if (cleaned.isBlank()) {
-                    remove(KEY_API_KEY)
-                    putBoolean(KEY_PREFER_API_KEY, false)
-                } else {
-                    putString(KEY_API_KEY, cleaned)
-                    putBoolean(KEY_PREFER_API_KEY, preferApiKey)
-                }
-            }
+    fun sanitizeConfiguredKey(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val upper = trimmed.uppercase(Locale.US)
+        if (upper.contains("DEFAULT_VALUE") ||
+            upper.contains("YOUR_API_KEY") ||
+            upper.contains("YOUR_GEMINI") ||
+            upper == "PLACEHOLDER" ||
+            upper == "NULL"
+        ) {
+            return ""
+        }
+        return trimmed
     }
 
-    fun clearApiKey(context: Context) {
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit(commit = true) {
-                remove(KEY_API_KEY)
-                putBoolean(KEY_PREFER_API_KEY, false)
-            }
-    }
+    fun builtInApiKey(): String = sanitizeConfiguredKey(BuildConfig.GEMINI_API_KEY)
 
-    fun maskApiKey(apiKey: String): String {
-        val trimmed = apiKey.trim()
-        if (trimmed.length <= 8) return if (trimmed.isEmpty()) "" else "••••"
-        return "${trimmed.take(4)}••••${trimmed.takeLast(4)}"
-    }
+    fun hasBuiltInApiKey(): Boolean = builtInApiKey().isNotBlank()
 }
 
 class GeminiRestHttpException(
@@ -267,38 +237,6 @@ object GeminiApiKeyClient {
             } else {
                 throw e
             }
-        }
-    }
-
-    suspend fun verifyApiKey(apiKey: String): Result<Int> = withContext(Dispatchers.IO) {
-        val trimmed = apiKey.trim()
-        if (trimmed.isBlank()) {
-            return@withContext Result.failure(IllegalArgumentException("API ቁልፍ ባዶ ነው።"))
-        }
-        var conn: HttpURLConnection? = null
-        try {
-            val encodedKey = URLEncoder.encode(trimmed, "UTF-8")
-            conn = (URL("$BASE_URL?pageSize=5&key=$encodedKey").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 12_000
-            }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code in 200..299) {
-                val count = runCatching { JSONObject(body).optJSONArray("models")?.length() ?: 1 }.getOrDefault(1)
-                Result.success(count)
-            } else {
-                val errMsg = extractErrorMessage(body).ifBlank { "HTTP $code" }
-                Result.failure(GeminiRestHttpException(code, errMsg))
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        } finally {
-            conn?.disconnect()
         }
     }
 

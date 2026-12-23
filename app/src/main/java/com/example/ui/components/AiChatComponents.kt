@@ -8,10 +8,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,8 +19,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -42,12 +37,8 @@ import java.util.Locale
 fun AiChatHistorySheet(
     conversations: List<AiConversationSummary>,
     activeConversationId: String?,
-    hasUserApiKey: Boolean,
-    preferUserApiKey: Boolean,
-    maskedUserApiKey: String,
     onDismiss: () -> Unit,
     onNewChat: () -> Unit,
-    onOpenApiKeyDialog: () -> Unit,
     onSelectConversation: (String) -> Unit,
     onDeleteConversation: (String) -> Unit,
     onClearAll: () -> Unit
@@ -61,67 +52,6 @@ fun AiChatHistorySheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Optional personal Gemini API key quick settings card
-            Surface(
-                onClick = onOpenApiKeyDialog,
-                shape = RoundedCornerShape(16.dp),
-                color = if (hasUserApiKey) {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                },
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (hasUserApiKey) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant
-                    }
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("ai_history_api_key_card")
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Lock,
-                        contentDescription = null,
-                        tint = if (hasUserApiKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (hasUserApiKey) "የራስ Gemini API ቁልፍ ተቀምጧል" else "የራስ Gemini API ቁልፍ ያስገቡ",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = when {
-                                hasUserApiKey && preferUserApiKey -> "በቀጥታ በቁልፍዎ እየተላከ ነው ($maskedUserApiKey)"
-                                hasUserApiKey -> "App Check ሲዘጋ በራስ-ሰር ይጠቀማል ($maskedUserApiKey)"
-                                else -> "App Check [AC-429] ከተከሰተ እንደ አማራጭ ይጠቀሙ"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -232,189 +162,6 @@ fun AiChatHistorySheet(
             }
         }
     }
-}
-
-@Composable
-fun AiApiKeyDialog(
-    initialKey: String,
-    initialPreferApiKey: Boolean,
-    hasSavedKey: Boolean,
-    onDismiss: () -> Unit,
-    onVerifyKey: (String, (Result<Int>) -> Unit) -> Unit,
-    onSave: (String, Boolean) -> Unit,
-    onClear: () -> Unit
-) {
-    var keyText by remember(initialKey) { mutableStateOf(initialKey) }
-    var preferDirect by remember(initialPreferApiKey) { mutableStateOf(if (initialKey.isBlank()) true else initialPreferApiKey) }
-    var showKey by remember { mutableStateOf(false) }
-    var isVerifying by remember { mutableStateOf(false) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-    var statusIsError by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Filled.Lock,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-        },
-        title = {
-            Text(
-                text = "የራስ Gemini API ቁልፍ",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "ቁልፍዎ በዚህ ስልክ ላይ ብቻ በሚስጥር ይቀመጣል፤ ወደ ዳታቤዝ ወይም ሌላ ሰው አይላክም። ቁልፍዎን ለሌሎች አያጋሩ።",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                OutlinedTextField(
-                    value = keyText,
-                    onValueChange = {
-                        keyText = it
-                        statusMessage = null
-                    },
-                    label = { Text("Gemini API ቁልፍ") },
-                    placeholder = { Text("AIza...") },
-                    singleLine = true,
-                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showKey = !showKey }) {
-                            Icon(
-                                imageVector = if (showKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = if (showKey) "ቁልፉን ደብቅ" else "ቁልፉን አሳይ"
-                            )
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("ai_api_key_input")
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = "በቀጥታ በ API ቁልፍ ላክ",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = "ሲበራ App Check ሳይጠብቅ በቀጥታ ይመልሳል",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = preferDirect,
-                        onCheckedChange = { preferDirect = it },
-                        modifier = Modifier.testTag("ai_api_key_prefer_switch")
-                    )
-                }
-
-                if (statusMessage != null) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (statusIsError) {
-                            MaterialTheme.colorScheme.errorContainer
-                        } else {
-                            MaterialTheme.colorScheme.primaryContainer
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = statusMessage.orEmpty(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (statusIsError) {
-                                MaterialTheme.colorScheme.onErrorContainer
-                            } else {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            },
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                        )
-                    }
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            val candidate = keyText.trim()
-                            if (candidate.isBlank()) {
-                                statusIsError = true
-                                statusMessage = "እባክዎ መጀመሪያ API ቁልፍ ያስገቡ።"
-                                return@OutlinedButton
-                            }
-                            isVerifying = true
-                            statusMessage = null
-                            onVerifyKey(candidate) { result ->
-                                isVerifying = false
-                                result.onSuccess {
-                                    statusIsError = false
-                                    statusMessage = "ቁልፉ ትክክል ነው እና ለመጠቀም ዝግጁ ነው።"
-                                }.onFailure { err ->
-                                    statusIsError = true
-                                    statusMessage = "ማረጋገጥ አልተቻለም፦ ${err.message?.take(80) ?: "ስህተት"}"
-                                }
-                            }
-                        },
-                        enabled = !isVerifying,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("ai_api_key_verify_button")
-                    ) {
-                        if (isVerifying) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        } else {
-                            Text("ቁልፉን ፈትሽ")
-                        }
-                    }
-
-                    if (hasSavedKey) {
-                        TextButton(
-                            onClick = onClear,
-                            modifier = Modifier.testTag("ai_api_key_clear_button")
-                        ) {
-                            Text("አስወግድ", color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val trimmed = keyText.trim()
-                    if (trimmed.isBlank()) {
-                        statusIsError = true
-                        statusMessage = "እባክዎ ትክክለኛ API ቁልፍ ያስገቡ።"
-                        return@Button
-                    }
-                    onSave(trimmed, preferDirect)
-                },
-                modifier = Modifier.testTag("ai_api_key_save_button")
-            ) {
-                Text("አስቀምጥ")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("ይቅር")
-            }
-        }
-    )
 }
 
 @Composable
@@ -711,8 +458,6 @@ fun AssistantLoadingBubble() {
 @Composable
 fun AiErrorBanner(
     message: String,
-    showApiKeyAction: Boolean,
-    onOpenApiKeyDialog: () -> Unit,
     onRetry: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -751,22 +496,6 @@ fun AiErrorBanner(
             ) {
                 TextButton(onClick = onDismiss) {
                     Text("ዝጋ", color = MaterialTheme.colorScheme.onErrorContainer)
-                }
-                if (showApiKeyAction) {
-                    OutlinedButton(
-                        onClick = onOpenApiKeyDialog,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.6f)),
-                        modifier = Modifier.testTag("ai_error_api_key_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Lock,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("API ቁልፍ", color = MaterialTheme.colorScheme.onErrorContainer)
-                    }
                 }
                 Button(
                     onClick = onRetry,
