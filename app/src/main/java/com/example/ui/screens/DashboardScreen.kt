@@ -54,7 +54,9 @@ fun DashboardScreen(
     broadcasts: List<BroadcastNotice>,
     spiritualTeachings: List<SpiritualTeaching>,
     annualDocuments: List<DepartmentAnnualDocument> = emptyList(),
+    myAccessRequests: List<AccessRequest> = emptyList(),
     isInitialSyncing: Boolean = false,
+    isBusy: Boolean = false,
     onPostSpiritualTeaching: (SpiritualTeaching) -> Unit,
     onUpdateSpiritualTeaching: (String, SpiritualTeaching) -> Unit,
     onDeleteSpiritualTeaching: (String) -> Unit,
@@ -64,7 +66,8 @@ fun DashboardScreen(
     onAddMonthlyExpense: (FinanceLedgerEntry) -> Unit,
     onSeedOfficialTemplates: () -> Unit,
     onSaveMissionVisionPlan: (vision: String, mission: String, objectives: String, plan: String) -> Unit = { _, _, _, _ -> },
-    onUpdateScheduledPlanTasks: (docId: String, scheduledTasksJson: String) -> Unit = { _, _ -> }
+    onUpdateScheduledPlanTasks: (docId: String, scheduledTasksJson: String) -> Unit = { _, _ -> },
+    onSubmitJoinRoleRequest: ((details: String) -> Unit)? = null
 ) {
     val isVisitor = profile.role == UserRoles.VISITOR
     val isAuditor = profile.role == UserRoles.AUDITOR
@@ -175,6 +178,17 @@ fun DashboardScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+            }
+
+            if (onSubmitJoinRoleRequest != null) {
+                item(key = "visitor_join_role_request_card") {
+                    JoinRoleRequestCard(
+                        profile = profile,
+                        myAccessRequests = myAccessRequests,
+                        isBusy = isBusy,
+                        onSubmitJoinRoleRequest = onSubmitJoinRoleRequest
+                    )
                 }
             }
 

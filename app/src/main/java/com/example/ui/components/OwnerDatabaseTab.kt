@@ -70,6 +70,7 @@ fun LazyListScope.ownerDatabaseItems(
     onSearchQueryChange: (String) -> Unit,
     onRoleFilterChange: (String) -> Unit,
     onOpenAssignRole: (UserProfile) -> Unit,
+    onOpenAssignRoleFromTicket: (target: UserProfile, ticketId: String, suggestedRole: String?, suggestedGroup: String?) -> Unit = { u, _, _, _ -> onOpenAssignRole(u) },
     onOpenEditProfile: (UserProfile) -> Unit,
     onOpenResetPassword: (UserProfile) -> Unit,
     onApproveOrRejectUser: (uid: String, status: String, role: String?, assignedGroup: String?) -> Unit = { _, _, _, _ -> },
@@ -112,15 +113,33 @@ fun LazyListScope.ownerDatabaseItems(
         }
     }
 
-    // 1. Staff Approval & Access Requests (Moved here from Dashboard; Visitor is a valid standard role, not pending)
+    // 1. Staff Approval, Join Requests (Role), Visitors Awaiting Role & Access Tickets
     val pendingApprovalUsers = allUsers.filter { it.status == UserStatuses.PENDING }
     val openAccessTickets = accessRequests.filter { it.status == "open" }
-    val totalApprovalRequests = pendingApprovalUsers.size + openAccessTickets.size
+    val pendingOrTicketUids = buildSet {
+        pendingApprovalUsers.forEach { u ->
+            add(u.uid)
+            add(u.id)
+            if (u.email.isNotBlank()) add(u.email.lowercase())
+        }
+        openAccessTickets.filter { it.requestType == "role_upgrade" }.forEach { req ->
+            if (req.requesterUid.isNotBlank()) add(req.requesterUid)
+            if (req.requesterEmail.isNotBlank()) add(req.requesterEmail.lowercase())
+        }
+    }
+    val visitorJoinRoleQueue = allUsers.filter { u ->
+        u.role == UserRoles.VISITOR &&
+            u.status == UserStatuses.APPROVED &&
+            u.uid !in pendingOrTicketUids &&
+            u.id !in pendingOrTicketUids &&
+            u.email.lowercase() !in pendingOrTicketUids
+    }
+    val totalApprovalRequests = pendingApprovalUsers.size + openAccessTickets.size + visitorJoinRoleQueue.size
 
     item {
         SectionHeader(
             title = "የአገልጋይ ፍቃድ እና መዳረሻ ጥያቄዎች ($totalApprovalRequests)",
-            subtitle = "ጎብኚዎች እንደ መደበኛ ሚና ከታች ይገኛሉ፤ ሚና መቀየር ሲፈልጉ 'ሚና እና ቡድን' ይንኩ"
+            subtitle = "የመቀላቀል / የሚና ጥያቄዎች፣ በመጠባበቅ ላይ ያሉ አገልጋዮች፣ ጎብኚዎች እና የይለፍ ቃል ጥያቄዎች እዚህ ይስተናገዳሉ"
         )
     }
 
@@ -138,7 +157,7 @@ fun LazyListScope.ownerDatabaseItems(
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = "በመጠባበቅ ላይ ያለ የአገልጋይ ፍቃድ ወይም የይለፍ ቃል ጥያቄ የለም።",
+                        text = "በመጠባበቅ ላይ ያለ የአገልጋይ ፍቃድ፣ የሚና ጥያቄ ወይም የይለፍ ቃል ጥያቄ የለም።",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -214,7 +233,14 @@ fun LazyListScope.ownerDatabaseItems(
                     it.email.equals(req.requesterEmail, ignoreCase = true)
             }
             val isPasswordReq = req.requestType == "password_reset" || req.requestType == "access_recovery"
-            PortalCard(accentColor = if (isPasswordReq) AlertCrimson else AuditSapphire) {
+            val isRoleJoinReq = req.requestType == "role_upgrade"
+            val parsedRoleReq = if (isRoleJoinReq) parseJoinRoleRequest(req.details) else null
+            val ticketAccent = when {
+                isPasswordReq -> AlertCrimson
+                isRoleJoinReq -> HeritageGold
+                else -> AuditSapphire
+            }
+            PortalCard(accentColor = ticketAccent) {
                 Row(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -227,26 +253,73 @@ fun LazyListScope.ownerDatabaseItems(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (matchedUser != null && isRoleJoinReq) {
+                            Text(
+                                text = "ስልክ፡ ${matchedUser.phone.ifBlank { "—" }} • መታወቂያ፡ ${matchedUser.idNumber.ifBlank { "—" }} • አሁን፡ ${joinRoleLabelAmharic(matchedUser.role)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     StatusPill(
                         text = when (req.requestType) {
                             "password_reset" -> "የይለፍ ቃል ለውጥ"
                             "access_recovery" -> "መዳረሻ መመለስ"
-                            "role_upgrade" -> "የሚና ማሻሻያ"
+                            "role_upgrade" -> "የመቀላቀል / ሚና ጥያቄ"
                             else -> "የመለያ ጥያቄ"
                         },
-                        containerColor = (if (isPasswordReq) AlertCrimson else AuditSapphire).copy(alpha = 0.16f),
-                        contentColor = if (isPasswordReq) AlertCrimson else AuditSapphire
+                        containerColor = ticketAccent.copy(alpha = 0.16f),
+                        contentColor = ticketAccent
                     )
                 }
                 Spacer(modifier = Modifier.height(6.dp))
-                Text(req.details, style = MaterialTheme.typography.bodySmall)
+                if (isRoleJoinReq && !parsedRoleReq?.roleLabel.isNullOrBlank()) {
+                    Surface(
+                        color = ComplianceEmerald.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "የተፈለገ ሚና፡ ${parsedRoleReq?.roleLabel}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = ComplianceEmerald
+                            )
+                            if (!parsedRoleReq?.group.isNullOrBlank()) {
+                                Text(
+                                    text = "የተመረጠ ቡድን፡ ${parsedRoleReq?.group}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            if (!parsedRoleReq?.note.isNullOrBlank()) {
+                                Text(
+                                    text = parsedRoleReq?.note.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Text(req.details, style = MaterialTheme.typography.bodySmall)
+                }
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     if (matchedUser != null && isPasswordReq) {
                         Button(
                             onClick = { onOpenResetPassword(matchedUser) },
-                            modifier = Modifier.testTag("ticket_reset_pw_${req.id}")
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("ticket_reset_pw_${req.id}")
                         ) {
                             Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
@@ -254,24 +327,108 @@ fun LazyListScope.ownerDatabaseItems(
                         }
                     } else if (matchedUser != null) {
                         Button(
-                            onClick = { onOpenAssignRole(matchedUser) },
-                            modifier = Modifier.testTag("ticket_assign_role_${req.id}")
+                            onClick = {
+                                if (isRoleJoinReq) {
+                                    onOpenAssignRoleFromTicket(
+                                        matchedUser,
+                                        req.id,
+                                        parsedRoleReq?.roleKey,
+                                        parsedRoleReq?.group
+                                    )
+                                } else {
+                                    onOpenAssignRole(matchedUser)
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("ticket_assign_role_${req.id}")
                         ) {
                             Icon(Icons.Filled.ManageAccounts, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("ሚና ቀይር")
+                            Text(if (isRoleJoinReq) "አጽድቅ / ሚና መድብ" else "ሚና ቀይር")
                         }
                     }
                     OutlinedButton(
                         onClick = { onResolveTicket(req.id, "resolved") },
-                        modifier = Modifier.testTag("ticket_resolve_${req.id}")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("ticket_resolve_${req.id}")
                     ) {
                         Text("ተፈትቷል")
                     }
                     TextButton(
-                        onClick = { onResolveTicket(req.id, "dismissed") }
+                        onClick = { onResolveTicket(req.id, "dismissed") },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text("ዝጋ")
+                    }
+                }
+            }
+        }
+
+        items(visitorJoinRoleQueue, key = { "db_vis_join_${it.id.ifBlank { it.uid }}" }) { visitor ->
+            val targetId = visitor.uid.ifBlank { visitor.id }
+            PortalCard(accentColor = AuditSapphire) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = visitor.displayName.ifBlank { visitor.email },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = visitor.email,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "ስልክ፡ ${visitor.phone.ifBlank { "—" }} • ጾታ፡ ${visitor.sex.ifBlank { "—" }} • መታወቂያ፡ ${visitor.idNumber.ifBlank { "—" }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (visitor.serviceDepartment.isNotBlank() || visitor.responsibility.isNotBlank()) {
+                            Text(
+                                text = "የአገልግሎት ክፍል፡ ${visitor.serviceDepartment.ifBlank { "—" }} • ኃላፊነት፡ ${visitor.responsibility.ifBlank { "—" }}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    StatusPill(
+                        text = "ጎብኚ • ሚና ይጠብቃል",
+                        containerColor = AuditSapphire.copy(alpha = 0.14f),
+                        contentColor = AuditSapphire
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Button(
+                        onClick = { onOpenAssignRole(visitor) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("db_visitor_assign_role_$targetId")
+                    ) {
+                        Icon(Icons.Filled.ManageAccounts, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("ሚና መድብ")
+                    }
+                    OutlinedButton(
+                        onClick = { onDeleteUserRequest(visitor) },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertCrimson),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("db_visitor_delete_$targetId")
+                    ) {
+                        Icon(Icons.Filled.Delete, contentDescription = "ተጠቃሚ አስወግድ", modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -855,27 +1012,32 @@ fun OwnerResetPasswordDialog(
 fun OwnerAssignRoleDialog(
     targetUser: UserProfile,
     isBusy: Boolean,
+    initialSuggestedRole: String? = null,
+    initialSuggestedGroup: String? = null,
     onDismiss: () -> Unit,
     onConfirm: (uid: String, newRole: String, assignedGroup: String) -> Unit
 ) {
-    var selectedRole by remember(targetUser.uid) {
+    val assignableRoles = listOf(
+        UserRoles.VISITOR,
+        UserRoles.AUDITOR,
+        UserRoles.SIRA_ASFETSAMI,
+        UserRoles.MAEKEL,
+        UserRoles.ADMIN
+    )
+    var selectedRole by remember(targetUser.uid, initialSuggestedRole) {
         mutableStateOf(
-            if (targetUser.role in listOf(
-                    UserRoles.VISITOR,
-                    UserRoles.AUDITOR,
-                    UserRoles.SIRA_ASFETSAMI,
-                    UserRoles.MAEKEL,
-                    UserRoles.ADMIN
-                )
-            ) {
-                targetUser.role
-            } else {
-                UserRoles.VISITOR
+            when {
+                initialSuggestedRole != null && initialSuggestedRole in assignableRoles -> initialSuggestedRole
+                targetUser.role in assignableRoles -> targetUser.role
+                else -> UserRoles.VISITOR
             }
         )
     }
-    var assignedGroup by remember(targetUser.uid) {
-        mutableStateOf(targetUser.assignedGroup.ifBlank { AuditorGroups.ALL.first() })
+    var assignedGroup by remember(targetUser.uid, initialSuggestedGroup) {
+        mutableStateOf(
+            initialSuggestedGroup?.takeIf { it.isNotBlank() }
+                ?: targetUser.assignedGroup.ifBlank { AuditorGroups.ALL.first() }
+        )
     }
 
     val canSave = !isBusy && (selectedRole != UserRoles.AUDITOR || assignedGroup.isNotBlank())

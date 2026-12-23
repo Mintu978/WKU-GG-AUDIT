@@ -3,6 +3,7 @@ package com.example.data.quarterly
 import android.content.Context
 import com.example.data.firestore.FirestoreProvider
 import com.example.data.model.OfficialAuditAnnualPlan2019
+import com.example.data.model.OfficialGibiGubaePlan80Percent2019
 import com.example.data.model.WORKSPACE_ID
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
@@ -67,11 +68,17 @@ data class QuarterlyReportFormData(
     val challenges: List<String> = List(5) { "" },
     val solutionsTaken: List<String> = List(5) { "" },
     val attentionIssues: List<String> = List(5) { "" },
+    val planSchemaVersion: Int = CURRENT_PLAN_SCHEMA_VERSION,
     val updatedAtMs: Long = 0L
 ) {
     companion object {
+        const val CURRENT_PLAN_SCHEMA_VERSION = 2
         const val INVOCATION = "በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ አምላክ አሜን"
         const val ORG_LINE = "በኢትዮጵያ ኦርቶዶክስ ተዋሕዶ ቤተ ክርስቲያን ማኅበረ ቅዱሳን"
+        const val SOURCE_80_LABEL = "የ2019 ዓ.ም ዋና ግቢ ጉባኤ ስልታዊ እቅድ (80% — ክፍል 10)"
+        const val SOURCE_20_LABEL = "የ2019 ኦዲትና ኢንስፔክሽን ክፍል ስልታዊ እቅድ (20%)"
+        const val COMBINED_OFFICIAL_SOURCE_LABEL =
+            "80%: ዋና ግቢ ጉባኤ ስልታዊ እቅድ (ክፍል 10) • 20%: የኦዲት ክፍል ስልታዊ እቅድ"
 
         fun defaultOtherRows(): List<QuarterlyFormActivityRow> =
             (1..10).map { idx ->
@@ -115,10 +122,41 @@ private fun formatCleanTarget(value: Double, isPercent: Boolean): String {
 }
 
 /**
- * Fetches exact planned activities strictly belonging to [quarterCode] from the official
- * 2019 ዓ.ም Audit Department Annual Plan PDF without inventing or altering any values.
+ * Fetches exact Section 10 planned activities strictly belonging to [quarterCode] from the
+ * official 2019 ዓ.ም Main Gibi Gubae 80% Strategic Plan PDF (`የ2019_ዓ_ም_ዋና_ግቢ_ጉባኤ_ስልታዊ_እቅድ_Final (1).pdf`).
+ * Used strictly for Section ሀ) ዋና ተግባራት - 80% ክብደት.
  */
-fun buildRowsFromOfficial2019Plan(quarterCode: String): List<QuarterlyFormActivityRow> {
+fun buildMainRows80FromOfficial2019Plan(quarterCode: String): List<QuarterlyFormActivityRow> {
+    return OfficialGibiGubaePlan80Percent2019.rows
+        .filter { row -> row.hasPlannedWorkInQuarter(quarterCode) }
+        .map { row ->
+            val qTarget = row.quarterTarget(quarterCode)
+            val ytdTarget = row.ytdTarget(quarterCode)
+            QuarterlyFormActivityRow(
+                id = "official80_${row.code.replace('.', '_')}",
+                code = row.code,
+                majorActivity = row.majorActivity,
+                detailedActivity = row.detailedActivity,
+                expectedOutcome = row.expectedOutcome,
+                unit = row.unit,
+                quantityLabel = row.annualTargetLabel,
+                weightLabel = "80%",
+                thisQuarterPlan = formatCleanTarget(qTarget, row.isPercentUnit),
+                thisQuarterActual = "",
+                ytdPlan = formatCleanTarget(ytdTarget, row.isPercentUnit),
+                ytdActual = "",
+                budgetUsed = if (row.budgetBirr > 0.0) String.format(Locale.US, "%.2f", row.budgetBirr) else "0.00",
+                remarks = row.remarks
+            )
+        }
+}
+
+/**
+ * Fetches exact planned activities strictly belonging to [quarterCode] from the official
+ * 2019 ዓ.ም Audit Department Annual Plan PDF (`_Last_final_የ2019_ኦዲትና_ኢንስፔክሽን_ክፍል_ስልታዊ_እቅድ_ (1).pdf`).
+ * Used strictly for Section ለ) ሌሎች ተግባራት - 20% ክብደት.
+ */
+fun buildOtherRows20FromOfficial2019Plan(quarterCode: String): List<QuarterlyFormActivityRow> {
     val qOrder = listOf("Q1", "Q2", "Q3", "Q4")
     val qIdx = qOrder.indexOf(quarterCode).coerceAtLeast(0)
     val cumulativeQuarters = qOrder.take(qIdx + 1)
@@ -131,7 +169,7 @@ fun buildRowsFromOfficial2019Plan(quarterCode: String): List<QuarterlyFormActivi
                 row.schedule.quarterTarget(q, row.isPercentUnit)
             }
             QuarterlyFormActivityRow(
-                id = "official_${row.code.replace('.', '_')}",
+                id = "official20_${row.code.replace('.', '_')}",
                 code = row.code,
                 majorActivity = row.majorActivity,
                 detailedActivity = row.detailedActivity,
@@ -147,6 +185,113 @@ fun buildRowsFromOfficial2019Plan(quarterCode: String): List<QuarterlyFormActivi
                 remarks = row.remarks
             )
         }
+}
+
+fun buildRowsFromOfficial2019Plan(quarterCode: String): List<QuarterlyFormActivityRow> =
+    buildOtherRows20FromOfficial2019Plan(quarterCode)
+
+/**
+ * Builds or refreshes a complete 3.4 official quarterly form strictly pairing:
+ * - ሀ) 80% ዋና ተግባራት from `የ2019_ዓ_ም_ዋና_ግቢ_ጉባኤ_ስልታዊ_እቅድ_Final (1).pdf` (Section 10)
+ * - ለ) 20% ሌሎች ተግባራት from `_Last_final_የ2019_ኦዲትና_ኢንስፔክሽን_ክፍል_ስልታዊ_እቅድ_ (1).pdf`
+ * Each row is placed strictly according to its planned quarter (Q1–Q4).
+ */
+fun buildOfficialCombinedFormForQuarter(
+    quarterCode: String,
+    fiscalYear: String,
+    baseForm: QuarterlyReportFormData? = null
+): QuarterlyReportFormData {
+    val existingMainByCode = baseForm?.mainRows
+        ?.filter { it.id.startsWith("official80_") && it.code.isNotBlank() }
+        ?.associateBy { it.code.trim() }
+        .orEmpty()
+    val existingOtherByCode = baseForm?.otherRows
+        ?.filter { (it.id.startsWith("official20_") || it.id.startsWith("official_")) && it.code.isNotBlank() }
+        ?.associateBy { it.code.trim() }
+        .orEmpty()
+
+    val freshMain = buildMainRows80FromOfficial2019Plan(quarterCode).map { row ->
+        val prev = existingMainByCode[row.code.trim()]
+        if (prev != null) {
+            row.copy(
+                thisQuarterActual = prev.thisQuarterActual,
+                ytdActual = prev.ytdActual,
+                budgetUsed = prev.budgetUsed.ifBlank { row.budgetUsed },
+                remarks = prev.remarks.ifBlank { row.remarks }
+            )
+        } else row
+    }
+    val freshOther = buildOtherRows20FromOfficial2019Plan(quarterCode).map { row ->
+        val prev = existingOtherByCode[row.code.trim()]
+        if (prev != null) {
+            row.copy(
+                thisQuarterActual = prev.thisQuarterActual,
+                ytdActual = prev.ytdActual,
+                budgetUsed = prev.budgetUsed.ifBlank { row.budgetUsed },
+                remarks = prev.remarks.ifBlank { row.remarks }
+            )
+        } else row
+    }
+
+    val safeFy = fiscalYear.ifBlank { OfficialAuditAnnualPlan2019.FISCAL_YEAR }
+    return (baseForm ?: QuarterlyReportFormData(quarterCode = quarterCode, fiscalYear = safeFy)).copy(
+        quarterCode = quarterCode,
+        fiscalYear = safeFy,
+        attachedPlanFileName = "${OfficialGibiGubaePlan80Percent2019.SOURCE_FILE_TITLE} + ${OfficialAuditAnnualPlan2019.TITLE}",
+        attachedPlanSourceLabel = QuarterlyReportFormData.COMBINED_OFFICIAL_SOURCE_LABEL,
+        attachedPlanWarnings = emptyList(),
+        mainRows = freshMain,
+        otherRows = freshOther,
+        planSchemaVersion = QuarterlyReportFormData.CURRENT_PLAN_SCHEMA_VERSION
+    )
+}
+
+/**
+ * Safely migrates a pre-v2 saved 3.4 form where the 20% Audit Dept annual plan was stored
+ * inside `mainRows` (80%). Moves any entered actuals/remarks to the matching 20% row by code
+ * and loads the official 80% Section 10 plan into `mainRows` without losing user edits.
+ */
+fun migrateLegacyFormIfNeeded(form: QuarterlyReportFormData): QuarterlyReportFormData? {
+    if (form.planSchemaVersion >= QuarterlyReportFormData.CURRENT_PLAN_SCHEMA_VERSION) return null
+    val hasLegacyOfficialRows = form.mainRows.any { it.id.startsWith("official_") } ||
+        (form.attachedPlanSourceLabel.contains("የኦዲት ክፍል ዕቅድ") &&
+            !form.attachedPlanSourceLabel.contains("80%"))
+    val isCompletelyEmpty = form.mainRows.isEmpty() &&
+        form.otherRows.all { it.majorActivity.isBlank() && it.detailedActivity.isBlank() && it.thisQuarterActual.isBlank() }
+
+    if (isCompletelyEmpty) {
+        return buildOfficialCombinedFormForQuarter(
+            quarterCode = form.quarterCode,
+            fiscalYear = form.fiscalYear,
+            baseForm = form
+        )
+    }
+    if (!hasLegacyOfficialRows) return null
+
+    val legacyAuditByCode = form.mainRows
+        .filter { it.code.isNotBlank() }
+        .associateBy { it.code.trim() }
+
+    val migratedOther = buildOtherRows20FromOfficial2019Plan(form.quarterCode).map { row ->
+        val old = legacyAuditByCode[row.code.trim()]
+        if (old != null) {
+            row.copy(
+                thisQuarterActual = old.thisQuarterActual,
+                ytdActual = old.ytdActual,
+                budgetUsed = old.budgetUsed.ifBlank { row.budgetUsed },
+                remarks = old.remarks.ifBlank { row.remarks }
+            )
+        } else row
+    }
+
+    return form.copy(
+        attachedPlanFileName = "${OfficialGibiGubaePlan80Percent2019.SOURCE_FILE_TITLE} + ${OfficialAuditAnnualPlan2019.TITLE}",
+        attachedPlanSourceLabel = QuarterlyReportFormData.COMBINED_OFFICIAL_SOURCE_LABEL,
+        attachedPlanWarnings = emptyList(),
+        mainRows = buildMainRows80FromOfficial2019Plan(form.quarterCode),
+        otherRows = migratedOther,
+        planSchemaVersion = QuarterlyReportFormData.CURRENT_PLAN_SCHEMA_VERSION
+    )
 }
 
 /**
@@ -266,7 +411,8 @@ fun buildQuarterlyFormPdfSections(form: QuarterlyReportFormData): List<Pair<Stri
             "የ${form.centerLabel} የ${form.mainDepartment} ዋና ክፍል የ${form.fiscalYear} $qLabel ሪፖርት",
             "ዓላማ፡ ${form.alama.ifBlank { "—" }}",
             "ግብ፡ ${form.gib.ifBlank { "—" }}",
-            "የዕቅድ ምንጭ፡ ${form.attachedPlanSourceLabel.ifBlank { "—" }}"
+            "የ80% ምንጭ፡ ${QuarterlyReportFormData.SOURCE_80_LABEL}",
+            "የ20% ምንጭ፡ ${QuarterlyReportFormData.SOURCE_20_LABEL}"
         ),
         "ሀ) ዋና ተግባራት - 80% ክብደት" to buildList {
             add("ተ.ቁ | ዋና ተግባር | መለኪያ | መጠን | ክብደት | የሩብ ዕቅድ | ክንውን | በ% | እስከዚህ ዕቅድ | እስከዚህ ክንውን | በ% | በጀት | ምርመራ")
@@ -562,6 +708,7 @@ object QuarterlyReportFormStore {
         put("challenges", encodeStringList(f.challenges))
         put("solutionsTaken", encodeStringList(f.solutionsTaken))
         put("attentionIssues", encodeStringList(f.attentionIssues))
+        put("planSchemaVersion", f.planSchemaVersion)
         put("updatedAtMs", f.updatedAtMs)
     }
 
@@ -609,6 +756,7 @@ object QuarterlyReportFormStore {
             challenges = decodeStringList(o.optJSONArray("challenges"), 5),
             solutionsTaken = decodeStringList(o.optJSONArray("solutionsTaken"), 5),
             attentionIssues = decodeStringList(o.optJSONArray("attentionIssues"), 5),
+            planSchemaVersion = o.optInt("planSchemaVersion", 1),
             updatedAtMs = o.optLong("updatedAtMs", 0L)
         )
     }

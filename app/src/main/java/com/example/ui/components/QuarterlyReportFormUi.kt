@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.model.OfficialAuditAnnualPlan2019
+import com.example.data.model.OfficialGibiGubaePlan80Percent2019
 import com.example.data.model.StrategicPlanTask
 import com.example.data.quarterly.*
 import com.example.ui.theme.AlertCrimson
@@ -45,7 +46,9 @@ import kotlinx.coroutines.withContext
 private data class PendingPlanImportPreview(
     val sourceLabel: String,
     val fileName: String,
-    val rows: List<QuarterlyFormActivityRow>,
+    val mainRows80: List<QuarterlyFormActivityRow>? = null,
+    val otherRows20: List<QuarterlyFormActivityRow>? = null,
+    val isManualUpload: Boolean = false,
     val warnings: List<String>
 )
 
@@ -86,26 +89,40 @@ fun OfficialQuarterlyReportFormPanel(
     var liveFillMessage by remember { mutableStateOf("") }
     var editingRowState by remember { mutableStateOf<Pair<Boolean, QuarterlyFormActivityRow>?>(null) } // isMain to row
 
-    // Load newest version between local cache and Firestore cloud
+    // Load newest version between local cache and Firestore cloud, auto-populating/migrating to v2 (80% + 20%)
     LaunchedEffect(quarter.code, fiscalYear) {
+        val safeFy = fiscalYear.ifBlank { OfficialAuditAnnualPlan2019.FISCAL_YEAR }
         val (loaded, synced) = withContext(Dispatchers.IO) {
             QuarterlyReportFormStore.loadWithCloudSync(
                 context = context,
                 quarterCode = quarter.code,
-                fiscalYear = fiscalYear.ifBlank { OfficialAuditAnnualPlan2019.FISCAL_YEAR }
+                fiscalYear = safeFy
             )
         }
         isCloudSynced = synced
         if (loaded != null) {
-            form = loaded
-            onFormChanged(loaded)
+            val migrated = migrateLegacyFormIfNeeded(loaded)
+            if (migrated != null) {
+                val stamped = migrated.copy(updatedAtMs = System.currentTimeMillis())
+                form = stamped
+                onFormChanged(stamped)
+                withContext(Dispatchers.IO) {
+                    QuarterlyReportFormStore.save(context, stamped)
+                }
+            } else {
+                form = loaded
+                onFormChanged(loaded)
+            }
         } else {
-            val fresh = QuarterlyReportFormData(
+            val freshOfficial = buildOfficialCombinedFormForQuarter(
                 quarterCode = quarter.code,
-                fiscalYear = fiscalYear.ifBlank { OfficialAuditAnnualPlan2019.FISCAL_YEAR }
+                fiscalYear = safeFy
             )
-            form = fresh
-            onFormChanged(fresh)
+            form = freshOfficial
+            onFormChanged(freshOfficial)
+            withContext(Dispatchers.IO) {
+                QuarterlyReportFormStore.save(context, freshOfficial)
+            }
         }
     }
 
@@ -159,7 +176,8 @@ fun OfficialQuarterlyReportFormPanel(
                     pendingPreview = PendingPlanImportPreview(
                         sourceLabel = "የተጫነ ፋይል ($fileName)",
                         fileName = fileName,
-                        rows = rows,
+                        mainRows80 = rows,
+                        isManualUpload = true,
                         warnings = warns
                     )
                 }
@@ -181,11 +199,14 @@ fun OfficialQuarterlyReportFormPanel(
     }
 
     val launchOfficial2019Import = {
-        val officialRows = buildRowsFromOfficial2019Plan(quarter.code)
+        val rows80 = buildMainRows80FromOfficial2019Plan(quarter.code)
+        val rows20 = buildOtherRows20FromOfficial2019Plan(quarter.code)
         pendingPreview = PendingPlanImportPreview(
-            sourceLabel = "ይፋዊ የ2019 ዓ.ም የኦዲት ክፍል ዕቅድ",
-            fileName = OfficialAuditAnnualPlan2019.TITLE,
-            rows = officialRows,
+            sourceLabel = QuarterlyReportFormData.COMBINED_OFFICIAL_SOURCE_LABEL,
+            fileName = "${OfficialGibiGubaePlan80Percent2019.SOURCE_FILE_TITLE} + ${OfficialAuditAnnualPlan2019.TITLE}",
+            mainRows80 = rows80,
+            otherRows20 = rows20,
+            isManualUpload = false,
             warnings = emptyList()
         )
     }
@@ -350,33 +371,47 @@ fun OfficialQuarterlyReportFormPanel(
         PortalCard(accentColor = AuditSapphire) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "የኦዲት ክፍል ዓመታዊ ዕቅድ ፋይል ማስገቢያ",
+                    text = "የእቅድ ምንጮች እና የፋይል ማስገቢያ (80% እና 20%)",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "የኦዲት ክፍሉን ዓመታዊ ዕቅድ (PDF/DOCX/CSV) እዚህ ያስገቡ ወይም ከይፋዊው የ2019 ዓ.ም ዕቅድ የ${quarter.amharicTitle} ተግባራትን በቀጥታ ያምጡ። ከመሞላቱ በፊት የማረጋገጫ ቅድመ እይታ ይታያል።",
+                    text = "ለ${quarter.amharicTitle}፡ 80% ዋና ተግባራት ከ«ዋና ግቢ ጉባኤ ስልታዊ እቅድ (ክፍል 10)» እና 20% ሌሎች ተግባራት ከ«የኦዲትና ኢንስፔክሽን ክፍል ስልታዊ እቅድ» በየታቀዱበት ሩብ ዓመት ተቀምጠዋል።",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                if (form.attachedPlanSourceLabel.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = ComplianceEmerald.copy(alpha = 0.12f),
-                        modifier = Modifier.fillMaxWidth()
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = ComplianceEmerald.copy(alpha = 0.12f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(10.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Filled.Check, contentDescription = null, tint = ComplianceEmerald, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.Check, contentDescription = null, tint = ComplianceEmerald, modifier = Modifier.size(16.dp))
                             Text(
-                                text = "ምንጭ፡ ${form.attachedPlanSourceLabel} (${form.mainRows.size} ተግባራት)",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = "ሀ) 80% (${form.mainRows.size} ተግባራት) • ${QuarterlyReportFormData.SOURCE_80_LABEL}",
+                                style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = ComplianceEmerald
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Filled.Check, contentDescription = null, tint = AuditSapphire, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "ለ) 20% (${form.otherRows.size} ተግባራት) • ${QuarterlyReportFormData.SOURCE_20_LABEL}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AuditSapphire
                             )
                         }
                     }
@@ -430,8 +465,8 @@ fun OfficialQuarterlyReportFormPanel(
                     FilledTonalButton(
                         onClick = {
                             liveFillMessage = ""
-                            if (form.mainRows.isEmpty()) {
-                                liveFillMessage = "መጀመሪያ ከላይ የዓመቱን ዕቅድ ፋይል ያስገቡ ወይም \"ከ2019 ዕቅድ አምጣ\" የሚለውን ይጫኑ።"
+                            if (form.mainRows.isEmpty() && form.otherRows.isEmpty()) {
+                                liveFillMessage = "መጀመሪያ \"ከ2019 ዕቅድ አምጣ\" የሚለውን ይጫኑ።"
                             } else {
                                 val changes = buildLiveActualsChanges(
                                     quarter = quarter,
@@ -440,7 +475,7 @@ fun OfficialQuarterlyReportFormPanel(
                                     strategicTasks = strategicTasks
                                 )
                                 if (changes.isEmpty()) {
-                                    liveFillMessage = "በ${quarter.amharicTitle} ውስጥ ከቅጹ ረድፎች ጋር በትክክል የሚመሳሰል አዲስ ክንውን መረጃ አልተገኘም።"
+                                    liveFillMessage = "በ${quarter.amharicTitle} ውስጥ ከ20% ረድፎች ጋር በትክክል የሚመሳሰል አዲስ ክንውን መረጃ አልተገኘም።"
                                 } else {
                                     pendingLiveChanges = changes
                                 }
@@ -489,15 +524,16 @@ fun OfficialQuarterlyReportFormPanel(
             }
         }
 
-        // 3. Section ሀ) ዋና ተግባራት - 80% ክብደት
+        // 3. Section ሀ) ዋና ተግባራት - 80% ክብደት (ዋና ግቢ ጉባኤ ስልታዊ እቅድ — ክፍል 10)
         QuarterlyActivityTableCard(
-            title = "ሀ) ዋና ተግባራት - 80% ክብደት",
+            title = "ሀ) ዋና ተግባራት - 80% ክብደት (${form.mainRows.size})",
             quarterCode = quarter.code,
             rows = form.mainRows,
-            emptyTitle = "የዋና ተግባራት ሰንጠረዥ ባዶ ነው",
-            emptyMessage = "የኦዲት ክፍሉን ዓመታዊ ዕቅድ ፋይል ያስገቡ ወይም ከይፋዊው የ2019 ዓ.ም ዕቅድ በቀጥታ ያምጡ።",
+            emptyTitle = "የ80% ዋና ተግባራት ሰንጠረዥ ባዶ ነው",
+            emptyMessage = "ከ${QuarterlyReportFormData.SOURCE_80_LABEL} የ${quarter.amharicTitle} ተግባራትን ያምጡ።",
             primaryEmptyActionLabel = "ከ2019 ዕቅድ አምጣ",
             onPrimaryEmptyAction = launchOfficial2019Import,
+            helperBannerText = "ምንጭ፡ ${QuarterlyReportFormData.SOURCE_80_LABEL} (ለ${quarter.amharicTitle} የታቀዱ ብቻ)",
             onEditRow = { row -> editingRowState = true to row },
             onAddRow = {
                 val nextIndex = form.mainRows.size + 1
@@ -508,21 +544,19 @@ fun OfficialQuarterlyReportFormPanel(
             }
         )
 
-        // 4. Section ለ) ሌሎች ተግባራት - 20% ክብደት
+        // 4. Section ለ) ሌሎች ተግባራት - 20% ክብደት (የኦዲትና ኢንስፔክሽን ክፍል ስልታዊ እቅድ)
         val activeOtherCount = form.otherRows.count {
             it.majorActivity.isNotBlank() || it.detailedActivity.isNotBlank() || it.thisQuarterActual.isNotBlank()
         }
         QuarterlyActivityTableCard(
-            title = "ለ) ሌሎች ተግባራት - 20% ክብደት",
+            title = "ለ) ሌሎች ተግባራት - 20% ክብደት (${form.otherRows.size})",
             quarterCode = quarter.code,
             rows = form.otherRows,
-            emptyTitle = "ተጨማሪ ተግባራት ገና አልተሞሉም",
-            emptyMessage = "ከዋናው ዕቅድ ውጭ ያሉ ሌሎች ተግባራትን ለመመዝገብ \"ረድፍ ጨምር\" ይጫኑ።",
-            primaryEmptyActionLabel = null,
-            onPrimaryEmptyAction = null,
-            helperBannerText = if (activeOtherCount == 0) {
-                "ከ10ሩ ባዶ ረድፎች ውስጥ ማንኛውንም ረድፍ በመጫን ተጨማሪ ተግባር መመዝገብ ይችላሉ።"
-            } else null,
+            emptyTitle = "የ20% ተግባራት ሰንጠረዥ ባዶ ነው",
+            emptyMessage = "ከ${QuarterlyReportFormData.SOURCE_20_LABEL} የ${quarter.amharicTitle} ተግባራትን ያምጡ።",
+            primaryEmptyActionLabel = "ከ2019 ዕቅድ አምጣ",
+            onPrimaryEmptyAction = launchOfficial2019Import,
+            helperBannerText = "ምንጭ፡ ${QuarterlyReportFormData.SOURCE_20_LABEL} (ለ${quarter.amharicTitle} የታቀዱ ብቻ)",
             onEditRow = { row -> editingRowState = false to row },
             onAddRow = {
                 val nextIndex = form.otherRows.size + 1
@@ -596,11 +630,17 @@ fun OfficialQuarterlyReportFormPanel(
 
     // Verification Preview Dialog BEFORE applying extracted/fetched rows
     pendingPreview?.let { preview ->
+        var manualTargetIsMain by remember(preview) { mutableStateOf(true) }
+        val totalPreviewCount = (preview.mainRows80?.size ?: 0) + (preview.otherRows20?.size ?: 0)
         AlertDialog(
             onDismissRequest = { pendingPreview = null },
             title = {
                 Text(
-                    text = "የማረጋገጫ ቅድመ እይታ (${preview.rows.size} ተግባራት)",
+                    text = if (preview.isManualUpload) {
+                        "የማረጋገጫ ቅድመ እይታ (${totalPreviewCount} ተግባራት)"
+                    } else {
+                        "የ2019 ዕቅድ ቅድመ እይታ (${quarter.amharicTitle})"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -608,13 +648,32 @@ fun OfficialQuarterlyReportFormPanel(
             text = {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.heightIn(max = 360.dp)
+                    modifier = Modifier.heightIn(max = 380.dp)
                 ) {
                     Text(
                         text = "ምንጭ፡ ${preview.sourceLabel}",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold
                     )
+                    if (preview.isManualUpload) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            FilterChip(
+                                selected = manualTargetIsMain,
+                                onClick = { manualTargetIsMain = true },
+                                label = { Text("80% ዋና") },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = !manualTargetIsMain,
+                                onClick = { manualTargetIsMain = false },
+                                label = { Text("20% ሌሎች") },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                     preview.warnings.forEach { w ->
                         Text(
                             text = w,
@@ -630,25 +689,61 @@ fun OfficialQuarterlyReportFormPanel(
                             .weight(1f, fill = false)
                             .verticalScroll(scrollState)
                     ) {
-                        preview.rows.take(15).forEach { r ->
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = if (r.hasMissingCoreFields()) HeritageGold.copy(alpha = 0.14f)
-                                else MaterialTheme.colorScheme.surfaceVariant
-                            ) {
+                        preview.mainRows80?.let { list80 ->
+                            Text(
+                                text = "ሀ) 80% ዋና ተግባራት (${list80.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = ComplianceEmerald
+                            )
+                            list80.take(8).forEach { r ->
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (r.hasMissingCoreFields()) HeritageGold.copy(alpha = 0.14f)
+                                    else ComplianceEmerald.copy(alpha = 0.08f)
+                                ) {
+                                    Text(
+                                        text = "${r.code.ifBlank { "—" }} • ${r.detailedActivity.ifBlank { r.majorActivity.ifBlank { "—" } }} | መለኪያ፡ ${r.unit.ifBlank { "—" }} | የሩብ ዕቅድ፡ ${r.thisQuarterPlan.ifBlank { "—" }}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(6.dp)
+                                    )
+                                }
+                            }
+                            if (list80.size > 8) {
                                 Text(
-                                    text = "${r.code.ifBlank { "—" }} • ${r.majorActivity.ifBlank { "—" }} | መለኪያ፡ ${r.unit.ifBlank { "—" }} | የሩብ ዕቅድ፡ ${r.thisQuarterPlan.ifBlank { "—" }}",
+                                    text = "እና ሌሎች ${list80.size - 8} የ80% ተግባራት...",
                                     style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(6.dp)
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-                        if (preview.rows.size > 15) {
+                        preview.otherRows20?.let { list20 ->
+                            Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "እና ሌሎች ${preview.rows.size - 15} ተግባራት...",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "ለ) 20% ሌሎች ተግባራት (${list20.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = AuditSapphire
                             )
+                            list20.take(8).forEach { r ->
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = AuditSapphire.copy(alpha = 0.08f)
+                                ) {
+                                    Text(
+                                        text = "${r.code.ifBlank { "—" }} • ${r.majorActivity.ifBlank { "—" }} | መለኪያ፡ ${r.unit.ifBlank { "—" }} | የሩብ ዕቅድ፡ ${r.thisQuarterPlan.ifBlank { "—" }}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(6.dp)
+                                    )
+                                }
+                            }
+                            if (list20.size > 8) {
+                                Text(
+                                    text = "እና ሌሎች ${list20.size - 8} የ20% ተግባራት...",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -656,15 +751,41 @@ fun OfficialQuarterlyReportFormPanel(
             confirmButton = {
                 Button(
                     onClick = {
-                        persist(
-                            form.copy(
-                                attachedPlanFileName = preview.fileName,
-                                attachedPlanSourceLabel = preview.sourceLabel,
-                                attachedPlanWarnings = preview.warnings,
-                                mainRows = preview.rows
-                            ),
-                            msg = "${preview.rows.size} ተግባራት ወደ ሀ) ዋና ተግባራት ሰንጠረዥ ተሞልተዋል።"
-                        )
+                        if (preview.isManualUpload) {
+                            val uploaded = preview.mainRows80.orEmpty()
+                            persist(
+                                if (manualTargetIsMain) {
+                                    form.copy(
+                                        attachedPlanFileName = preview.fileName,
+                                        attachedPlanSourceLabel = preview.sourceLabel,
+                                        attachedPlanWarnings = preview.warnings,
+                                        mainRows = uploaded
+                                    )
+                                } else {
+                                    form.copy(
+                                        attachedPlanFileName = preview.fileName,
+                                        attachedPlanSourceLabel = preview.sourceLabel,
+                                        attachedPlanWarnings = preview.warnings,
+                                        otherRows = uploaded
+                                    )
+                                },
+                                msg = if (manualTargetIsMain) {
+                                    "${uploaded.size} ተግባራት ወደ ሀ) 80% ተሞልተዋል።"
+                                } else {
+                                    "${uploaded.size} ተግባራት ወደ ለ) 20% ተሞልተዋል።"
+                                }
+                            )
+                        } else {
+                            val refreshed = buildOfficialCombinedFormForQuarter(
+                                quarterCode = quarter.code,
+                                fiscalYear = form.fiscalYear,
+                                baseForm = form
+                            )
+                            persist(
+                                refreshed,
+                                msg = "80% (${refreshed.mainRows.size}) እና 20% (${refreshed.otherRows.size}) ለ${quarter.amharicTitle} በትክክል ተሞልተዋል።"
+                            )
+                        }
                         pendingPreview = null
                     },
                     modifier = Modifier
@@ -748,18 +869,18 @@ fun OfficialQuarterlyReportFormPanel(
             confirmButton = {
                 Button(
                     onClick = {
-                        val changeMap = changes.associateBy { it.rowId }
-                        val updatedRows = form.mainRows.map { row ->
-                            val ch = changeMap[row.id]
-                            if (ch != null) {
-                                row.copy(
-                                    thisQuarterActual = ch.newActual,
-                                    ytdActual = ch.newYtd
-                                )
-                            } else row
+                        val mainChangeMap = changes.filter { it.isMainSection }.associateBy { it.rowId }
+                        val otherChangeMap = changes.filterNot { it.isMainSection }.associateBy { it.rowId }
+                        val updatedMain = form.mainRows.map { row ->
+                            val ch = mainChangeMap[row.id]
+                            if (ch != null) row.copy(thisQuarterActual = ch.newActual, ytdActual = ch.newYtd) else row
+                        }
+                        val updatedOther = form.otherRows.map { row ->
+                            val ch = otherChangeMap[row.id]
+                            if (ch != null) row.copy(thisQuarterActual = ch.newActual, ytdActual = ch.newYtd) else row
                         }
                         persist(
-                            form.copy(mainRows = updatedRows),
+                            form.copy(mainRows = updatedMain, otherRows = updatedOther),
                             msg = "${changes.size} ረድፎች ከመተግበሪያው መረጃ በትክክል ተሞልተዋል።"
                         )
                         pendingLiveChanges = null

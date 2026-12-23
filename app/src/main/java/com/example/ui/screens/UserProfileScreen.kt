@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.horizontalScroll
 import com.example.R
+import com.example.data.model.AccessRequest
 import com.example.data.model.ResponsibilityOptions
 import com.example.data.model.SeedData
 import com.example.data.model.SexOptions
@@ -39,6 +40,7 @@ import com.example.data.model.UserProfile
 import com.example.data.model.UserRoles
 import com.example.ui.components.AppVersionAndUpdateCard
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.JoinRoleRequestCard
 import com.example.ui.components.PortalCard
 import com.example.ui.components.RoleBadge
 import com.example.ui.components.SectionHeader
@@ -59,6 +61,7 @@ fun UserProfileScreen(
     profile: UserProfile,
     allUsers: List<UserProfile>,
     settings: SystemSettings = SystemSettings(),
+    myAccessRequests: List<AccessRequest> = emptyList(),
     isBusy: Boolean,
     onUpdateMyProfile: (
         displayName: String,
@@ -86,6 +89,7 @@ fun UserProfileScreen(
     onDeleteUser: (targetUid: String) -> Unit = {},
     onChangeMyPassword: (newPassword: String, onSaved: () -> Unit, onError: (String) -> Unit) -> Unit = { _, _, _ -> },
     onClearMyPassword: (onCleared: () -> Unit, onError: (String) -> Unit) -> Unit = { _, _ -> },
+    onSubmitJoinRoleRequest: ((details: String) -> Unit)? = null,
     onOpenNotificationSettings: (() -> Unit)? = null,
     onLockApp: (() -> Unit)? = null,
     onSignOut: () -> Unit
@@ -129,10 +133,12 @@ fun UserProfileScreen(
             MyProfileEditorContent(
                 profile = profile,
                 settings = settings,
+                myAccessRequests = myAccessRequests,
                 isBusy = isBusy,
                 onSave = onUpdateMyProfile,
                 onChangeMyPassword = onChangeMyPassword,
                 onClearMyPassword = onClearMyPassword,
+                onSubmitJoinRoleRequest = onSubmitJoinRoleRequest,
                 onOpenNotificationSettings = onOpenNotificationSettings,
                 onLockApp = onLockApp,
                 onSignOut = onSignOut
@@ -191,6 +197,7 @@ fun UserProfileScreen(
 private fun MyProfileEditorContent(
     profile: UserProfile,
     settings: SystemSettings,
+    myAccessRequests: List<AccessRequest> = emptyList(),
     isBusy: Boolean,
     onSave: (
         displayName: String,
@@ -205,6 +212,7 @@ private fun MyProfileEditorContent(
     ) -> Unit,
     onChangeMyPassword: (newPassword: String, onSaved: () -> Unit, onError: (String) -> Unit) -> Unit = { _, _, _ -> },
     onClearMyPassword: (onCleared: () -> Unit, onError: (String) -> Unit) -> Unit = { _, _ -> },
+    onSubmitJoinRoleRequest: ((details: String) -> Unit)? = null,
     onOpenNotificationSettings: (() -> Unit)? = null,
     onLockApp: (() -> Unit)? = null,
     onSignOut: () -> Unit
@@ -692,6 +700,16 @@ private fun MyProfileEditorContent(
                         Text(stringResource(R.string.profile_save_cta))
                     }
                 }
+            }
+
+            // 2.4 Join Request / Role Upgrade (Non-Owner roles)
+            if (profile.role != UserRoles.OWNER && onSubmitJoinRoleRequest != null) {
+                JoinRoleRequestCard(
+                    profile = profile,
+                    myAccessRequests = myAccessRequests,
+                    isBusy = isBusy,
+                    onSubmitJoinRoleRequest = onSubmitJoinRoleRequest
+                )
             }
 
             // 2.5 Change / Clear Own Portal Password & Notification Settings Cards

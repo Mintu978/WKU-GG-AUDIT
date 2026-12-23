@@ -12,7 +12,8 @@ data class LiveActualsChange(
     val newActual: String,
     val oldYtd: String,
     val newYtd: String,
-    val sourceNote: String
+    val sourceNote: String,
+    val isMainSection: Boolean = false
 )
 
 private fun formatExactCount(value: Double, isPercent: Boolean): String {
@@ -50,7 +51,7 @@ fun buildLiveActualsChanges(
     analysis: QuarterlyAuditAnalysis,
     strategicTasks: List<StrategicPlanTask>
 ): List<LiveActualsChange> {
-    if (form.mainRows.isEmpty()) return emptyList()
+    if (form.otherRows.isEmpty()) return emptyList()
     val tasksByCode = strategicTasks
         .filter { it.taskCode.isNotBlank() }
         .associateBy { it.taskCode.trim() }
@@ -61,9 +62,9 @@ fun buildLiveActualsChanges(
         .distinct()
         .size
 
-    return form.mainRows.mapNotNull { row ->
+    return form.otherRows.mapNotNull { row ->
         val code = row.code.trim()
-        val isPercentUnit = row.unit.trim() == "በመቶኛ"
+        val isPercentUnit = row.unit.trim() == "በመቶኛ" || row.unit.trim() == "መቶኛ"
 
         // 1. Direct exact task-code match from Strategic Plan records
         val matchedTask = tasksByCode[code]

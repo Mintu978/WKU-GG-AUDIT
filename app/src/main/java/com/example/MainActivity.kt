@@ -1022,6 +1022,8 @@ private fun ApprovedPortalWorkspace(
                             val broadcasts by viewModel.broadcasts.collectAsStateWithLifecycle()
                             val spiritualTeachings by viewModel.spiritualTeachings.collectAsStateWithLifecycle()
                             val annualDocuments by viewModel.departmentAnnualDocuments.collectAsStateWithLifecycle()
+                            val accessRequests by viewModel.accessRequests.collectAsStateWithLifecycle()
+                            val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
                             DashboardScreen(
                                 profile = profile,
                                 settings = settings,
@@ -1034,7 +1036,9 @@ private fun ApprovedPortalWorkspace(
                                 broadcasts = broadcasts,
                                 spiritualTeachings = spiritualTeachings,
                                 annualDocuments = annualDocuments,
+                                myAccessRequests = accessRequests,
                                 isInitialSyncing = isInitialSyncing,
+                                isBusy = isBusy,
                                 onPostSpiritualTeaching = viewModel::postSpiritualTeaching,
                                 onUpdateSpiritualTeaching = viewModel::updateSpiritualTeaching,
                                 onDeleteSpiritualTeaching = viewModel::deleteSpiritualTeaching,
@@ -1049,7 +1053,10 @@ private fun ApprovedPortalWorkspace(
                                     viewModel.seedWorkspaceNow(profile.role == UserRoles.OWNER)
                                 },
                                 onSaveMissionVisionPlan = viewModel::updateMissionVisionPlan,
-                                onUpdateScheduledPlanTasks = viewModel::updateScheduledPlanTasks
+                                onUpdateScheduledPlanTasks = viewModel::updateScheduledPlanTasks,
+                                onSubmitJoinRoleRequest = { details ->
+                                    viewModel.submitAccessInquiry(profile.displayName, "role_upgrade", details)
+                                }
                             )
                         }
                         composable("departments") {
@@ -1479,16 +1486,21 @@ private fun ApprovedPortalWorkspace(
                         composable("profile") {
                             val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
                             val allUsers by viewModel.allUsers.collectAsStateWithLifecycle()
+                            val accessRequests by viewModel.accessRequests.collectAsStateWithLifecycle()
                             UserProfileScreen(
                                 profile = profile,
                                 allUsers = allUsers,
                                 settings = settings,
+                                myAccessRequests = accessRequests,
                                 isBusy = isBusy,
                                 onUpdateMyProfile = viewModel::updateMyPersonalProfile,
                                 onOwnerUpdateUserProfile = viewModel::ownerUpdateUserProfile,
                                 onDeleteUser = viewModel::deleteUserProfile,
                                 onChangeMyPassword = viewModel::setMyPortalPassword,
                                 onClearMyPassword = viewModel::clearMyPortalPassword,
+                                onSubmitJoinRoleRequest = { details ->
+                                    viewModel.submitAccessInquiry(profile.displayName, "role_upgrade", details)
+                                },
                                 onOpenNotificationSettings = if (isOwner) {
                                     { navigateTo("notification_settings") }
                                 } else null,

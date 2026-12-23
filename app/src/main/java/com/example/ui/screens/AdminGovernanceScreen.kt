@@ -101,6 +101,9 @@ fun AdminGovernanceScreen(
     var dbSearchQuery by remember { mutableStateOf("") }
     var dbRoleFilter by remember { mutableStateOf("all") }
     var assignRoleTarget by remember { mutableStateOf<UserProfile?>(null) }
+    var assignRoleTicketId by remember { mutableStateOf<String?>(null) }
+    var assignRoleSuggestedRole by remember { mutableStateOf<String?>(null) }
+    var assignRoleSuggestedGroup by remember { mutableStateOf<String?>(null) }
     var editProfileTarget by remember { mutableStateOf<UserProfile?>(null) }
     var resetPasswordTarget by remember { mutableStateOf<UserProfile?>(null) }
     var deleteUserTarget by remember { mutableStateOf<UserProfile?>(null) }
@@ -436,7 +439,18 @@ fun AdminGovernanceScreen(
                             roleFilter = dbRoleFilter,
                             onSearchQueryChange = { dbSearchQuery = it },
                             onRoleFilterChange = { dbRoleFilter = it },
-                            onOpenAssignRole = { target -> assignRoleTarget = target },
+                            onOpenAssignRole = { target ->
+                                assignRoleTicketId = null
+                                assignRoleSuggestedRole = null
+                                assignRoleSuggestedGroup = null
+                                assignRoleTarget = target
+                            },
+                            onOpenAssignRoleFromTicket = { target, ticketId, suggestedRole, suggestedGroup ->
+                                assignRoleTicketId = ticketId
+                                assignRoleSuggestedRole = suggestedRole
+                                assignRoleSuggestedGroup = suggestedGroup
+                                assignRoleTarget = target
+                            },
                             onOpenEditProfile = { target -> editProfileTarget = target },
                             onOpenResetPassword = { target -> resetPasswordTarget = target },
                             onApproveOrRejectUser = onApproveOrRejectUser,
@@ -683,10 +697,24 @@ fun AdminGovernanceScreen(
             OwnerAssignRoleDialog(
                 targetUser = target,
                 isBusy = isBusy,
-                onDismiss = { assignRoleTarget = null },
-                onConfirm = { uid, newRole, assignedGroup ->
-                    onApproveOrRejectUser(uid, UserStatuses.APPROVED, newRole, assignedGroup)
+                initialSuggestedRole = assignRoleSuggestedRole,
+                initialSuggestedGroup = assignRoleSuggestedGroup,
+                onDismiss = {
                     assignRoleTarget = null
+                    assignRoleTicketId = null
+                    assignRoleSuggestedRole = null
+                    assignRoleSuggestedGroup = null
+                },
+                onConfirm = { uid, newRole, assignedGroup ->
+                    val ticketId = assignRoleTicketId
+                    onApproveOrRejectUser(uid, UserStatuses.APPROVED, newRole, assignedGroup)
+                    if (!ticketId.isNullOrBlank()) {
+                        onResolveAccessRequest(ticketId, "resolved")
+                    }
+                    assignRoleTarget = null
+                    assignRoleTicketId = null
+                    assignRoleSuggestedRole = null
+                    assignRoleSuggestedGroup = null
                 }
             )
         }

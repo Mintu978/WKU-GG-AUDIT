@@ -508,7 +508,7 @@ private fun OfficialPlanRowCard(
                         }
                     }
                     if (!progressTask?.notes.isNullOrBlank()) {
-                        DetailLine("የተመዘገበ ክንውን", "${planStatusLabelAmharic(statusCode)} — ${progressTask?.notes}")
+                        DetailLine("የተመዘገበ ክንውን", "${planStatusLabelAmharic(statusCode)} — ${progressTask.notes}")
                     }
                     if (canUpdateProgress) {
                         FilledTonalButton(
