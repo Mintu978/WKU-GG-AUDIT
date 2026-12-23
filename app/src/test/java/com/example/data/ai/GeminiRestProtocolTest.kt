@@ -167,5 +167,10 @@ class GeminiRestProtocolTest {
         assertTrue(GeminiRestProtocol.shouldTryVertexExpressFallback("AQ.Ab8RN6SampleKey", 404))
         assertFalse(GeminiRestProtocol.shouldTryVertexExpressFallback("AQ.Ab8RN6SampleKey", 429))
         assertFalse(GeminiRestProtocol.shouldTryVertexExpressFallback("AIzaSySampleKey", 401))
+
+        assertTrue(GeminiRestProtocol.shouldRetryWithoutOptionalFeatures(429, "Quota exceeded", enableWebSearch = true, hasThinkingConfig = true))
+        assertFalse(GeminiRestProtocol.shouldRetryWithoutOptionalFeatures(429, "Quota exceeded", enableWebSearch = false, hasThinkingConfig = true))
+        assertTrue(GeminiRestProtocol.shouldRetryWithoutOptionalFeatures(400, "thinkingLevel not supported", enableWebSearch = false, hasThinkingConfig = true))
+        assertFalse(GeminiRestProtocol.shouldRetryWithoutOptionalFeatures(400, "API key not valid", enableWebSearch = true, hasThinkingConfig = true))
     }
 }

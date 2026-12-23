@@ -111,6 +111,20 @@ jobs:
               f.write(content)
           print("Configured GEMINI_API_KEY from GitHub Actions secret.")
           PY
+            echo "GEMINI_KEY_BUNDLED=YES" >> "$GITHUB_ENV"
+          else
+            echo "GEMINI_KEY_BUNDLED=NO" >> "$GITHUB_ENV"
+            echo "::warning::GEMINI_API_KEY secret is NOT set in GitHub Actions (Settings -> Secrets and variables -> Actions). The packaged APK will fall back to Firebase App Check, which fails with [AC-429]/[AC-ERR] on standalone debug APKs."
+            {
+              echo "## Warning: \`GEMINI_API_KEY\` Secret Missing"
+              echo ""
+              echo "This GitHub Actions build did **not** have a \`GEMINI_API_KEY\` repository secret, so AI Chat inside the APK will fall back to Firebase App Check (which can show \`[AC-429]\` or \`[AC-ERR]\` on phones)."
+              echo ""
+              echo "### One-time fix"
+              echo "1. Open **Settings → Secrets and variables → Actions → New repository secret**."
+              echo "2. Name it **\`GEMINI_API_KEY\`**, paste your Gemini API key, and save."
+              echo "3. Re-run **Build Android APK**."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
           if [ -n "$GOOGLE_SERVICES_JSON" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
@@ -390,6 +404,7 @@ jobs:
             echo "- **APK Asset:** \`${APK_ASSET_NAME}\` ($SIZE)"
             echo "- **Version Code:** \`${APK_VERSION_CODE}\`"
             echo "- **APK Signing SHA-1:** \`${SHA1_COLON}\`"
+            echo "- **AI Assistant Key Bundled:** \`${GEMINI_KEY_BUNDLED:-NO}\`"
             echo "- **Verification:** Unit tests, \`aapt2\` metadata, \`apksigner\`, and Firebase SHA-1 all passed."
             echo ""
             echo "Devices running an older version will detect \`${RELEASE_TAG}\` automatically the next time the app opens or returns to the foreground."

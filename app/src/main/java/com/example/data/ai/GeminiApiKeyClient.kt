@@ -188,6 +188,21 @@ object GeminiRestProtocol {
             (statusCode == 400 && ("api key" in lower || "api_key" in lower || "invalid_argument" in lower && "key" in lower)) ||
             (statusCode == 403 && ("api key" in lower || "api_key" in lower || "unregistered" in lower || "denied" in lower))
     }
+
+    fun shouldRetryWithoutOptionalFeatures(
+        statusCode: Int,
+        message: String,
+        enableWebSearch: Boolean,
+        hasThinkingConfig: Boolean
+    ): Boolean {
+        if (isBadApiKeyFailure(statusCode, message)) return false
+        if (statusCode == 429 && enableWebSearch) return true
+        if (statusCode == 400 && (enableWebSearch || hasThinkingConfig)) {
+            val lower = message.lowercase(Locale.US)
+            return "thinking" in lower || "search" in lower || "grounding" in lower || "tool" in lower
+        }
+        return false
+    }
 }
 
 /**
@@ -236,12 +251,19 @@ object GeminiApiKeyClient {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: GeminiRestHttpException) {
-                val lower = e.message.lowercase(Locale.US)
-                if (e.statusCode == 400 && !GeminiRestProtocol.isBadApiKeyFailure(e.statusCode, e.message) &&
-                    ("thinking" in lower || "search" in lower || "grounding" in lower || "tool" in lower)
+                if (GeminiRestProtocol.shouldRetryWithoutOptionalFeatures(
+                        statusCode = e.statusCode,
+                        message = e.message,
+                        enableWebSearch = enableWebSearch,
+                        hasThinkingConfig = !thinkingLevelName.isNullOrBlank()
+                    )
                 ) {
-                    Log.w(TAG, "Retrying REST request without thinkingConfig/search tool on $modelId: ${e.message}")
-                    runAttempt(useVertexExpress, useWebSearch = false, thinkingLevel = null)
+                    Log.w(TAG, "Retrying REST request without search/thinkingConfig on $modelId (HTTP ${e.statusCode})")
+                    runAttempt(
+                        useVertexExpress = useVertexExpress,
+                        useWebSearch = false,
+                        thinkingLevel = if (e.statusCode == 429) thinkingLevelName else null
+                    )
                 } else {
                     throw e
                 }
