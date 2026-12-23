@@ -1,7 +1,13 @@
 package com.example.data.quarterly
 
 import android.content.Context
+import com.example.data.firestore.FirestoreProvider
 import com.example.data.model.OfficialAuditAnnualPlan2019
+import com.example.data.model.WORKSPACE_ID
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.Source
+import kotlinx.coroutines.tasks.await
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -85,6 +91,13 @@ private fun parseCleanNumber(raw: String): Double? {
         .replace("ETB", "", ignoreCase = true)
         .trim()
     return cleaned.toDoubleOrNull()
+}
+
+fun isValidOptionalNumericField(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed == "—") return true
+    val num = parseCleanNumber(trimmed) ?: return false
+    return !num.isNaN() && !num.isInfinite() && num >= 0.0
 }
 
 fun formatSafePercent(actualRaw: String, planRaw: String): String {
@@ -297,14 +310,99 @@ fun buildQuarterlyFormPdfSections(form: QuarterlyReportFormData): List<Pair<Stri
     )
 }
 
+fun buildQuarterlyFormCsvRows(form: QuarterlyReportFormData): Pair<List<String>, List<List<String>>> {
+    val headers = listOf(
+        "ምድብ",
+        "ተ.ቁ",
+        "ዋና ተግባር",
+        "መለኪያ",
+        "መጠን",
+        "ክብደት",
+        "የሩብ ዕቅድ",
+        "የሩብ ክንውን",
+        "የሩብ ክንውን %",
+        "እስከዚህ ዕቅድ",
+        "እስከዚህ ክንውን",
+        "እስከዚህ ክንውን %",
+        "በጀት (ብር)",
+        "ምርመራ"
+    )
+    val rows = buildList {
+        add(listOf("መረጃ", "ዓላማ", form.alama.ifBlank { "—" }, "", "", "", "", "", "", "", "", "", "", ""))
+        add(listOf("መረጃ", "ግብ", form.gib.ifBlank { "—" }, "", "", "", "", "", "", "", "", "", "", ""))
+        form.mainRows.forEach { r ->
+            add(
+                listOf(
+                    "ሀ) ዋና (80%)",
+                    r.code.ifBlank { "—" },
+                    r.majorActivity.ifBlank { "—" },
+                    r.unit.ifBlank { "—" },
+                    r.quantityLabel.ifBlank { "—" },
+                    r.weightLabel.ifBlank { "—" },
+                    r.thisQuarterPlan.ifBlank { "—" },
+                    r.thisQuarterActual.ifBlank { "—" },
+                    r.thisQuarterPercentDisplay,
+                    r.ytdPlan.ifBlank { "—" },
+                    r.ytdActual.ifBlank { "—" },
+                    r.ytdPercentDisplay,
+                    r.budgetUsed.ifBlank { "—" },
+                    r.remarks.ifBlank { "—" }
+                )
+            )
+        }
+        form.otherRows.filter {
+            it.majorActivity.isNotBlank() || it.detailedActivity.isNotBlank() || it.thisQuarterActual.isNotBlank()
+        }.forEach { r ->
+            add(
+                listOf(
+                    "ለ) ሌሎች (20%)",
+                    r.code.ifBlank { "—" },
+                    r.majorActivity.ifBlank { "—" },
+                    r.unit.ifBlank { "—" },
+                    r.quantityLabel.ifBlank { "—" },
+                    r.weightLabel.ifBlank { "—" },
+                    r.thisQuarterPlan.ifBlank { "—" },
+                    r.thisQuarterActual.ifBlank { "—" },
+                    r.thisQuarterPercentDisplay,
+                    r.ytdPlan.ifBlank { "—" },
+                    r.ytdActual.ifBlank { "—" },
+                    r.ytdPercentDisplay,
+                    r.budgetUsed.ifBlank { "—" },
+                    r.remarks.ifBlank { "—" }
+                )
+            )
+        }
+        form.unplannedWorks.forEachIndexed { i, v ->
+            if (v.isNotBlank()) add(listOf("ዕቅድ ውጭ", "${i + 1}", v, "", "", "", "", "", "", "", "", "", "", ""))
+        }
+        form.challenges.forEachIndexed { i, v ->
+            if (v.isNotBlank()) add(listOf("ችግሮች", "${i + 1}", v, "", "", "", "", "", "", "", "", "", "", ""))
+        }
+        form.solutionsTaken.forEachIndexed { i, v ->
+            if (v.isNotBlank()) add(listOf("መፍትሔዎች", "${i + 1}", v, "", "", "", "", "", "", "", "", "", "", ""))
+        }
+        form.attentionIssues.forEachIndexed { i, v ->
+            if (v.isNotBlank()) add(listOf("ትኩረት የሚሹ", "${i + 1}", v, "", "", "", "", "", "", "", "", "", "", ""))
+        }
+    }
+    return headers to rows
+}
+
 /**
- * Atomic on-device persistence for 3.4 Quarterly Report Forms (Q1–Q4).
- * Ensures filled reports persist instantly offline without requiring Firestore rules changes.
+ * On-device atomic JSON cache + Firestore cloud sync for 3.4 Quarterly Report Forms (Q1–Q4).
+ * Always persists locally first for instant offline access, then syncs with Firestore when permitted.
  */
 object QuarterlyReportFormStore {
     private const val FILE_NAME = "wku_quarterly_report_forms.json"
+    private const val COLLECTION = "quarterly_report_forms"
 
     private fun storeFile(context: Context): File = File(context.filesDir, FILE_NAME)
+
+    private fun cloudDocId(quarterCode: String, fiscalYear: String): String {
+        val safeFy = fiscalYear.replace(Regex("[^a-zA-Z0-9_-]"), "_").trim('_').ifBlank { "fy" }
+        val safeQ = quarterCode.replace(Regex("[^a-zA-Z0-9_-]"), "")
+        return "${safeQ}_$safeFy".take(80)
+    }
 
     fun loadAll(context: Context): Map<String, QuarterlyReportFormData> = runCatching {
         val file = storeFile(context)
@@ -319,9 +417,10 @@ object QuarterlyReportFormStore {
     }.getOrDefault(emptyMap())
 
     fun save(context: Context, form: QuarterlyReportFormData) {
+        val stamped = if (form.updatedAtMs > 0L) form else form.copy(updatedAtMs = System.currentTimeMillis())
         runCatching {
             val all = loadAll(context).toMutableMap()
-            all[form.quarterCode] = form.copy(updatedAtMs = System.currentTimeMillis())
+            all[stamped.quarterCode] = stamped
             val root = JSONObject()
             all.forEach { (k, v) -> root.put(k, encodeForm(v)) }
             val file = storeFile(context)
@@ -331,6 +430,73 @@ object QuarterlyReportFormStore {
                 tmp.renameTo(file)
             }
         }
+    }
+
+    /**
+     * Fetches the newest version of [quarterCode] between local cache and Firestore cloud.
+     * Returns Pair(formOrNull, isCloudSynced).
+     */
+    suspend fun loadWithCloudSync(
+        context: Context,
+        quarterCode: String,
+        fiscalYear: String
+    ): Pair<QuarterlyReportFormData?, Boolean> {
+        val local = loadAll(context)[quarterCode]
+        val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
+        if (uid.isNullOrBlank()) return local to false
+
+        val docRef = runCatching {
+            FirestoreProvider.getInstance(context)
+                .collection(COLLECTION)
+                .document(cloudDocId(quarterCode, fiscalYear))
+        }.getOrNull() ?: return local to false
+
+        val snap = runCatching { docRef.get(Source.SERVER).await() }.getOrNull()
+            ?: runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
+        if (snap != null && snap.exists()) {
+            val payload = snap.getString("payloadJson").orEmpty()
+            val cloudMs = snap.getLong("updatedAtMs") ?: 0L
+            val cloudForm = runCatching { decodeForm(quarterCode, JSONObject(payload)) }.getOrNull()
+                ?.copy(updatedAtMs = cloudMs)
+            if (cloudForm != null && (local == null || cloudForm.updatedAtMs >= local.updatedAtMs)) {
+                save(context, cloudForm)
+                return cloudForm to !snap.metadata.isFromCache
+            }
+        }
+        return local to false
+    }
+
+    /**
+     * Saves locally first, then pushes to Firestore cloud.
+     * Returns true if cloud sync succeeded, false if stored locally only (offline or rules pending).
+     */
+    suspend fun saveWithCloudSync(context: Context, form: QuarterlyReportFormData): Boolean {
+        val stamped = form.copy(updatedAtMs = System.currentTimeMillis())
+        save(context, stamped)
+        val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
+        if (uid.isNullOrBlank()) return false
+
+        val payloadJson = encodeForm(stamped).toString()
+        if (payloadJson.length > 115_000) return false
+
+        return runCatching {
+            FirestoreProvider.getInstance(context)
+                .collection(COLLECTION)
+                .document(cloudDocId(stamped.quarterCode, stamped.fiscalYear))
+                .set(
+                    mapOf(
+                        "workspaceId" to WORKSPACE_ID,
+                        "quarterCode" to stamped.quarterCode,
+                        "fiscalYear" to stamped.fiscalYear.take(40),
+                        "payloadJson" to payloadJson,
+                        "updatedBy" to uid,
+                        "updatedAtMs" to stamped.updatedAtMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            true
+        }.getOrDefault(false)
     }
 
     private fun encodeRow(r: QuarterlyFormActivityRow): JSONObject = JSONObject().apply {

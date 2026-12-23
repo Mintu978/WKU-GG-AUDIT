@@ -13,9 +13,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,13 +31,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.model.OfficialAuditAnnualPlan2019
+import com.example.data.model.StrategicPlanTask
 import com.example.data.quarterly.*
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.AuditSapphire
 import com.example.ui.theme.ComplianceEmerald
 import com.example.ui.theme.HeritageGold
 import com.example.utils.AnnualPlanAnalyzer
-import com.example.utils.MediaAndExportUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,14 +51,19 @@ private data class PendingPlanImportPreview(
 
 /**
  * Exact EOTC MK Quarterly Report Form matching the user's 8-page PDF template strictly.
- * Includes the Audit Dept Annual Plan file upload placeholder, confirmation preview
- * before applying extracted data, full ሀ (80%) & ለ (20%) tables, 4 narrative tables,
- * and zero #DIV/0! errors.
+ * Features:
+ * - Instant local JSON cache + automatic Firestore cloud sync
+ * - Audit Dept Annual Plan file upload placeholder & official 2019 plan fetch with preview
+ * - One-tap live actuals auto-fill from unambiguous app records with confirmation preview
+ * - Live Amharic header & numeric row validation (zero #DIV/0! errors)
+ * - Clean Amharic empty states for main/other activity tables
  */
 @Composable
 fun OfficialQuarterlyReportFormPanel(
     quarter: AuditQuarter,
     fiscalYear: String,
+    analysis: QuarterlyAuditAnalysis? = null,
+    strategicTasks: List<StrategicPlanTask> = emptyList(),
     onFormChanged: (QuarterlyReportFormData) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -68,17 +77,25 @@ fun OfficialQuarterlyReportFormPanel(
             )
         )
     }
+    var isCloudSynced by remember(quarter.code) { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf("") }
     var isParsingFile by remember { mutableStateOf(false) }
     var parseErrorMessage by remember { mutableStateOf("") }
     var pendingPreview by remember { mutableStateOf<PendingPlanImportPreview?>(null) }
+    var pendingLiveChanges by remember { mutableStateOf<List<LiveActualsChange>?>(null) }
+    var liveFillMessage by remember { mutableStateOf("") }
     var editingRowState by remember { mutableStateOf<Pair<Boolean, QuarterlyFormActivityRow>?>(null) } // isMain to row
 
-    // Load persisted quarter report off the main thread
-    LaunchedEffect(quarter.code) {
-        val loaded = withContext(Dispatchers.IO) {
-            QuarterlyReportFormStore.loadAll(context)[quarter.code]
+    // Load newest version between local cache and Firestore cloud
+    LaunchedEffect(quarter.code, fiscalYear) {
+        val (loaded, synced) = withContext(Dispatchers.IO) {
+            QuarterlyReportFormStore.loadWithCloudSync(
+                context = context,
+                quarterCode = quarter.code,
+                fiscalYear = fiscalYear.ifBlank { OfficialAuditAnnualPlan2019.FISCAL_YEAR }
+            )
         }
+        isCloudSynced = synced
         if (loaded != null) {
             form = loaded
             onFormChanged(loaded)
@@ -93,11 +110,15 @@ fun OfficialQuarterlyReportFormPanel(
     }
 
     fun persist(updated: QuarterlyReportFormData, msg: String = "") {
-        form = updated
-        onFormChanged(updated)
+        val stamped = updated.copy(updatedAtMs = System.currentTimeMillis())
+        form = stamped
+        onFormChanged(stamped)
         if (msg.isNotBlank()) statusMessage = msg
         scope.launch(Dispatchers.IO) {
-            QuarterlyReportFormStore.save(context, updated)
+            val synced = QuarterlyReportFormStore.saveWithCloudSync(context, stamped)
+            withContext(Dispatchers.Main) {
+                isCloudSynced = synced
+            }
         }
     }
 
@@ -107,6 +128,7 @@ fun OfficialQuarterlyReportFormPanel(
         if (uri == null) return@rememberLauncherForActivityResult
         parseErrorMessage = ""
         statusMessage = ""
+        liveFillMessage = ""
         isParsingFile = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -147,10 +169,109 @@ fun OfficialQuarterlyReportFormPanel(
         }
     }
 
+    val launchPlanFilePicker = {
+        planFileLauncher.launch(
+            arrayOf(
+                "application/pdf",
+                "text/plain",
+                "text/csv",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+        )
+    }
+
+    val launchOfficial2019Import = {
+        val officialRows = buildRowsFromOfficial2019Plan(quarter.code)
+        pendingPreview = PendingPlanImportPreview(
+            sourceLabel = "ይፋዊ የ2019 ዓ.ም የኦዲት ክፍል ዕቅድ",
+            fileName = OfficialAuditAnnualPlan2019.TITLE,
+            rows = officialRows,
+            warnings = emptyList()
+        )
+    }
+
+    // Live Amharic header validation
+    val missingCenter = form.centerLabel.isBlank()
+    val missingDept = form.mainDepartment.isBlank()
+    val missingAlama = form.alama.isBlank()
+    val missingGib = form.gib.isBlank()
+    val missingHeaderCount = listOf(missingCenter, missingDept, missingAlama, missingGib).count { it }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // 1. Official PDF Header Card
+        // 1. Official PDF Header Card with live Amharic validation & cloud sync pill
         PortalCard(accentColor = ComplianceEmerald) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isCloudSynced) ComplianceEmerald.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.testTag("quarterly_sync_status_pill")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isCloudSynced) Icons.Filled.CheckCircle else Icons.Filled.Info,
+                                contentDescription = null,
+                                tint = if (isCloudSynced) ComplianceEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (isCloudSynced) "ደመና ተመሳስሏል" else "በመሣሪያ ላይ ተቀምጧል",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isCloudSynced) ComplianceEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (missingHeaderCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = HeritageGold.copy(alpha = 0.16f),
+                            modifier = Modifier.testTag("quarterly_missing_header_pill")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = HeritageGold,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "$missingHeaderCount ራስጌ መረጃ ይጎድላል",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = HeritageGold
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = ComplianceEmerald.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "ራስጌ ተሟልቷል",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = ComplianceEmerald,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
                 Text(
                     text = QuarterlyReportFormData.INVOCATION,
                     style = MaterialTheme.typography.labelMedium,
@@ -167,17 +288,21 @@ fun OfficialQuarterlyReportFormPanel(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(
-                    text = "የ${form.centerLabel} የ${form.mainDepartment} ዋና ክፍል የ${form.fiscalYear} ${quarter.amharicTitle} ሪፖርት",
+                    text = "የ${form.centerLabel.ifBlank { "—" }} የ${form.mainDepartment.ifBlank { "—" }} ዋና ክፍል የ${form.fiscalYear} ${quarter.amharicTitle} ሪፖርት",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
                 )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
                 OutlinedTextField(
                     value = form.centerLabel,
                     onValueChange = { persist(form.copy(centerLabel = it)) },
                     label = { Text("ማእከል / ወረዳ ማእከል / ግቢ ጉባኤ") },
+                    isError = missingCenter,
+                    supportingText = if (missingCenter) {
+                        { Text("እባክዎ የማእከል ወይም ግቢ ጉባኤ ስም ያስገቡ።", color = AlertCrimson) }
+                    } else null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -185,6 +310,10 @@ fun OfficialQuarterlyReportFormPanel(
                     value = form.mainDepartment,
                     onValueChange = { persist(form.copy(mainDepartment = it)) },
                     label = { Text("ዋና ክፍል") },
+                    isError = missingDept,
+                    supportingText = if (missingDept) {
+                        { Text("እባክዎ የዋና ክፍል ስም ያስገቡ።", color = AlertCrimson) }
+                    } else null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -192,6 +321,10 @@ fun OfficialQuarterlyReportFormPanel(
                     value = form.alama,
                     onValueChange = { persist(form.copy(alama = it)) },
                     label = { Text("ዓላማ፡") },
+                    isError = missingAlama,
+                    supportingText = if (missingAlama) {
+                        { Text("የሩብ ዓመቱ ዓላማ ገና አልተሞላም።", color = HeritageGold) }
+                    } else null,
                     minLines = 2,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -201,6 +334,10 @@ fun OfficialQuarterlyReportFormPanel(
                     value = form.gib,
                     onValueChange = { persist(form.copy(gib = it)) },
                     label = { Text("ግብ፡") },
+                    isError = missingGib,
+                    supportingText = if (missingGib) {
+                        { Text("የሩብ ዓመቱ ግብ ገና አልተሞላም።", color = HeritageGold) }
+                    } else null,
                     minLines = 2,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -209,7 +346,7 @@ fun OfficialQuarterlyReportFormPanel(
             }
         }
 
-        // 2. Audit Department Annual Plan Upload Placeholder (strictly inside 3.4)
+        // 2. Audit Department Annual Plan Upload Placeholder + Live Actuals Auto-Fill
         PortalCard(accentColor = AuditSapphire) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -265,16 +402,7 @@ fun OfficialQuarterlyReportFormPanel(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     OutlinedButton(
-                        onClick = {
-                            planFileLauncher.launch(
-                                arrayOf(
-                                    "application/pdf",
-                                    "text/plain",
-                                    "text/csv",
-                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                                )
-                            )
-                        },
+                        onClick = launchPlanFilePicker,
                         enabled = !isParsingFile,
                         modifier = Modifier
                             .weight(1f)
@@ -283,18 +411,10 @@ fun OfficialQuarterlyReportFormPanel(
                     ) {
                         Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (isParsingFile) "በማንበብ ላይ…" else "ፋይል ምረጥ")
+                        Text(if (isParsingFile) "በማንበብ ላይ…" else "ፋይል ምረጥ", maxLines = 1)
                     }
                     Button(
-                        onClick = {
-                            val officialRows = buildRowsFromOfficial2019Plan(quarter.code)
-                            pendingPreview = PendingPlanImportPreview(
-                                sourceLabel = "ይፋዊ የ2019 ዓ.ም የኦዲት ክፍል ዕቅድ",
-                                fileName = OfficialAuditAnnualPlan2019.TITLE,
-                                rows = officialRows,
-                                warnings = emptyList()
-                            )
-                        },
+                        onClick = launchOfficial2019Import,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -302,7 +422,53 @@ fun OfficialQuarterlyReportFormPanel(
                     ) {
                         Icon(Icons.Filled.Description, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("ከ2019 ዕቅድ አምጣ")
+                        Text("ከ2019 ዕቅድ አምጣ", maxLines = 1)
+                    }
+                }
+
+                if (analysis != null) {
+                    FilledTonalButton(
+                        onClick = {
+                            liveFillMessage = ""
+                            if (form.mainRows.isEmpty()) {
+                                liveFillMessage = "መጀመሪያ ከላይ የዓመቱን ዕቅድ ፋይል ያስገቡ ወይም \"ከ2019 ዕቅድ አምጣ\" የሚለውን ይጫኑ።"
+                            } else {
+                                val changes = buildLiveActualsChanges(
+                                    quarter = quarter,
+                                    form = form,
+                                    analysis = analysis,
+                                    strategicTasks = strategicTasks
+                                )
+                                if (changes.isEmpty()) {
+                                    liveFillMessage = "በ${quarter.amharicTitle} ውስጥ ከቅጹ ረድፎች ጋር በትክክል የሚመሳሰል አዲስ ክንውን መረጃ አልተገኘም።"
+                                } else {
+                                    pendingLiveChanges = changes
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("autofill_live_actuals_btn")
+                    ) {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("ከመተግበሪያው መረጃ ክንውን ሙላ", maxLines = 1)
+                    }
+                }
+
+                if (liveFillMessage.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = HeritageGold.copy(alpha = 0.14f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = liveFillMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(10.dp)
+                        )
                     }
                 }
 
@@ -328,6 +494,10 @@ fun OfficialQuarterlyReportFormPanel(
             title = "ሀ) ዋና ተግባራት - 80% ክብደት",
             quarterCode = quarter.code,
             rows = form.mainRows,
+            emptyTitle = "የዋና ተግባራት ሰንጠረዥ ባዶ ነው",
+            emptyMessage = "የኦዲት ክፍሉን ዓመታዊ ዕቅድ ፋይል ያስገቡ ወይም ከይፋዊው የ2019 ዓ.ም ዕቅድ በቀጥታ ያምጡ።",
+            primaryEmptyActionLabel = "ከ2019 ዕቅድ አምጣ",
+            onPrimaryEmptyAction = launchOfficial2019Import,
             onEditRow = { row -> editingRowState = true to row },
             onAddRow = {
                 val nextIndex = form.mainRows.size + 1
@@ -339,10 +509,20 @@ fun OfficialQuarterlyReportFormPanel(
         )
 
         // 4. Section ለ) ሌሎች ተግባራት - 20% ክብደት
+        val activeOtherCount = form.otherRows.count {
+            it.majorActivity.isNotBlank() || it.detailedActivity.isNotBlank() || it.thisQuarterActual.isNotBlank()
+        }
         QuarterlyActivityTableCard(
             title = "ለ) ሌሎች ተግባራት - 20% ክብደት",
             quarterCode = quarter.code,
             rows = form.otherRows,
+            emptyTitle = "ተጨማሪ ተግባራት ገና አልተሞሉም",
+            emptyMessage = "ከዋናው ዕቅድ ውጭ ያሉ ሌሎች ተግባራትን ለመመዝገብ \"ረድፍ ጨምር\" ይጫኑ።",
+            primaryEmptyActionLabel = null,
+            onPrimaryEmptyAction = null,
+            helperBannerText = if (activeOtherCount == 0) {
+                "ከ10ሩ ባዶ ረድፎች ውስጥ ማንኛውንም ረድፍ በመጫን ተጨማሪ ተግባር መመዝገብ ይችላሉ።"
+            } else null,
             onEditRow = { row -> editingRowState = false to row },
             onAddRow = {
                 val nextIndex = form.otherRows.size + 1
@@ -387,9 +567,21 @@ fun OfficialQuarterlyReportFormPanel(
             }
         )
 
-        // 6. Export Strict PDF Form
+        // 6. Compact Form Summary & Unified Export Guidance
         PortalCard(accentColor = ComplianceEmerald) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val filledMain = form.mainRows.count { it.thisQuarterActual.isNotBlank() }
+                Text(
+                    text = "የቅጽ ሁኔታ፡ ዋና ተግባራት ${form.mainRows.size} (ክንውን የተሞላ $filledMain) • ሌሎች ተግባራት $activeOtherCount",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = ComplianceEmerald
+                )
+                Text(
+                    text = "ይህን ቅጽ በPDF፣ Word ወይም Excel ለማውጣት ከላይ ያሉትን የማውጫ ቁልፎች ይጠቀሙ።",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 if (statusMessage.isNotBlank()) {
                     Text(
                         text = statusMessage,
@@ -397,30 +589,6 @@ fun OfficialQuarterlyReportFormPanel(
                         color = ComplianceEmerald,
                         fontWeight = FontWeight.SemiBold
                     )
-                }
-                Button(
-                    onClick = {
-                        val res = MediaAndExportUtils.exportTextSectionsAsPdf(
-                            context = context,
-                            fileName = "WKU_Audit_Official_${quarter.code}_${form.fiscalYear}.pdf",
-                            reportTitle = "የ${form.mainDepartment} ${quarter.amharicTitle} ሪፖርት (${form.fiscalYear})",
-                            fiscalYear = form.fiscalYear,
-                            leaderTitle = form.mainDepartment,
-                            leaderName = form.centerLabel,
-                            sections = buildQuarterlyFormPdfSections(form)
-                        )
-                        statusMessage = if (res.isSuccess) {
-                            "የሩብ ዓመት ሪፖርት PDF በተሳካ ሁኔታ ተዘጋጅቷል።"
-                        } else {
-                            "PDF በማዘጋጀት ላይ ስህተት ተፈጥሯል።"
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("export_quarterly_form_pdf_btn")
-                ) {
-                    Text("የሩብ ዓመት ሪፖርት ቅጽ በPDF አውጣ")
                 }
             }
         }
@@ -460,7 +628,7 @@ fun OfficialQuarterlyReportFormPanel(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
                             .weight(1f, fill = false)
-                            .verticalScrollIfNeeded(scrollState)
+                            .verticalScroll(scrollState)
                     ) {
                         preview.rows.take(15).forEach { r ->
                             Surface(
@@ -513,7 +681,104 @@ fun OfficialQuarterlyReportFormPanel(
         )
     }
 
-    // Row Editor Dialog
+    // Confirmation Preview Dialog BEFORE applying live app actuals
+    pendingLiveChanges?.let { changes ->
+        AlertDialog(
+            onDismissRequest = { pendingLiveChanges = null },
+            title = {
+                Text(
+                    text = "ከመተግበሪያው መረጃ ማረጋገጫ (${changes.size} ረድፎች)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                val scrollState = rememberScrollState()
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(scrollState)
+                ) {
+                    Text(
+                        text = "በ${quarter.amharicTitle} ውስጥ ግልጽና ተመሳሳይ መለኪያ ያላቸው መረጃዎች ብቻ ይሞላሉ፤ ያልተዛመዱ ረድፎች አይቀየሩም።",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    HorizontalDivider()
+                    changes.forEach { ch ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = ComplianceEmerald.copy(alpha = 0.08f),
+                            border = BorderStroke(0.8.dp, ComplianceEmerald.copy(alpha = 0.25f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.padding(8.dp)
+                            ) {
+                                Text(
+                                    text = "${ch.code} • ${ch.title}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "ክንውን፡ ${ch.oldActual.ifBlank { "—" }} → ${ch.newActual}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ComplianceEmerald,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (ch.newYtd != ch.oldYtd) {
+                                    Text(
+                                        text = "እስከዚህ ክንውን፡ ${ch.oldYtd.ifBlank { "—" }} → ${ch.newYtd}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AuditSapphire
+                                    )
+                                }
+                                Text(
+                                    text = "ምንጭ፡ ${ch.sourceNote}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val changeMap = changes.associateBy { it.rowId }
+                        val updatedRows = form.mainRows.map { row ->
+                            val ch = changeMap[row.id]
+                            if (ch != null) {
+                                row.copy(
+                                    thisQuarterActual = ch.newActual,
+                                    ytdActual = ch.newYtd
+                                )
+                            } else row
+                        }
+                        persist(
+                            form.copy(mainRows = updatedRows),
+                            msg = "${changes.size} ረድፎች ከመተግበሪያው መረጃ በትክክል ተሞልተዋል።"
+                        )
+                        pendingLiveChanges = null
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_live_actuals_btn")
+                ) { Text("አረጋግጥና ሙላ") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingLiveChanges = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("ይቅር") }
+            }
+        )
+    }
+
+    // Row Editor Dialog with numeric Amharic validation
     editingRowState?.let { (isMain, row) ->
         QuarterlyRowEditorDialog(
             row = row,
@@ -533,14 +798,15 @@ fun OfficialQuarterlyReportFormPanel(
 }
 
 @Composable
-private fun Modifier.verticalScrollIfNeeded(state: androidx.compose.foundation.ScrollState): Modifier =
-    this.verticalScroll(state)
-
-@Composable
 private fun QuarterlyActivityTableCard(
     title: String,
     quarterCode: String,
     rows: List<QuarterlyFormActivityRow>,
+    emptyTitle: String,
+    emptyMessage: String,
+    primaryEmptyActionLabel: String?,
+    onPrimaryEmptyAction: (() -> Unit)?,
+    helperBannerText: String? = null,
     onEditRow: (QuarterlyFormActivityRow) -> Unit,
     onAddRow: () -> Unit
 ) {
@@ -568,12 +834,60 @@ private fun QuarterlyActivityTableCard(
             }
 
             if (rows.isEmpty()) {
-                Text(
-                    text = "ተግባራት ገና አልተሞሉም። ከላይ የኦዲት ክፍል ዓመታዊ ዕቅድ ፋይል ያስገቡ ወይም \"ከ2019 ዕቅድ አምጣ\" የሚለውን ይጫኑ።",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(16.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Description,
+                            contentDescription = null,
+                            tint = AuditSapphire,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Text(
+                            text = emptyTitle,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = emptyMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        if (primaryEmptyActionLabel != null && onPrimaryEmptyAction != null) {
+                            Button(
+                                onClick = onPrimaryEmptyAction,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text(primaryEmptyActionLabel)
+                            }
+                        }
+                    }
+                }
             } else {
+                if (!helperBannerText.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = AuditSapphire.copy(alpha = 0.08f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = helperBannerText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AuditSapphire,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -609,6 +923,7 @@ private fun QuarterlyActivityTableCard(
                         rows.forEach { r ->
                             Row(
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clickable { onEditRow(r) }
                                     .padding(vertical = 6.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.Top
@@ -677,13 +992,34 @@ private fun QuarterlyNarrativeListCard(
     values: List<String>,
     onChange: (Int, String) -> Unit
 ) {
+    val filledCount = values.count { it.isNotBlank() }
     PortalCard(accentColor = MaterialTheme.colorScheme.primary) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "$filledCount / ${values.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (filledCount > 0) ComplianceEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            if (filledCount == 0) {
+                Text(
+                    text = "እስካሁን አልተሞላም — እስከ 5 ነጥቦችን መመዝገብ ይችላሉ።",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             values.forEachIndexed { idx, value ->
                 OutlinedTextField(
                     value = value,
@@ -717,6 +1053,13 @@ private fun QuarterlyRowEditorDialog(
     var budget by remember { mutableStateOf(row.budgetUsed) }
     var remarks by remember { mutableStateOf(row.remarks) }
 
+    val qPlanInvalid = !isValidOptionalNumericField(qPlan)
+    val qActualInvalid = !isValidOptionalNumericField(qActual)
+    val yPlanInvalid = !isValidOptionalNumericField(yPlan)
+    val yActualInvalid = !isValidOptionalNumericField(yActual)
+    val budgetInvalid = !isValidOptionalNumericField(budget)
+    val hasValidationError = qPlanInvalid || qActualInvalid || yPlanInvalid || yActualInvalid || budgetInvalid
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -728,7 +1071,7 @@ private fun QuarterlyRowEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .heightIn(max = 420.dp)
-                    .verticalScrollIfNeeded(scroll)
+                    .verticalScroll(scroll)
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(code, { code = it }, label = { Text("ተ.ቁ") }, singleLine = true, modifier = Modifier.weight(0.35f))
@@ -742,8 +1085,28 @@ private fun QuarterlyRowEditorDialog(
                     OutlinedTextField(weight, { weight = it }, label = { Text("ክብደት") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(qPlan, { qPlan = it }, label = { Text("የሩብ ዕቅድ") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(qActual, { qActual = it }, label = { Text("የሩብ ክንውን") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(
+                        value = qPlan,
+                        onValueChange = { qPlan = it },
+                        label = { Text("የሩብ ዕቅድ") },
+                        isError = qPlanInvalid,
+                        supportingText = if (qPlanInvalid) {
+                            { Text("አሉታዊ ያልሆነ ቁጥር ያስገቡ።", color = AlertCrimson) }
+                        } else null,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = qActual,
+                        onValueChange = { qActual = it },
+                        label = { Text("የሩብ ክንውን") },
+                        isError = qActualInvalid,
+                        supportingText = if (qActualInvalid) {
+                            { Text("አሉታዊ ያልሆነ ቁጥር ያስገቡ።", color = AlertCrimson) }
+                        } else null,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
                 Text(
                     text = "የሩብ ዓመት ክንውን በ%፡ ${formatSafePercent(qActual, qPlan)}",
@@ -752,8 +1115,28 @@ private fun QuarterlyRowEditorDialog(
                     fontWeight = FontWeight.Bold
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(yPlan, { yPlan = it }, label = { Text("እስከዚህ ዕቅድ") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(yActual, { yActual = it }, label = { Text("እስከዚህ ክንውን") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(
+                        value = yPlan,
+                        onValueChange = { yPlan = it },
+                        label = { Text("እስከዚህ ዕቅድ") },
+                        isError = yPlanInvalid,
+                        supportingText = if (yPlanInvalid) {
+                            { Text("ትክክለኛ ቁጥር ያስገቡ።", color = AlertCrimson) }
+                        } else null,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = yActual,
+                        onValueChange = { yActual = it },
+                        label = { Text("እስከዚህ ክንውን") },
+                        isError = yActualInvalid,
+                        supportingText = if (yActualInvalid) {
+                            { Text("ትክክለኛ ቁጥር ያስገቡ።", color = AlertCrimson) }
+                        } else null,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
                 Text(
                     text = "እስከዚህ ሩብ ዓመት ክንውን በ%፡ ${formatSafePercent(yActual, yPlan)}",
@@ -761,8 +1144,26 @@ private fun QuarterlyRowEditorDialog(
                     color = AuditSapphire,
                     fontWeight = FontWeight.Bold
                 )
-                OutlinedTextField(budget, { budget = it }, label = { Text("ለሥራ የዋለ በጀት (ብር)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = budget,
+                    onValueChange = { budget = it },
+                    label = { Text("ለሥራ የዋለ በጀት (ብር)") },
+                    isError = budgetInvalid,
+                    supportingText = if (budgetInvalid) {
+                        { Text("እባክዎ ትክክለኛ የገንዘብ መጠን ያስገቡ (0 ወይም በላይ)።", color = AlertCrimson) }
+                    } else null,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 OutlinedTextField(remarks, { remarks = it }, label = { Text("ምርመራ") }, modifier = Modifier.fillMaxWidth())
+                if (hasValidationError) {
+                    Text(
+                        text = "እባክዎ ከላይ የተመለከቱትን የተሳሳቱ የቁጥር እሴቶች ያስተካክሉ።",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AlertCrimson,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         },
         confirmButton = {
@@ -786,7 +1187,10 @@ private fun QuarterlyRowEditorDialog(
                         )
                     )
                 },
-                modifier = Modifier.heightIn(min = 48.dp)
+                enabled = !hasValidationError,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("save_quarterly_row_btn")
             ) { Text("አስቀምጥ") }
         },
         dismissButton = {

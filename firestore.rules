@@ -756,6 +756,16 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidQuarterlyReportForm(data) {
+      return isWorkspaceDoc(data) &&
+        data.quarterCode in ['Q1', 'Q2', 'Q3', 'Q4'] &&
+        data.fiscalYear is string && data.fiscalYear.size() >= 1 && data.fiscalYear.size() <= 40 &&
+        data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 120000 &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     // --- COLLECTION RULES ---
 
     // 1. Users & RBAC Approval Gate (Strict Owner-Only Database Isolation)
@@ -1488,6 +1498,29 @@ service cloud.firestore {
         isValidUserDeviceToken(incoming());
 
       allow delete: if isSignedIn() && isValidId(tokenId) && existing().uid == request.auth.uid;
+    }
+
+    // 30. 3.4 Official Quarterly Audit Report Forms (Owner & Admin cloud sync; Owner delete)
+    match /quarterly_report_forms/{formId} {
+      allow get: if isAdminOrOwner() && isValidId(formId);
+      allow list: if isAdminOrOwner() && existing().workspaceId == 'wku_audit_main';
+
+      allow create: if isAdminOrOwner() &&
+        isValidId(formId) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().keys().hasAll(['workspaceId', 'quarterCode', 'fiscalYear', 'payloadJson', 'updatedBy', 'updatedAtMs', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'quarterCode', 'fiscalYear', 'payloadJson', 'updatedBy', 'updatedAtMs', 'updatedAt']) &&
+        isValidQuarterlyReportForm(incoming());
+
+      allow update: if isAdminOrOwner() &&
+        isValidId(formId) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().workspaceId == existing().workspaceId &&
+        incoming().keys().hasAll(['workspaceId', 'quarterCode', 'fiscalYear', 'payloadJson', 'updatedBy', 'updatedAtMs', 'updatedAt']) &&
+        incoming().keys().hasOnly(['workspaceId', 'quarterCode', 'fiscalYear', 'payloadJson', 'updatedBy', 'updatedAtMs', 'updatedAt']) &&
+        isValidQuarterlyReportForm(incoming());
+
+      allow delete: if isOwner() && isValidId(formId);
     }
   }
 }

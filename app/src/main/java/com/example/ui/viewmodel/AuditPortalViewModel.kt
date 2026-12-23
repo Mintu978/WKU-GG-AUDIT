@@ -1593,6 +1593,26 @@ class AuditPortalViewModel(
         }
     }
 
+    fun cleanCorruptedAnnualDocuments() {
+        viewModelScope.launch {
+            val res = auditRepo.cleanCorruptedAnnualDocuments(
+                docs = departmentAnnualDocuments.value,
+                departments = departments.value
+            )
+            res.onSuccess { count ->
+                _snackbarMessage.tryEmit(
+                    if (count > 0) {
+                        "$count የተበላሹ የPDF ሰነዶች ጽሑፎች ተጽድተዋል።"
+                    } else {
+                        "የተበላሸ ጽሑፍ አልተገኘም።"
+                    }
+                )
+            }.onFailure { err ->
+                _snackbarMessage.tryEmit("ሰነዶችን ማጽዳት አልተቻለም፡ ${err.localizedMessage ?: "ስህተት"}")
+            }
+        }
+    }
+
     fun updateBreadPurposePhoto(slot: String, photoBase64: String) {
         runMutation("የጾም ዳቦ ዓላማ ፎቶ ተቀምጧል") {
             auditRepo.updateBreadPurposePhoto(slot, photoBase64, settings.value)

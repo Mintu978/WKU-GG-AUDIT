@@ -230,7 +230,7 @@ fun DashboardScreen(
                 EmptyStateCard(
                     icon = Icons.Filled.AccountTree,
                     title = "የ10ሩ ክፍላት እና የመተዳደሪያ ደንብ መነሻ ዳታ አልተጫነም",
-                    message = "የግቢ ጉባኤውን 10 ክፍላት፣ 31 የኦዲት ዕቅድ ተግባራት እና የመተዳደሪያ ደንብ አንቀጾችን በአንድ ጊዜ ይጫኑ።",
+                    message = "የግቢ ጉባኤውን 10 ክፍላት፣ 32 የኦዲት ዕቅድ ተግባራት እና የመተዳደሪያ ደንብ አንቀጾችን በአንድ ጊዜ ይጫኑ።",
                     actionLabel = "መነሻ ዳታ ጫን",
                     onAction = onSeedOfficialTemplates
                 )

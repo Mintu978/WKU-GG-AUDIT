@@ -1055,6 +1055,50 @@ object AnnualPlanAnalyzer {
         }
     }
 
+    /**
+     * Returns true when a stored string still contains legacy raw PDF vector commands,
+     * replacement characters, binary mojibake, or broken pipe runs that sanitizeDisplayText removes.
+     */
+    fun hasCorruptedPdfText(raw: String): Boolean {
+        if (raw.isBlank()) return false
+        if (raw.contains('\uFFFD') || raw.contains('\uFEFF')) return true
+        if (raw.contains("||")) return true
+        val originalLines = raw.lines().map { it.trim() }.filter { it.isNotBlank() }
+        if (originalLines.isEmpty()) return false
+        val cleaned = sanitizeDisplayText(raw)
+        val cleanedLines = cleaned.lines().map { it.trim() }.filter { it.isNotBlank() }
+        if (cleanedLines.size < originalLines.size) return true
+        return originalLines.any { line ->
+            pdfGraphicsOpLineRegex.matches(line) ||
+                pdfEmbeddedGraphicsOpRegex.containsMatchIn(line) ||
+                pdfObjectHeaderRegex.matches(line)
+        }
+    }
+
+    /**
+     * Filters out any corrupted PDF-noise tasks stored inside a document's scheduledTasksJson array.
+     * Returns Pair(cleanedJson, removedCount).
+     */
+    fun cleanScheduledTasksJson(rawJson: String?): Pair<String, Int> {
+        if (rawJson.isNullOrBlank()) return "[]" to 0
+        val parsed = parseScheduledItems(rawJson)
+        if (parsed.isEmpty()) return rawJson to 0
+        val cleaned = parsed.mapNotNull { item ->
+            val cleanTitle = sanitizeDisplayText(item.taskTitle).trim()
+            if (cleanTitle.length < 3 || isPdfOrBinaryNoiseLine(cleanTitle)) {
+                null
+            } else {
+                item.copy(taskTitle = cleanTitle)
+            }
+        }
+        val removed = parsed.size - cleaned.size
+        return if (removed > 0 || cleaned.zip(parsed).any { (a, b) -> a.taskTitle != b.taskTitle }) {
+            serializeScheduledItems(cleaned) to removed.coerceAtLeast(1)
+        } else {
+            rawJson to 0
+        }
+    }
+
     private fun extractPdfText(bytes: ByteArray): String {
         return try {
             val latinContent = String(bytes, StandardCharsets.ISO_8859_1)

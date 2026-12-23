@@ -55,7 +55,8 @@ fun AnnualPlanScheduleDashboardSection(
     annualDocuments: List<DepartmentAnnualDocument>,
     onUpdateScheduledPlanTasks: (docId: String, scheduledTasksJson: String) -> Unit,
     onOpenDepartments: () -> Unit = {},
-    showOpenDepartmentsAction: Boolean = true
+    showOpenDepartmentsAction: Boolean = true,
+    onCleanCorruptedAnnualDocuments: () -> Unit = {}
 ) {
     val isSiraAsfetsami = profile.role == UserRoles.SIRA_ASFETSAMI
     val isFullOrgViewer = profile.role == UserRoles.OWNER ||
@@ -188,6 +189,42 @@ fun AnnualPlanScheduleDashboardSection(
             },
             subtitle = "ዛሬ፡ ${today.formatted()} • $dueNowTotal በዚህ ወር የሚሰሩ • $overdueTotal ያለፈባቸው • $completedTotal የተጠናቀቁ"
         )
+
+        val isOwnerOrAdmin = profile.role == UserRoles.OWNER || profile.role == UserRoles.ADMIN
+        val corruptedCount = remember(annualDocuments, departments, isOwnerOrAdmin) {
+            if (!isOwnerOrAdmin) 0 else {
+                annualDocuments.count { doc ->
+                    AnnualPlanAnalyzer.hasCorruptedPdfText(doc.workDescription) ||
+                        AnnualPlanAnalyzer.hasCorruptedPdfText(doc.extractedPlan) ||
+                        AnnualPlanAnalyzer.hasCorruptedPdfText(doc.extractedBudget) ||
+                        AnnualPlanAnalyzer.cleanScheduledTasksJson(doc.scheduledTasksJson).second > 0
+                } + departments.count { dept ->
+                    AnnualPlanAnalyzer.hasCorruptedPdfText(dept.workDescription) ||
+                        AnnualPlanAnalyzer.hasCorruptedPdfText(dept.budgetFileSummary) ||
+                        AnnualPlanAnalyzer.hasCorruptedPdfText(dept.budgetIntendedAim)
+                }
+            }
+        }
+        if (isOwnerOrAdmin && corruptedCount > 0) {
+            PortalCard(accentColor = HeritageGold) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "የቆዩ የተበላሹ የPDF ጽሑፎች ተገኝተዋል ($corruptedCount)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Button(
+                        onClick = onCleanCorruptedAnnualDocuments,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("workflow_clean_corrupted_docs_btn")
+                    ) {
+                        Text("የተበላሹ ጽሑፎችን አጽዳ ($corruptedCount)")
+                    }
+                }
+            }
+        }
 
         if (isSiraAsfetsami && bundles.isEmpty()) {
             PortalCard(accentColor = HeritageGold) {

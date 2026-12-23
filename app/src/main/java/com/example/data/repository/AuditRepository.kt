@@ -2250,6 +2250,76 @@ class AuditRepository(
         }
     }
 
+    /**
+     * Scrubs legacy raw PDF drawing operators/artifacts out of persisted annual documents
+     * and department summary fields so corrupted text never reappears on dashboards or exports.
+     */
+    suspend fun cleanCorruptedAnnualDocuments(
+        docs: List<DepartmentAnnualDocument>,
+        departments: List<GibiGubaeDepartment>
+    ): Result<Int> {
+        return try {
+            requireUid()
+            var cleanedCount = 0
+            docs.forEach { doc ->
+                val updates = mutableMapOf<String, Any>()
+                if (com.example.utils.AnnualPlanAnalyzer.hasCorruptedPdfText(doc.workDescription)) {
+                    updates["workDescription"] = com.example.utils.AnnualPlanAnalyzer.sanitizeDisplayText(doc.workDescription).take(4000)
+                }
+                if (com.example.utils.AnnualPlanAnalyzer.hasCorruptedPdfText(doc.extractedPlan)) {
+                    updates["extractedPlan"] = com.example.utils.AnnualPlanAnalyzer.sanitizeDisplayText(doc.extractedPlan).take(12000)
+                }
+                if (com.example.utils.AnnualPlanAnalyzer.hasCorruptedPdfText(doc.extractedBudget)) {
+                    updates["extractedBudget"] = com.example.utils.AnnualPlanAnalyzer.sanitizeDisplayText(doc.extractedBudget).take(12000)
+                }
+                val (cleanedJson, removedCount) = com.example.utils.AnnualPlanAnalyzer.cleanScheduledTasksJson(doc.scheduledTasksJson)
+                if (removedCount > 0) {
+                    updates["scheduledTasksJson"] = cleanedJson.take(16000)
+                }
+                if (updates.isNotEmpty() && doc.id.isNotBlank()) {
+                    updates["updatedAt"] = FieldValue.serverTimestamp()
+                    OfflineFormSyncManager.updateDocument(
+                        db = db,
+                        collection = "department_annual_documents",
+                        documentId = doc.id,
+                        updates = updates,
+                        labelAmharic = "የተበላሸ ሰነድ ጽሑፍ ማጽዳት"
+                    )
+                    cleanedCount++
+                }
+            }
+            departments.forEach { dept ->
+                val updates = mutableMapOf<String, Any>()
+                if (com.example.utils.AnnualPlanAnalyzer.hasCorruptedPdfText(dept.workDescription)) {
+                    updates["workDescription"] = com.example.utils.AnnualPlanAnalyzer.sanitizeDisplayText(dept.workDescription).take(4000)
+                }
+                if (com.example.utils.AnnualPlanAnalyzer.hasCorruptedPdfText(dept.budgetFileSummary)) {
+                    updates["budgetFileSummary"] = com.example.utils.AnnualPlanAnalyzer.sanitizeDisplayText(dept.budgetFileSummary).take(2000)
+                }
+                if (com.example.utils.AnnualPlanAnalyzer.hasCorruptedPdfText(dept.budgetIntendedAim)) {
+                    updates["budgetIntendedAim"] = com.example.utils.AnnualPlanAnalyzer.sanitizeDisplayText(dept.budgetIntendedAim).take(1000)
+                }
+                if (updates.isNotEmpty() && dept.id.isNotBlank()) {
+                    updates["updatedAt"] = FieldValue.serverTimestamp()
+                    OfflineFormSyncManager.updateDocument(
+                        db = db,
+                        collection = "gibi_gubae_departments",
+                        documentId = dept.id,
+                        updates = updates,
+                        labelAmharic = "የክፍል መግለጫ ማጽዳት"
+                    )
+                    cleanedCount++
+                }
+            }
+            Result.success(cleanedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "department_annual_documents")
+            Result.failure(e)
+        }
+    }
+
     // --- MONTHLY CONSOLIDATED INTERNAL AUDIT SUMMARY REPORTS (የወርሃዊ ውስጣዊ ኦዲትና ቁጥጥር ማጠቃለያ ሪፖርት) ---
 
     fun observeMonthlyAuditSummaries(): Flow<List<MonthlyAuditSummaryReport>> =

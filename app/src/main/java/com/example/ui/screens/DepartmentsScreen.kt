@@ -57,6 +57,7 @@ fun DepartmentsScreen(
     onDeleteMonthlyPlan: (planId: String) -> Unit = {},
     onSaveGlobalSettings: (SystemSettings) -> Unit = {},
     onUpdateScheduledPlanTasks: (docId: String, scheduledTasksJson: String) -> Unit = { _, _ -> },
+    onCleanCorruptedAnnualDocuments: () -> Unit = {},
     onSeedOfficialTemplates: () -> Unit
 ) {
     val canManage = profile.role == UserRoles.OWNER || profile.role == UserRoles.ADMIN
@@ -191,6 +192,59 @@ fun DepartmentsScreen(
                             .fillMaxWidth()
                             .testTag("departments_search_input")
                     )
+                }
+            }
+
+            if (canManage) {
+                val corruptedCount = annualDocuments.count { doc ->
+                    com.example.utils.AnnualPlanAnalyzer.hasCorruptedPdfText(doc.workDescription) ||
+                        com.example.utils.AnnualPlanAnalyzer.hasCorruptedPdfText(doc.extractedPlan) ||
+                        com.example.utils.AnnualPlanAnalyzer.hasCorruptedPdfText(doc.extractedBudget) ||
+                        com.example.utils.AnnualPlanAnalyzer.cleanScheduledTasksJson(doc.scheduledTasksJson).second > 0
+                } + departments.count { dept ->
+                    com.example.utils.AnnualPlanAnalyzer.hasCorruptedPdfText(dept.workDescription) ||
+                        com.example.utils.AnnualPlanAnalyzer.hasCorruptedPdfText(dept.budgetFileSummary) ||
+                        com.example.utils.AnnualPlanAnalyzer.hasCorruptedPdfText(dept.budgetIntendedAim)
+                }
+                if (corruptedCount > 0) {
+                    item(key = "corrupted_docs_cleanup_banner") {
+                        PortalCard(accentColor = HeritageGold) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Build,
+                                        contentDescription = "የተበላሹ ጽሑፎች ማጽጃ",
+                                        tint = HeritageGold,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "በተቀመጡ ሰነዶች ውስጥ የተበላሹ ጽሑፎች ተገኝተዋል ($corruptedCount)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "የቆዩ የPDF ኮዶችና የማይነበቡ ምልክቶችን በአንድ ጊዜ አጽድተው በንጹሕ ሁኔታ ያስቀምጡ።",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Button(
+                                    onClick = onCleanCorruptedAnnualDocuments,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("clean_corrupted_docs_btn")
+                                ) {
+                                    Text("የተበላሹ ጽሑፎችን አጽዳ ($corruptedCount)")
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
