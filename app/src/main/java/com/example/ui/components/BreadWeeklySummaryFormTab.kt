@@ -91,8 +91,11 @@ private val ETH_MONTH_INDEX_MAP = listOf(
     "ጳጉሜ" to 13
 )
 
+private val SLASH_DATE_REGEX = Regex("""\b(\d{1,2})/(\d{1,2})/(\d{4})\b""")
+
 /**
- * Parses an Ethiopian or ISO date string into a chronological (year, month, day) sort key.
+ * Parses an Ethiopian (Amharic month or DD/MM/YYYY) or ISO (YYYY-MM-DD) date string
+ * into a chronological (year, month, day) sort key for ascending order.
  */
 internal fun parseEthiopianDateSortKey(rawDate: String): Triple<Int, Int, Int> {
     val clean = rawDate.trim()
@@ -100,6 +103,12 @@ internal fun parseEthiopianDateSortKey(rawDate: String): Triple<Int, Int, Int> {
         val y = m.groupValues[1].toIntOrNull() ?: 9999
         val mo = m.groupValues[2].toIntOrNull() ?: 99
         val d = m.groupValues[3].toIntOrNull() ?: 99
+        return Triple(y, mo, d)
+    }
+    SLASH_DATE_REGEX.find(clean)?.let { m ->
+        val d = m.groupValues[1].toIntOrNull() ?: 99
+        val mo = m.groupValues[2].toIntOrNull() ?: 99
+        val y = m.groupValues[3].toIntOrNull() ?: 9999
         return Triple(y, mo, d)
     }
     val matchedMonth = ETH_MONTH_INDEX_MAP.firstOrNull { (name, _) -> clean.contains(name) }?.second
@@ -110,6 +119,15 @@ internal fun parseEthiopianDateSortKey(rawDate: String): Triple<Int, Int, Int> {
         return Triple(year, matchedMonth, day)
     }
     return Triple(9999, 99, 99)
+}
+
+/**
+ * Same chronological sort key as [parseEthiopianDateSortKey], but maps unparseable dates
+ * to (0, 0, 0) so descending (newest-first) sorts keep unknown dates at the bottom.
+ */
+internal fun parseEthiopianDateSortKeyDesc(rawDate: String): Triple<Int, Int, Int> {
+    val key = parseEthiopianDateSortKey(rawDate)
+    return if (key.first >= 9999) Triple(0, 0, 0) else key
 }
 
 private fun resolveWeekForMerchantLog(

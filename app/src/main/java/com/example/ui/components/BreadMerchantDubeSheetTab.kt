@@ -246,7 +246,17 @@ fun LazyListScope.breadMerchantDubeItems(
     onSyncWithDailyWeek: (() -> String)? = null
 ) {
     val context = state.context
-    val visibleMerchantSheets = merchantSheets.filterNot { it.sheetTitle.startsWith(WEEKLY_META_SHEET_PREFIX) }
+    val visibleMerchantSheets = merchantSheets
+        .filterNot { it.sheetTitle.startsWith(WEEKLY_META_SHEET_PREFIX) }
+        .sortedWith(
+            compareByDescending<BreadMerchantSheet> {
+                val k1 = parseEthiopianDateSortKeyDesc(it.dateOne)
+                val k2 = parseEthiopianDateSortKeyDesc(it.dateTwo)
+                maxOf(k1.first * 10000 + k1.second * 100 + k1.third, k2.first * 10000 + k2.second * 100 + k2.third)
+            }
+                .thenByDescending { it.updatedAt?.seconds ?: 0L }
+                .thenByDescending { it.createdAt?.seconds ?: 0L }
+        )
     val distinctDates = merchantLogs.map { it.reportDate.trim() }.filter { it.isNotBlank() }.distinct().sorted()
     val dateOne = state.dateOne
     val dateTwo = state.dateTwo
@@ -325,8 +335,24 @@ fun LazyListScope.breadMerchantDubeItems(
             it.reportDate.trim() != dateOne.trim() &&
             it.reportDate.trim() != dateTwo.trim()
     }
-    val unpaidAll = unpaidActive + unpaidOther
-    val settledActiveLogs = activeLogs.filter { it.settled && (it.breadCount > 0L || it.yesterdayCreditCollected > 0.0) }
+    val unpaidAll = (unpaidActive + unpaidOther).sortedWith(
+        compareByDescending<BreadMerchantLog> { parseEthiopianDateSortKeyDesc(it.reportDate).first }
+            .thenByDescending { parseEthiopianDateSortKeyDesc(it.reportDate).second }
+            .thenByDescending { parseEthiopianDateSortKeyDesc(it.reportDate).third }
+            .thenByDescending { it.updatedAt?.seconds ?: 0L }
+            .thenByDescending { it.createdAt?.seconds ?: 0L }
+            .thenByDescending { it.reportDate }
+    )
+    val settledAllLogs = merchantLogs
+        .filter { it.settled && (it.breadCount > 0L || it.yesterdayCreditCollected > 0.0 || it.breadBirr > 0.0) }
+        .sortedWith(
+            compareByDescending<BreadMerchantLog> { parseEthiopianDateSortKeyDesc(it.reportDate).first }
+                .thenByDescending { parseEthiopianDateSortKeyDesc(it.reportDate).second }
+                .thenByDescending { parseEthiopianDateSortKeyDesc(it.reportDate).third }
+                .thenByDescending { it.updatedAt?.seconds ?: 0L }
+                .thenByDescending { it.createdAt?.seconds ?: 0L }
+                .thenByDescending { it.reportDate }
+        )
 
     item {
         OfficialBreadPaperCard(
@@ -1104,7 +1130,7 @@ fun LazyListScope.breadMerchantDubeItems(
     }
 
     // Dedicated Dube (ዱቤ) Payment Confirmation Place (በእለቱ በነጋዴ የተወሰዱ የዳቦ ዱቤዎችን መከፈሉን ማረጋገጫ ቦታ)
-    if (unpaidAll.isNotEmpty() || settledActiveLogs.isNotEmpty()) {
+    if (unpaidAll.isNotEmpty() || settledAllLogs.isNotEmpty()) {
         item {
             SectionHeader(
                 title = "በዕለቱ በነጋዴ የተወሰዱ የዳቦ ዱቤዎች ክፍያ ማረጋገጫ (${unpaidAll.size} ቀሪ)",
@@ -1170,17 +1196,17 @@ fun LazyListScope.breadMerchantDubeItems(
                 }
             }
         }
-        if (settledActiveLogs.isNotEmpty()) {
+        if (settledAllLogs.isNotEmpty()) {
             item {
                 PortalCard(accentColor = ComplianceEmerald) {
                     Text(
-                        text = "ክፍያቸው የተረጋገጠ የዕለቱ መዝገቦች (${settledActiveLogs.size})",
+                        text = "ክፍያቸው የተረጋገጠ የዕለቱ መዝገቦች (${settledAllLogs.size})",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = ComplianceEmerald
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    settledActiveLogs.forEach { log ->
+                    settledAllLogs.forEach { log ->
                         val priceVal = parseMerchantBreadPriceBirr(log)
                         Row(
                             horizontalArrangement = Arrangement.SpaceBetween,

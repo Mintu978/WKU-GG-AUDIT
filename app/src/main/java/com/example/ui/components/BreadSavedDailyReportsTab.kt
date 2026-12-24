@@ -47,6 +47,17 @@ fun BreadSavedDailyReportsTab(
     val context = LocalContext.current
     var handoverTarget by remember { mutableStateOf<BreadDailyReport?>(null) }
     var deleteTarget by remember { mutableStateOf<BreadDailyReport?>(null) }
+    val sortedDailyReports = remember(dailyReports) {
+        dailyReports.sortedWith(
+            compareByDescending<BreadDailyReport> { parseEthiopianDateSortKeyDesc(it.reportDate).first }
+                .thenByDescending { parseEthiopianDateSortKeyDesc(it.reportDate).second }
+                .thenByDescending { parseEthiopianDateSortKeyDesc(it.reportDate).third }
+                .thenByDescending { it.updatedAt?.seconds ?: 0L }
+                .thenByDescending { it.createdAt?.seconds ?: 0L }
+                .thenByDescending { it.weekNumber }
+                .thenByDescending { it.reportDate }
+        )
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -57,12 +68,12 @@ fun BreadSavedDailyReportsTab(
     ) {
         item {
             SectionHeader(
-                title = "የተመዘገቡ ዕለታዊ ቅጾች (${dailyReports.size})",
+                title = "የተመዘገቡ ዕለታዊ ቅጾች (${sortedDailyReports.size})",
                 subtitle = "በዕለቱ የወጣ ዳቦ፣ ባለ 9–15 ብር ሠንጠረዥ እና የፈረቃ ርክክብ"
             )
         }
 
-        if (dailyReports.isEmpty()) {
+        if (sortedDailyReports.isEmpty()) {
             item {
                 EmptyStateCard(
                     icon = Icons.AutoMirrored.Filled.ReceiptLong,
@@ -71,7 +82,7 @@ fun BreadSavedDailyReportsTab(
                 )
             }
         } else {
-            items(dailyReports, key = { it.id }) { report ->
+            items(sortedDailyReports, key = { it.id }) { report ->
                 val canEditSlip = canFillAndEdit && (!report.handoverConfirmed || canConfirmHandover || isOwner)
                 val buildSlipSections: (ParsedDailySheetData) -> List<Pair<String, List<String>>> = { parsed ->
                     listOf(
